@@ -74,6 +74,9 @@ if(cf)cf.addEventListener('submit',function(e){
 function smsFallback(d){
   // lead delivery not set up yet: open a pre-filled text message instead
   var msg='Service request from '+d.get('name')+' ('+d.get('phone')+(d.get('email')?', '+d.get('email'):'')+')\nService: '+d.get('service')+'\nAddress/town: '+d.get('town')+'\n'+d.get('message');
-  document.getElementById('cf-note').hidden=false;
-  window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
+  var note=document.getElementById('cf-note');
+  note.innerHTML='Online requests are not connected yet. Please <a href="tel:+19049800493"><b>call</b></a> or <a href="sms:+19049800493"><b>text</b></a> us at (904) 980-0493.';
+  note.hidden=false;
+  // only phones can open a text message
+  if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent))window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
 }
