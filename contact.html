@@ -53,10 +53,12 @@
 <p><b>Address</b><br>2615 Dawin Rd N, Jacksonville, FL 32207</p>
 <p><b>Hours</b><br>Monday–Friday: 8:00am–5:00pm<br>Saturday–Sunday: Closed</p>
 <p><b>Hablamos Español</b></p>
+<p><a class="btn btn-ghost" href="#" data-open-chat>💬 Prefer to chat? Ask our assistant</a></p>
 <p><a href="https://www.google.com/maps/search/?api=1&query=2615+Dawin+Rd+N+Jacksonville+FL+32207" target="_blank" rel="noopener">Get directions →</a></p></div></div>
-<!-- FORM: set formEndpoint in config.js to receive submissions by email. Until then, submitting opens a pre-filled text message. -->
+<!-- FORM: posts to /api/lead (worker/index.js), which sends to ServiceM8, email and text. If none are set up yet, it falls back to a pre-filled text message. -->
 <form class="form" id="contact-form" method="POST" action="">
   <h3>Request service</h3>
+  <input type="text" name="website" tabindex="-1" autocomplete="off" aria-hidden="true" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
   <label>Full name<input name="name" required autocomplete="name"></label>
   <label>Phone *<input name="phone" type="tel" required autocomplete="tel"></label>
   <label>Email<input name="email" type="email" autocomplete="email"></label>
@@ -96,5 +98,6 @@
 </div></footer>
 <div class="callbar"><a class="btn btn-primary" href="tel:+19049800493">Call now</a><a class="btn btn-ghost-light" href="sms:+19049800493">Text us</a></div>
 <script src="script.js"></script>
+<script src="chat.js" defer></script>
 </body>
 </html>

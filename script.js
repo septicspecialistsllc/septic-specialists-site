@@ -60,12 +60,20 @@ if(cf)cf.addEventListener('submit',function(e){
   if(C.formEndpoint){
     btn.disabled=true;btn.textContent='Sending…';
     fetch(C.formEndpoint,{method:'POST',body:d,headers:{'Accept':'application/json'}})
-      .then(function(r){if(!r.ok)throw 0;location.href='thank-you.html';})
+      .then(function(r){return r.json().catch(function(){return {};}).then(function(j){
+        if(r.ok){location.href='thank-you.html';return;}
+        btn.disabled=false;btn.textContent='Request service';
+        if(j&&j.fallback){smsFallback(d);return;}
+        document.getElementById('cf-err').hidden=false;
+      });})
       .catch(function(){btn.disabled=false;btn.textContent='Request service';document.getElementById('cf-err').hidden=false;});
     return;
   }
-  // no form service set up yet: open a pre-filled text message instead
+  smsFallback(d);
+});
+function smsFallback(d){
+  // lead delivery not set up yet: open a pre-filled text message instead
   var msg='Service request from '+d.get('name')+' ('+d.get('phone')+(d.get('email')?', '+d.get('email'):'')+')\nService: '+d.get('service')+'\nAddress/town: '+d.get('town')+'\n'+d.get('message');
   document.getElementById('cf-note').hidden=false;
   window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
-});
+}

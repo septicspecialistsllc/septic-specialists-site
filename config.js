@@ -14,5 +14,5 @@ window.SS_CONFIG = {
   // Google Ads "calls from website" label (enables Google's number swap on the site)
   adsWebsiteCallLabel: "",
   // Where the contact form sends leads, e.g. "https://formspree.io/f/abcdwxyz"
-  formEndpoint: ""
+  formEndpoint: "/api/lead"
 };
