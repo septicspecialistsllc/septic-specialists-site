@@ -303,3 +303,7 @@ header.site .wrap{padding:.5rem 0}
 .legal p,.legal li{color:#33402c;margin-bottom:.7rem}
 .legal ul{padding-left:1.3rem}
 .form-legal{font-size:.82rem;color:var(--muted)}
+/* readable accent words on dark green sections */
+.accent.on-dark{color:var(--lime-bright);background:none;padding:0}
+/* owners photo: show the whole photo inside its frame (no cropping) */
+.owners img,.page-hero .owners img{aspect-ratio:auto;height:auto;max-height:560px;object-fit:contain;background:#fff;width:100%}
