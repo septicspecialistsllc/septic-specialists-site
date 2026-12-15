@@ -307,3 +307,5 @@ header.site .wrap{padding:.5rem 0}
 .accent.on-dark{color:var(--lime-bright);background:none;padding:0}
 /* owners photo: show the whole photo inside its frame (no cropping) */
 .owners img,.page-hero .owners img{aspect-ratio:auto;height:auto;max-height:560px;object-fit:contain;background:#fff;width:100%}
+/* owners photo (portrait): show it whole at its natural shape */
+.owners img,.page-hero .owners img{aspect-ratio:3/4;height:auto;max-height:none;max-width:480px;object-fit:cover;background:none}
