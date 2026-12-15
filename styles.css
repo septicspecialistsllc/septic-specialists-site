@@ -287,3 +287,8 @@ nav.main > a, nav.main .dd > a{padding:.55rem .6rem;font-size:.95rem}
 .brand .wm small{letter-spacing:.1em}
 @media (max-width:1360px){.hdr-cta .btn-ghost{display:none}}
 @media (max-width:1160px){.brand .wm{display:none}}
+/* ===== logo ===== */
+.brand img{height:74px;width:auto}
+header.site .wrap{padding:.5rem 0}
+.f-brand img{height:110px;width:auto;padding:8px}
+@media (max-width:640px){.brand img{height:56px}}
