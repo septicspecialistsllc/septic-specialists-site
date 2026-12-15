@@ -292,3 +292,14 @@ nav.main > a, nav.main .dd > a{padding:.55rem .6rem;font-size:.95rem}
 header.site .wrap{padding:.5rem 0}
 .f-brand img{height:110px;width:auto;padding:8px}
 @media (max-width:640px){.brand img{height:56px}}
+
+/* ===== PPC / speed tweaks ===== */
+.review-cta{background:var(--forest);color:#e6f0d8;border-color:var(--forest);justify-content:center;text-align:center;align-items:center}
+.review-cta b{font-family:'Fraunces',serif;font-size:3rem;color:#fff;line-height:1}
+.review-cta .stars{color:#F2B705}
+.review-cta .btn{margin-top:.6rem}
+.legal{max-width:760px}
+.legal h2{font-size:1.4rem;margin:2rem 0 .5rem}
+.legal p,.legal li{color:#33402c;margin-bottom:.7rem}
+.legal ul{padding-left:1.3rem}
+.form-legal{font-size:.82rem;color:var(--muted)}

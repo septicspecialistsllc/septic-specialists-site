@@ -29,12 +29,43 @@ function signs(){var s=0;checks.forEach(function(c){if(c.checked)s+=+c.dataset.w
   else{el.innerHTML='<b>Call today</b>This sounds urgent. Limit water use and call us now. <a href="tel:+19049800493"><strong>(904) 980-0493</strong></a>';}}
 checks.forEach(function(c){c.addEventListener('change',signs)});signs();
 
+/* ---------- tracking (only runs when IDs are set in config.js) ---------- */
+var C=window.SS_CONFIG||{};
+window.dataLayer=window.dataLayer||[];
+function gtag(){dataLayer.push(arguments);}
+var tagId=C.ga4Id||C.adsId;
+if(tagId){
+  var s=document.createElement('script');s.async=true;s.src='https://www.googletagmanager.com/gtag/js?id='+tagId;document.head.appendChild(s);
+  gtag('js',new Date());
+  if(C.ga4Id)gtag('config',C.ga4Id);
+  if(C.adsId)gtag('config',C.adsId);
+  if(C.adsId&&C.adsWebsiteCallLabel)gtag('config',C.adsId+'/'+C.adsWebsiteCallLabel,{phone_conversion_number:'(904) 980-0493'});
+}
+document.addEventListener('click',function(e){
+  var a=e.target.closest('a[href^="tel:"],a[href^="sms:"]');if(!a||!tagId)return;
+  var kind=a.getAttribute('href').indexOf('tel:')===0?'click_to_call':'click_to_text';
+  gtag('event',kind,{link_url:a.getAttribute('href'),page_path:location.pathname});
+  if(kind==='click_to_call'&&C.adsId&&C.adsCallClickLabel)gtag('event','conversion',{send_to:C.adsId+'/'+C.adsCallClickLabel});
+});
+if(document.body.dataset.page==='thank-you'&&tagId){
+  gtag('event','generate_lead',{form:'contact'});
+  if(C.adsId&&C.adsLeadLabel)gtag('event','conversion',{send_to:C.adsId+'/'+C.adsLeadLabel});
+}
+
+/* ---------- contact form ---------- */
 var cf=document.getElementById('contact-form');
 if(cf)cf.addEventListener('submit',function(e){
-  if(cf.getAttribute('action'))return; // a real form handler is set up
   e.preventDefault();
-  var d=new FormData(cf);
+  var d=new FormData(cf), btn=cf.querySelector('button[type=submit]');
+  if(C.formEndpoint){
+    btn.disabled=true;btn.textContent='Sending…';
+    fetch(C.formEndpoint,{method:'POST',body:d,headers:{'Accept':'application/json'}})
+      .then(function(r){if(!r.ok)throw 0;location.href='thank-you.html';})
+      .catch(function(){btn.disabled=false;btn.textContent='Request service';document.getElementById('cf-err').hidden=false;});
+    return;
+  }
+  // no form service set up yet: open a pre-filled text message instead
   var msg='Service request from '+d.get('name')+' ('+d.get('phone')+(d.get('email')?', '+d.get('email'):'')+')\nService: '+d.get('service')+'\nAddress/town: '+d.get('town')+'\n'+d.get('message');
-  window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
   document.getElementById('cf-note').hidden=false;
+  window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
 });
