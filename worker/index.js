@@ -334,7 +334,7 @@ const minOfDay = (dateTime, date) => {
   return toMin(d.slice(11, 16));
 };
 
-// Business days from tomorrow through daysAhead (no same-day online bookings).
+// Mon–Sat from tomorrow through daysAhead (no same-day online bookings).
 function bookableDates() {
   const now = nyNow();
   const today = new Date(Date.UTC(now.y, now.m - 1, now.d));
@@ -342,12 +342,15 @@ function bookableDates() {
   for (let i = 1; i <= PUMP_BOOKING.daysAhead; i++) {
     const day = new Date(today.getTime() + i * 86400000);
     const dow = day.getUTCDay();
-    if (dow === 0 || dow === 6) continue;
+    if (dow === 0) continue; // Sundays closed
     const date = ymd(day);
+    const holiday = holidayName(date);
     out.push({
       date,
       label: day.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }),
-      holiday: holidayName(date),
+      holiday,
+      // Saturdays and major holidays come in as requests the team confirms by phone.
+      confirm: holiday || (dow === 6 ? "Saturday" : null),
     });
   }
   return out;
@@ -393,7 +396,7 @@ async function pumpSlots(env) {
   for (const d of dates) {
     for (const w of PUMP_BOOKING.windows) {
       if (findOpening(acts, d.date, w))
-        slots.push({ id: `${d.date}|${w.key}`, date: d.date, day: d.label, window: w.key, label: w.label, holiday: d.holiday, needs_confirmation: !!d.holiday });
+        slots.push({ id: `${d.date}|${w.key}`, date: d.date, day: d.label, window: w.key, label: w.label, holiday: d.holiday, confirm: d.confirm, needs_confirmation: !!d.confirm });
     }
   }
   return slots;
@@ -455,11 +458,12 @@ async function bookPumpOut(env, ctx, input, source) {
   if (!opening) return fail(409, "Sorry, that time was just taken. Please pick another.", { taken: true });
 
   const holiday = day.holiday;
+  const confirm = day.confirm; // holiday name or "Saturday"
   const when = `${day.label}, ${win.label}`;
   const tankText = `${b.tank} gallons`;
   const dosingText = b.dosing === "yes" ? "Yes" : "No";
   const description = [
-    holiday ? `SEPTIC PUMP-OUT – NEEDS CONFIRMATION (${holiday}) – call customer before scheduling` : `SEPTIC PUMP-OUT – booked online`,
+    confirm ? `SEPTIC PUMP-OUT – NEEDS CONFIRMATION (${confirm}) – call customer before scheduling` : `SEPTIC PUMP-OUT – booked online`,
     `Requested: ${when}`,
     `Tank size: ${tankText}`,
     `Dosing tank: ${dosingText}`,
@@ -489,7 +493,7 @@ async function bookPumpOut(env, ctx, input, source) {
     await sm8(env, "POST", "jobcontact.json", {
       job_uuid: jobUuid, type: "JOB", first: first || "", last: rest.join(" "), mobile: b.phone, email: b.email || "",
     });
-    if (!holiday) {
+    if (!confirm) {
       await sm8(env, "POST", "jobactivity.json", {
         job_uuid: jobUuid,
         staff_uuid: opening.staff.uuid,
@@ -507,15 +511,15 @@ async function bookPumpOut(env, ctx, input, source) {
   // Team alerts (email + text) run after the response.
   const headline = scheduled
     ? `PUMP-OUT BOOKED ONLINE – ${when}`
-    : holiday
-      ? `PUMP-OUT REQUEST – NEEDS CONFIRMATION (${holiday}) – ${when}`
+    : confirm
+      ? `PUMP-OUT REQUEST – NEEDS CONFIRMATION (${confirm}) – ${when}`
       : `PUMP-OUT BOOKING NEEDS SCHEDULING – customer asked for ${when}`;
   const alert = [
     headline,
     scheduled
       ? `Scheduled for ${opening.staff.name}, ${opening.start.slice(11, 16)}–${opening.end.slice(11, 16)}`
-      : holiday
-        ? `This is a holiday, so it was NOT put on the schedule. Call the customer to confirm, then schedule the job in ServiceM8.`
+      : confirm
+        ? `This is ${holiday ? "a holiday" : "a Saturday"}, so it was NOT put on the schedule. Call the customer to confirm, then schedule the job in ServiceM8.`
         : `The job was created in ServiceM8 but could not be put on the schedule. Please call the customer.`,
     `Name: ${b.name}`,
     `Phone: ${b.phone}`,
@@ -543,6 +547,8 @@ async function bookPumpOut(env, ctx, input, source) {
         ok: true, scheduled: false, when, needs_confirmation: true,
         message: holiday
           ? `${day.label} is ${holiday}, so we'll call you to confirm before we schedule it.`
+          : confirm
+          ? `Saturday appointments are confirmed by phone, so we'll call you to confirm ${when} before we schedule it.`
           : `We received your request for ${when}. Our team will call to confirm.`,
       };
   const result = { status: 200, body };
@@ -582,7 +588,7 @@ ABOUT THE BUSINESS
 BOOKING A PUMP-OUT IN CHAT
 - If someone wants their tank pumped, offer to book it now. Collect: tank size (1,000, 1,250, or 1,500+ gallons), whether they have a dosing tank (yes or no), full name, phone number, and the service address. Email and notes for the driver (gate code, dogs, where the lids are) are optional. If they don't know the tank size, suggest 1,000 and note that it's unconfirmed in the notes.
 - Use list_pump_openings to get real open times and offer up to three, as "day, morning (8am–12pm)" or "day, afternoon (12pm–5pm)". Only offer times from that list. Same-day pump-outs can't be booked online; for today, ask them to call ${PHONE}.
-- Openings marked needs_confirmation fall on a major holiday. If they pick one, tell them the team will call to confirm before it's scheduled.
+- Openings marked needs_confirmation fall on a Saturday or a major holiday. If they pick one, tell them the team will call to confirm before it's scheduled.
 - Before booking, repeat everything back (time, tank size, dosing tank, name, phone, address) and ask them to confirm. Only call book_pump_out after they say yes, using the exact slot id from list_pump_openings.
 - If the result says scheduled: true, tell them they're booked for that window and the driver arrives during it. If scheduled is false, give them the message from the result. If the time was taken, get fresh openings and offer others.
 - Warning signs: slow drains throughout the house, gurgling, soggy or extra-green areas over the drain field, sewage odors, backups into tubs or toilets.
@@ -621,7 +627,7 @@ const TOOLS = [
   },
   {
     name: "list_pump_openings",
-    description: "List real open pump-out times (morning or afternoon windows) from the live schedule, starting tomorrow. Each opening has a slot id to pass to book_pump_out. Openings with needs_confirmation fall on a holiday.",
+    description: "List real open pump-out times (morning or afternoon windows) from the live schedule, starting tomorrow. Each opening has a slot id to pass to book_pump_out. Openings with needs_confirmation fall on a Saturday or holiday.",
     input_schema: { type: "object", properties: {} },
   },
   {
@@ -668,7 +674,7 @@ async function runTool(env, ctx, name, input) {
     if (name === "check_availability") return await checkAvailability(env, input.days_ahead);
     if (name === "list_pump_openings") {
       const slots = await pumpSlots(env);
-      return { openings: slots.slice(0, 12).map((x) => ({ slot: x.id, when: `${x.day}, ${x.label}`, needs_confirmation: x.needs_confirmation, holiday: x.holiday || undefined })), more_available: slots.length > 12 };
+      return { openings: slots.slice(0, 14).map((x) => ({ slot: x.id, when: `${x.day}, ${x.label}`, needs_confirmation: x.needs_confirmation, reason: x.confirm || undefined })), more_available: slots.length > 14 };
     }
     if (name === "book_pump_out") {
       const r = await bookPumpOut(env, ctx, input, "Website chat");

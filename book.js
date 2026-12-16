@@ -21,7 +21,7 @@
         var days = [], byDay = {};
         j.slots.forEach(function (s) { if (!byDay[s.date]) { byDay[s.date] = []; days.push(s); } byDay[s.date].push(s); });
         slotsBox.innerHTML = days.map(function (d) {
-          return '<div class="slot-day"><b>' + esc(d.day) + (d.holiday ? ' <span class="slot-hol">' + esc(d.holiday) + ' · we\'ll call to confirm</span>' : '') + '</b><div class="pick">' + byDay[d.date].map(function (s) {
+          return '<div class="slot-day"><b>' + esc(d.day) + (d.confirm ? ' <span class="slot-hol">' + (d.holiday ? esc(d.holiday) + ' · ' : '') + 'we\'ll call to confirm</span>' : '') + '</b><div class="pick">' + byDay[d.date].map(function (s) {
             return '<label><input type="radio" name="slot" value="' + esc(s.id) + '"' + (keep === s.id ? ' checked' : '') + '><span>' + esc(s.label) + '</span></label>';
           }).join('') + '</div></div>';
         }).join('');

@@ -32,10 +32,10 @@ Notes:
 
 `book-pumping.html` lets customers book a pump-out straight onto the ServiceM8 schedule.
 
-- They pick tank size (1,000 / 1,250 / 1,500+ gal), dosing tank yes/no, and an open **morning (8–12)** or **afternoon (12–5)**, Mon–Fri, from tomorrow up to 14 days out.
+- They pick tank size (1,000 / 1,250 / 1,500+ gal), dosing tank yes/no, and an open **morning (8–12)** or **afternoon (12–5)**, Mon–Sat, from tomorrow up to 14 days out.
 - Openings come live from ServiceM8 (`/api/pump-slots`): a window is open when **Tyler Miskiv** has a free 2-hour gap in it.
 - Booking (`/api/book-pumping`) re-checks the schedule, then creates a **Work Order** job in the **Pump Outs** category with the tank details, adds the customer as job contact, and schedules a 2-hour visit for Tyler. The team gets an email (and text, if Twilio is set up).
-- **Major holidays** (New Year's Day, Memorial Day, July 4th, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas; weekend ones move to the observed weekday) still show online, marked "we'll call to confirm". Those bookings create an **unscheduled** Work Order labelled NEEDS CONFIRMATION and a "needs confirmation" email, so nothing lands on the schedule until the team calls. The list is in `majorHolidays()` in `worker/index.js`.
+- **Saturdays and major holidays** (holidays: New Year's Day, Memorial Day, July 4th, Labor Day, Thanksgiving and the day after, Christmas Eve, Christmas; weekend ones move to the observed weekday) show online, marked "we'll call to confirm". Those bookings create an **unscheduled** Work Order labelled NEEDS CONFIRMATION and a "needs confirmation" email, so nothing lands on the schedule until the team calls. The list is in `majorHolidays()` in `worker/index.js`.
 - The **chat assistant** can book pump-outs too: it collects the same details, offers real openings, reads everything back, and books after the customer confirms.
 - To change who takes bookings, the visit length, the windows or how far ahead people can book, edit `PUMP_BOOKING` near the middle of `worker/index.js`. Staff UUIDs are in ServiceM8 → Staff.
 
