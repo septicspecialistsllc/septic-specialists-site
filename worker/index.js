@@ -62,6 +62,8 @@ function sameOrigin(request) {
   }
 }
 
+const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e || ""));
+
 const clean = (v, max = 500) =>
   String(v ?? "").replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, max);
 
@@ -104,6 +106,8 @@ async function handleLead(request, env, ctx) {
   };
   if (!lead.phone || lead.phone.replace(/\D/g, "").length < 7)
     return json({ error: "Please include a phone number." }, 400);
+  if (!validEmail(lead.email))
+    return json({ error: "Please include a valid email address." }, 400);
 
   const result = await deliverLead(env, lead, "Website form");
   if (result.status === "not_configured") return json({ ok: false, fallback: true }, 503);
@@ -158,6 +162,15 @@ async function sm8(env, method, path, body) {
   return res;
 }
 
+// Customer goes on the job as both the job contact and the billing contact,
+// so ServiceM8 invoices and job emails go to the address they gave.
+async function addJobContacts(env, jobUuid, name, phone, email) {
+  const [first, ...rest] = String(name || "").split(/\s+/);
+  const base = { job_uuid: jobUuid, first: first || "", last: rest.join(" "), mobile: phone || "", email: email || "" };
+  await sm8(env, "POST", "jobcontact.json", { ...base, type: "JOB" });
+  await sm8(env, "POST", "jobcontact.json", { ...base, type: "BILLING" });
+}
+
 async function sendServiceM8(env, lead, source, text) {
   const res = await sm8(env, "POST", "job.json", {
     status: "Quote",
@@ -166,15 +179,7 @@ async function sendServiceM8(env, lead, source, text) {
   });
   const jobUuid = res.headers.get("x-record-uuid");
   if (jobUuid) {
-    const [first, ...rest] = (lead.name || "Website lead").split(/\s+/);
-    await sm8(env, "POST", "jobcontact.json", {
-      job_uuid: jobUuid,
-      type: "JOB",
-      first: first || "",
-      last: rest.join(" "),
-      mobile: lead.phone,
-      email: lead.email || "",
-    });
+    await addJobContacts(env, jobUuid, lead.name || "Website lead", lead.phone, lead.email);
   }
   return jobUuid;
 }
@@ -438,6 +443,7 @@ async function bookPumpOut(env, ctx, input, source) {
   const errors = [];
   if (!b.name) errors.push("your name");
   if (!b.phone || b.phone.replace(/\D/g, "").length < 10) errors.push("a valid phone number");
+  if (!validEmail(b.email)) errors.push("a valid email address");
   if (b.address.length < 6) errors.push("the service address");
   if (!TANK_SIZES.includes(b.tank)) errors.push("your tank size");
   if (!["yes", "no"].includes(b.dosing)) errors.push("whether you have a dosing tank");
@@ -489,10 +495,7 @@ async function bookPumpOut(env, ctx, input, source) {
 
   let scheduled = false;
   try {
-    const [first, ...rest] = b.name.split(/\s+/);
-    await sm8(env, "POST", "jobcontact.json", {
-      job_uuid: jobUuid, type: "JOB", first: first || "", last: rest.join(" "), mobile: b.phone, email: b.email || "",
-    });
+    await addJobContacts(env, jobUuid, b.name, b.phone, b.email);
     if (!confirm) {
       await sm8(env, "POST", "jobactivity.json", {
         job_uuid: jobUuid,
@@ -586,10 +589,10 @@ ABOUT THE BUSINESS
 - Pump-outs can be booked right here in the chat, or on the booking page at /book-pumping.
 
 BOOKING A PUMP-OUT IN CHAT
-- If someone wants their tank pumped, offer to book it now. Collect: tank size (1,000, 1,250, or 1,500+ gallons), whether they have a dosing tank (yes or no), full name, phone number, and the service address. Email and notes for the driver (gate code, dogs, where the lids are) are optional. If they don't know the tank size, suggest 1,000 and note that it's unconfirmed in the notes.
+- If someone wants their tank pumped, offer to book it now. Collect: tank size (1,000, 1,250, or 1,500+ gallons), whether they have a dosing tank (yes or no), full name, phone number, email address (required, for the confirmation and invoice), and the service address. Notes for the driver (gate code, dogs, where the lids are) are optional. If they don't know the tank size, suggest 1,000 and note that it's unconfirmed in the notes.
 - Use list_pump_openings to get real open times and offer up to three, as "day, morning (8am–12pm)" or "day, afternoon (12pm–5pm)". Only offer times from that list. Same-day pump-outs can't be booked online; for today, ask them to call ${PHONE}.
 - Openings marked needs_confirmation fall on a Saturday or a major holiday. If they pick one, tell them the team will call to confirm before it's scheduled.
-- Before booking, repeat everything back (time, tank size, dosing tank, name, phone, address) and ask them to confirm. Only call book_pump_out after they say yes, using the exact slot id from list_pump_openings.
+- Before booking, repeat everything back (time, tank size, dosing tank, name, phone, email, address) and ask them to confirm. Only call book_pump_out after they say yes, using the exact slot id from list_pump_openings.
 - If the result says scheduled: true, tell them they're booked for that window and the driver arrives during it. If scheduled is false, give them the message from the result. If the time was taken, get fresh openings and offer others.
 - Warning signs: slow drains throughout the house, gurgling, soggy or extra-green areas over the drain field, sewage odors, backups into tubs or toilets.
 
@@ -597,7 +600,7 @@ HOW TO HELP
 - Keep replies short: 1–4 sentences, plain language, no markdown headings or tables.
 - Always reply in the visitor's language. If they write in Spanish, answer in Spanish.
 - Your main goal is to help visitors get a free estimate. When someone describes a problem or asks about service, offer to set up a free estimate.
-- To set up an estimate, collect: full name, phone number, service address or town, and a short description of the problem. Email and a preferred day/time are optional. Ask for a few items at a time, not a long list.
+- To set up an estimate, collect: full name, phone number, email address, service address or town, and a short description of the problem. A preferred day/time is optional. Email is required: we use it to send confirmations and invoices. If they hesitate, explain that briefly. Ask for a few items at a time, not a long list.
 - Before submitting, repeat the details back briefly and ask them to confirm. Only call submit_estimate_request after they confirm. Never submit made-up or placeholder details.
 - For free estimates (not pump-outs), if they ask about times, use check_availability and offer up to three openings. Make clear these are requested times and the team will call to confirm. Never say an estimate appointment is booked or guaranteed.
 - After submitting, tell them the team usually responds within one business day (Mon–Fri) and they can call ${PHONE} for anything urgent.
@@ -615,14 +618,14 @@ const TOOLS = [
       properties: {
         name: { type: "string", description: "Visitor's full name" },
         phone: { type: "string", description: "Phone number" },
-        email: { type: "string", description: "Email, if given" },
+        email: { type: "string", description: "Email address (required, for confirmation and invoice)" },
         address: { type: "string", description: "Service address or town" },
         service: { type: "string", description: "Service needed, e.g. Septic Pumping, Drain Field Repair, Not sure" },
         details: { type: "string", description: "Short summary of the problem in English" },
         preferred_time: { type: "string", description: "Preferred day/time if given" },
         language: { type: "string", description: "Language the visitor used, e.g. English or Spanish" },
       },
-      required: ["name", "phone", "address", "details"],
+      required: ["name", "phone", "email", "address", "details"],
     },
   },
   {
@@ -642,10 +645,10 @@ const TOOLS = [
         name: { type: "string" },
         phone: { type: "string" },
         address: { type: "string", description: "Service address with city" },
-        email: { type: "string" },
+        email: { type: "string", description: "Email address (required, for confirmation and invoice)" },
         notes: { type: "string", description: "Notes for the driver, in English" },
       },
-      required: ["slot", "tank_size", "dosing_tank", "name", "phone", "address"],
+      required: ["slot", "tank_size", "dosing_tank", "name", "phone", "email", "address"],
     },
   },
   {
@@ -667,6 +670,7 @@ async function runTool(env, ctx, name, input) {
         preferred_time: clean(input.preferred_time, 200), language: clean(input.language, 20),
       };
       if (!lead.phone || lead.phone.replace(/\D/g, "").length < 7) return { ok: false, error: "A valid phone number is required." };
+      if (!validEmail(lead.email)) return { ok: false, error: "A valid email address is required. Ask the visitor for it." };
       const r = await deliverLead(env, lead, "Website chat");
       if (r.status === "ok") return { ok: true, message: "Request sent to the team." };
       return { ok: false, error: "Could not send the request. Ask the visitor to call " + PHONE + "." };

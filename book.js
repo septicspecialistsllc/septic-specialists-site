@@ -40,6 +40,7 @@
     if (!d.get('slot')) missing.push('a day and time');
     if (!String(d.get('name') || '').trim()) missing.push('your name');
     if (String(d.get('phone') || '').replace(/\D/g, '').length < 10) missing.push('a valid phone number');
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(d.get('email') || '').trim())) missing.push('a valid email address');
     if (String(d.get('address') || '').trim().length < 6) missing.push('the service address');
     if (missing.length) { showErr('Please add ' + missing.join(', ') + '.'); return; }
 

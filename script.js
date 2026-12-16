@@ -57,6 +57,7 @@ var cf=document.getElementById('contact-form');
 if(cf)cf.addEventListener('submit',function(e){
   e.preventDefault();
   var d=new FormData(cf), btn=cf.querySelector('button[type=submit]');
+  if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(d.get('email')||'').trim())){var er=document.getElementById('cf-err');er.textContent='Please add a valid email address so we can send your confirmation and invoice.';er.hidden=false;return;}
   if(C.formEndpoint){
     btn.disabled=true;btn.textContent='Sending…';
     fetch(C.formEndpoint,{method:'POST',body:d,headers:{'Accept':'application/json'}})
