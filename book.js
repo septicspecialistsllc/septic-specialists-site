@@ -54,6 +54,7 @@
           form.hidden = true;
           var box = document.getElementById('booked');
           document.getElementById('booked-title').textContent = j.scheduled ? 'You\'re booked for ' + j.when + '.' : 'We got your request for ' + j.when + '.';
+          if (!j.scheduled) box.querySelector('.eyebrow').textContent = 'Request received';
           if (!j.scheduled) document.getElementById('booked-msg').innerHTML = esc(j.message || '') + ' Questions? Call <a href="tel:+19049800493">(904) 980-0493</a>.';
           box.hidden = false; box.focus(); box.scrollIntoView({ behavior: 'smooth', block: 'center' });
           if (typeof gtag === 'function') gtag('event', 'generate_lead', { form: 'pump_booking' });
