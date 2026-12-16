@@ -318,3 +318,37 @@ table.order td{vertical-align:top}
   .lbl img{width:1.2in;height:1.2in;object-fit:cover;border-radius:4pt;flex:none}
   .pgbreak{break-after:page}
 }
+
+/* jobs & material lists */
+.jno{display:inline-block;background:var(--forest);color:#fff;font-weight:800;border-radius:8px;padding:2px 8px;font-size:.88rem;flex:none}
+.jobcard{background:#fff;border:1px solid var(--line);border-left:5px solid var(--lime);border-radius:var(--radius);padding:14px;box-shadow:var(--shadow)}
+.jobcard .jh{display:flex;align-items:center;gap:10px}
+.jobcard .jh b{flex:1;font-size:1.1rem;line-height:1.2}
+.jobcard .ja{display:flex;gap:6px;align-items:flex-start;margin-top:8px;font-weight:600;color:var(--forest-2)}
+.jobcard .ja svg{width:18px;height:18px;flex:none;margin-top:2px}
+.jobcard .jd{margin-top:8px;color:var(--ink);font-size:.92rem;white-space:pre-wrap;max-height:9.5em;overflow:auto;background:var(--paper);border-radius:10px;padding:8px 10px}
+.jobcard .jv{margin-top:8px;font-size:.88rem;color:var(--muted);font-weight:600}
+.jobcard .jl{display:block;margin-top:10px;font-weight:700;color:var(--forest-2);text-decoration:none}
+.jobrow{display:flex;align-items:center;gap:10px;width:100%;text-align:left;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:8px;cursor:pointer;font:inherit;color:inherit}
+.jobrow:active{background:var(--lime-soft)}
+.jobrow .bd{flex:1;min-width:0}
+.jobrow .bd b{display:block;line-height:1.2}
+.jobrow .bd small{display:block;color:var(--muted);font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.jobrow .bd small.when{color:var(--forest-2);font-weight:700}
+.jobmini{display:flex;align-items:center;gap:10px;background:var(--lime-soft);border-radius:12px;padding:8px 10px}
+.jobmini .bd{flex:1;min-width:0}
+.jobmini .bd b{display:block;line-height:1.2}
+.jobmini .bd small{display:block;color:var(--forest-2);font-size:.8rem;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.pk{display:flex;align-items:center;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.pk:first-child{border-top:0}
+.pk.done{opacity:.55}
+.pk .thumb{width:58px;height:58px}
+.pk .bd{flex:1;min-width:0}
+.pk .bd b{display:block;line-height:1.2}
+.pk .bd .where{font-size:.86rem;color:var(--forest-2);font-weight:700;margin-top:2px}
+.pk .bd small{color:var(--muted);font-size:.8rem}
+.pk .pq{display:flex;flex-direction:column;align-items:center;gap:2px}
+.pk input.q{width:72px;text-align:center;font-weight:800;min-height:46px;padding:6px;font-size:1.1rem}
+.pk .u{font-size:.72rem;color:var(--muted)}
+.ro .iconbtn{flex:none}
+.tabs a{font-size:.7rem}

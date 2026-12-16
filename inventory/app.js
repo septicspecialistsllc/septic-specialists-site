@@ -15,6 +15,18 @@
       return `<option value="${esc(v)}"${String(v) === String(sel ?? "") ? " selected" : ""}>${esc(l)}</option>`; }).join("");
   const isOffice = () => S.me && (S.me.role === "staff" || S.me.role === "admin");
   const isAdmin = () => S.me && S.me.role === "admin";
+  const isCrew = () => S.me && S.me.role === "crew";
+  // The job being pulled for. Kept until the end of the day on this phone.
+  function loadJob() {
+    try { const j = JSON.parse(localStorage.getItem("invJob") || "null");
+      if (j && j.user === S.me.id && j.day === new Date().toDateString()) return j.job; } catch {}
+    return null;
+  }
+  function setJob(job) {
+    S.job = job;
+    try { localStorage.setItem("invJob", JSON.stringify({ user: S.me.id, day: new Date().toDateString(), job })); } catch {}
+  }
+  const jobLabel = (j) => j ? `#${j.no}${j.customer ? " · " + j.customer : ""}` : "";
   const n = (v) => (v === null || v === undefined || v === "" ? "" : String(Math.round(Number(v) * 1000) / 1000));
   const isLow = (it) => it.min_qty !== null && it.min_qty !== undefined && Number(it.qty) <= Number(it.min_qty);
   const money = (v) => (v === null || v === undefined ? "" : "$" + Number(v).toFixed(2));
@@ -52,6 +64,8 @@
     left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="18" height="18"><path d="m15 5-7 7 7 7"/></svg>',
     edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
     print: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M7 9V3h10v6M7 17H4v-7h16v7h-3M7 14h10v7H7z"/></svg>',
+    job: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
+    clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h6v3H9zM7 5H5v16h14V5h-2M9 12l2 2 4-4M9 17h6"/></svg>',
     mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
   };
 
@@ -124,10 +138,10 @@
     const tab = (href, key, icon, label, extra = "") => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}${extra}</a>`;
     const navA = (href, key, label, extra = "") => `<a href="${href}" class="${active === key ? "on" : ""}">${label}${extra}</a>`;
     return `<header class="top"><img src="/inventory/icon-192.png" alt=""><div class="brand">Inventory<small>Septic Specialists</small></div><div class="spacer"></div>
-      <nav>${navA("#/", "scan", "Scan")}${navA("#/items", "items", "Items")}${isOffice() ? navA("#/reorder", "reorder", "Reorder", badge) : ""}${navA("#/more", "more", "More")}</nav>
+      <nav>${navA("#/", "scan", isCrew() ? "Job" : "Scan")}${navA("#/lists", "lists", "Lists")}${navA("#/items", "items", "Items")}${isOffice() ? navA("#/reorder", "reorder", "Reorder", badge) : ""}${navA("#/more", "more", "More")}</nav>
       <span class="who">${esc(S.me.name)}</span></header>
       <main class="${mainClass}">${content}</main>
-      <nav class="tabs">${tab("#/", "scan", I.scan, "Scan")}${tab("#/items", "items", I.list, "Items", isOffice() ? "" : badge)}${isOffice() ? tab("#/reorder", "reorder", I.cart, "Reorder", badge) : ""}${tab("#/more", "more", I.more, "More")}</nav>`;
+      <nav class="tabs">${tab("#/", "scan", isCrew() ? I.job : I.scan, isCrew() ? "Job" : "Scan")}${tab("#/lists", "lists", I.clip, "Lists")}${tab("#/items", "items", I.list, "Items")}${isOffice() ? tab("#/reorder", "reorder", I.cart, "Reorder", badge) : ""}${tab("#/more", "more", I.more, "More")}</nav>`;
   }
   const loading = () => `<div class="loading"><div class="spin"></div></div>`;
   const back = (href, label) => `<a class="back" href="${href}">${I.left} ${esc(label)}</a>`;
@@ -284,13 +298,18 @@
     if (r.location_id) { beep(); await closeScanner(); location.hash = `#/loc/${r.location_id}`; return; }
     if (r.item_id) {
       beep();
-      if (S.mode === "lookup") {
+      const mode = isCrew() ? "take" : S.mode;
+      if (mode === "take" && isCrew() && !(S.job || loadJob())) {
+        await closeScanner();
+        return pickJob((j) => { setJob(j); toast(`Pulling for job #${j.no}. Scan again.`); if (location.hash === "#/" || !location.hash) route(); });
+      }
+      if (mode === "lookup") {
         await closeScanner();
         if (location.hash === `#/item/${r.item_id}`) route(); else location.hash = `#/item/${r.item_id}`;
         return;
       }
       const { item } = await api(`/items/${r.item_id}`);
-      return moveSheet(item, S.mode, { fromScan: true });
+      return moveSheet(item, mode, { fromScan: true });
     }
     // nothing matched
     if (how.typed) {
@@ -305,6 +324,11 @@
   }
 
   function unknownCodeSheet(code) {
+    if (!isOffice()) {
+      sheet("Not in inventory", `<p>Nothing is saved with this code:</p><p style="font-family:ui-monospace,Menlo,monospace;background:var(--paper);border-radius:10px;padding:10px;margin:10px 0;word-break:break-all">${esc(code)}</p>
+        <p>Try scanning the shelf label, search the <b>Items</b> tab, or ask the office to add it.</p>`, { onClose: resumeScan });
+      return;
+    }
     const s = sheet("New barcode", `<p>Nothing is saved with this code yet:</p>
       <p style="font-family:ui-monospace,Menlo,monospace;background:var(--paper);border-radius:10px;padding:10px;margin:10px 0;word-break:break-all">${esc(code)}</p>
       <div style="display:grid;gap:10px">
@@ -340,25 +364,30 @@
     const verbs = { take: "Take", add: "Add", count: "Save count" };
     const start = kind === "count" ? n(item.qty) : 1;
     let lowShown = false;
+    let job = kind === "take" ? (S.job || loadJob()) : null;
+    const jobRow = () => job
+      ? `<div class="jobmini"><span class="jno">#${esc(job.no)}</span><span class="bd"><b>${esc(job.customer || "")}</b><small>${esc(job.address || "")}</small></span><button type="button" class="btn ghost small" data-a="job">Change</button></div>`
+      : `<button type="button" class="btn ${isCrew() ? "primary" : "ghost"} block" data-a="job">${I.job} Pick the ServiceM8 job${isCrew() ? "" : " (optional)"}</button>`;
     const s = sheet(titles[kind], `
       <div class="mini">${thumb(item)}<div><b>${esc(item.name)}</b><small>${esc(n(item.qty))} ${esc(item.unit)} on hand${whereText(item) ? " · " + esc(whereText(item)) : ""}</small></div></div>
       <label class="f">${kind === "count" ? `How many are there now? (${esc(item.unit)})` : `How many? (${esc(item.unit)})`}</label>
       <div class="stepper"><button type="button" data-step="-1">−</button><input class="i" name="qty" type="number" inputmode="decimal" step="any" min="0" value="${esc(start)}"><button type="button" data-step="1">+</button></div>
-      ${kind !== "count" ? `<label class="f">Job # or customer <span style="text-transform:none;font-weight:500">(optional)</span></label><input class="i" name="job_ref" value="${esc(S.lastJob || "")}" placeholder="e.g. 2481 or Smith – Orange Park">` : ""}
+      ${kind === "take" ? `<label class="f">For job</label><div class="jobslot">${jobRow()}</div>` : ""}
       <label class="f">Note <span style="text-transform:none;font-weight:500">(optional)</span></label><input class="i" name="note" placeholder="${kind === "count" ? "e.g. found 2 behind the rack" : "e.g. broken, returned to vendor"}">
       <div class="lowbox"></div>`, {
       submitLabel: verbs[kind],
       onClose: () => { resumeScan(); after && after(); },
       submit: async (f, close) => {
         if (lowShown) return false;
-        const job = val(f, "job_ref");
-        if (job !== undefined) S.lastJob = job;
-        const r = await api(`/items/${item.id}/move`, { method: "POST", body: { kind, qty: val(f, "qty"), job_ref: job, note: val(f, "note") } });
+        if (kind === "take" && isCrew() && !job) throw new Error("Pick the ServiceM8 job these materials are for.");
+        const r = await api(`/items/${item.id}/move`, { method: "POST", body: { kind, qty: val(f, "qty"), job_uuid: job ? job.uuid : null, note: val(f, "note") } });
         const it = S.items && S.items.find((x) => x.id === item.id);
         if (it) it.qty = r.qty;
-        if (r.low && kind === "take") {
+        if (kind === "take" && (r.short > 0 || r.low)) {
           lowShown = true; beep("alarm");
-          f.querySelector(".lowbox").innerHTML = `<div class="lowalert"><b>LOW STOCK</b>${esc(item.name)}: only ${esc(n(r.qty))} ${esc(item.unit)} left (alarm at ${esc(n(item.min_qty))}).${r.alerted ? "<br>The office has been emailed." : ""}</div>`;
+          f.querySelector(".lowbox").innerHTML = r.short > 0
+            ? `<div class="lowalert"><b>NOT ENOUGH IN STOCK</b>You took ${esc(n(r.taken))} of ${esc(n(Number(val(f, "qty"))))} ${esc(item.unit)} ${esc(item.name)}.<br>The office has been emailed about the other ${esc(n(r.short))}.</div>`
+            : `<div class="lowalert"><b>LOW STOCK</b>${esc(item.name)}: only ${esc(n(r.qty))} ${esc(item.unit)} left${item.min_qty != null ? ` (alarm at ${esc(n(item.min_qty))})` : ""}.${r.alerted ? "<br>The office has been emailed." : ""}</div>`;
           const btn = f.querySelector("button[type=submit]"); btn.textContent = "OK"; btn.classList.add("dark"); btn.classList.remove("primary");
           f.querySelector("[data-close].ghost")?.remove();
           return true;
@@ -367,6 +396,9 @@
       },
     });
     s.el.addEventListener("click", (e) => {
+      if (e.target.closest("[data-a=job]")) {
+        return pickJob((j) => { job = j; setJob(j); s.el.querySelector(".jobslot").innerHTML = jobRow(); });
+      }
       const b = e.target.closest("[data-step]"); if (!b) return;
       const inp = s.el.elements.qty; inp.value = Math.max(0, (Number(inp.value) || 0) + Number(b.dataset.step));
     });
@@ -402,7 +434,7 @@
     if (!S.items) { $app.innerHTML = shell("items", loading()); await loadItems(); }
     const f = S.filter;
     const counts = { all: S.items.length, low: lowItems().length, nophoto: S.items.filter((i) => !i.photo_key).length };
-    const chips = [["all", "All"], ["low", "Low stock"], ["nophoto", "Needs photo"]];
+    const chips = [["all", "All"], ["low", "Low stock"], ...(isOffice() ? [["nophoto", "Needs photo"]] : [])];
     const cats = [...new Set(S.items.map((i) => i.category).filter(Boolean))].sort();
     $app.innerHTML = shell("items", `
       <div class="pagehead"><h1>Items</h1><div class="search"><span>${I.search}</span><input class="i" id="q" type="search" placeholder="Search name, part #, shelf…" value="${esc(f.q)}"></div></div>
@@ -444,7 +476,7 @@
       ${back("#/items", "Items")}
       <div class="hero">
         <div class="photo">${it.photo_key ? `<img src="${photoUrl(it)}" alt="${esc(it.name)}" data-zoom>` : I.box}
-          <label class="btn small ${it.photo_key ? "ghost" : "primary"} pbtn">${I.cam} ${it.photo_key ? "Change photo" : "Add photo"}<input type="file" accept="image/*" capture="environment" hidden id="ph"></label></div>
+          ${isOffice() ? `<label class="btn small ${it.photo_key ? "ghost" : "primary"} pbtn">${I.cam} ${it.photo_key ? "Change photo" : "Add photo"}<input type="file" accept="image/*" capture="environment" hidden id="ph"></label>` : ""}</div>
         <div>
           <h1 style="font-size:1.6rem">${esc(it.name)}</h1>
           <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:6px">${low ? `<span class="pill low">LOW STOCK</span>` : it.min_qty !== null ? `<span class="pill ok">Stock OK</span>` : ""}
@@ -456,8 +488,8 @@
       </div>
       <div class="moveact">
         <button class="btn dark" data-move="take">${I.minus} Take out</button>
-        <button class="btn primary" data-move="add">${I.plus} Put in</button>
-        <button class="btn ghost" data-move="count">${I.count} Count</button>
+        ${isOffice() ? `<button class="btn primary" data-move="add">${I.plus} Put in</button>
+        <button class="btn ghost" data-move="count">${I.count} Count</button>` : ""}
       </div>
       <div class="cols"><div>
         <div class="card"><h3>Details ${isOffice() ? `<button class="btn ghost small act" data-a="edit">${I.edit} Edit</button>` : ""}</h3>
@@ -465,10 +497,10 @@
           ${it.description ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(it.description)}</p>` : ""}
           ${dist && isOffice() ? `<p style="margin-top:12px;font-size:.9rem;color:var(--muted)">Order from ${esc(dist.name)}${dist.email ? ` · ${esc(dist.email)}` : " (no order email saved)"}${dist.phone ? ` · <a href="tel:${esc(dist.phone)}">${esc(dist.phone)}</a>` : ""}</p>` : ""}
         </div>
-        <div class="card"><h3>Barcodes <span class="count">${it.codes.length}</span><span class="act" style="display:flex;gap:6px"><button class="btn ghost small" data-a="label">${I.print} Label</button><button class="btn ghost small" data-a="code">${I.plus} Code</button></span></h3>
+        ${isOffice() ? `<div class="card"><h3>Barcodes <span class="count">${it.codes.length}</span><span class="act" style="display:flex;gap:6px"><button class="btn ghost small" data-a="label">${I.print} Label</button><button class="btn ghost small" data-a="code">${I.plus} Code</button></span></h3>
           ${it.codes.length ? `<ul class="codes">${it.codes.map((c) => `<li><span>${esc(c)}</span>${isOffice() ? `<button class="iconbtn" data-del="${esc(c)}" aria-label="Remove">${I.trash}</button>` : ""}</li>`).join("")}</ul>`
           : `<p class="none">No product barcodes saved. Print our QR label for the shelf or bin, or add the maker's barcode.</p>`}
-        </div>
+        </div>` : ""}
       </div><div>
         <div class="card"><h3>History</h3>
           ${moves.length ? moves.map((m) => `<div class="mv"><div class="d ${m.delta < 0 ? "neg" : "pos"}">${m.kind === "count" ? "=" + esc(n(m.qty_after)) : (m.delta > 0 ? "+" : "") + esc(n(m.delta))}</div>
@@ -489,7 +521,7 @@
       if (a.dataset.a === "label") { S.labelPick = { items: [id], locs: [] }; location.hash = "#/labels"; }
       if (a.dataset.a === "code") codeSheet(it);
     });
-    main.querySelector("#ph").addEventListener("change", async (e) => {
+    main.querySelector("#ph")?.addEventListener("change", async (e) => {
       const file = e.target.files[0]; if (!file) return;
       toast("Uploading photo…", 4000);
       try { await uploadPhoto(id, file); S.items = null; toast("Photo saved"); showItem(id); } catch (err) { toast(err.message, 4000); }
@@ -598,6 +630,208 @@
       if (!confirm(`Remove "${it.name}" from inventory? Its history is kept.`)) return;
       await api(`/items/${it.id}`, { method: "DELETE" }); s.close(); S.items = null; location.hash = "#/items";
     });
+  }
+
+
+  /* ---------- ServiceM8 jobs ---------- */
+  function visitText(v) {
+    if (!v) return "";
+    const d = new Date(String(v).replace(" ", "T"));
+    return isNaN(d) ? v : d.toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  }
+  function jobCardHtml(j, { change, link } = {}) {
+    return `<div class="jobcard">
+      <div class="jh"><span class="jno">#${esc(j.no)}</span><b>${esc(j.customer || "Customer not set")}</b>${change ? `<button type="button" class="btn ghost small" data-a="changejob">Change</button>` : ""}</div>
+      ${j.address ? `<div class="ja">${I.pin}<span>${esc(j.address)}</span></div>` : ""}
+      ${j.description ? `<div class="jd">${esc(j.description)}</div>` : ""}
+      ${j.next_visit ? `<div class="jv">Scheduled ${esc(visitText(j.next_visit))}</div>` : ""}
+      ${link ? `<a class="jl" href="#/job/${esc(j.uuid)}">Job card & materials pulled ›</a>` : ""}
+    </div>`;
+  }
+  // Pick a ServiceM8 job by typing its job number. Installers / techs also see the jobs scheduled for them.
+  async function pickJob(onPick, { title = "Which job is this for?" } = {}) {
+    const s = sheet(title, `
+      <label class="f" style="margin-top:0">ServiceM8 job number</label>
+      <div style="display:flex;gap:8px"><input class="i" name="no" inputmode="numeric" placeholder="e.g. 1205" autocomplete="off" enterkeyhint="search" style="font-size:1.2rem;font-weight:700"><button type="button" class="btn primary" data-a="find">Look up</button></div>
+      <div class="found" style="margin-top:12px"></div>
+      ${isCrew() ? `<label class="f">Scheduled for you</label><div class="joblist">${loading()}</div>` : ""}`, { onClose: resumeScan });
+    const found = s.el.querySelector(".found");
+    let hit = null;
+    const row = (j) => `<button type="button" class="jobrow" data-uuid="${esc(j.uuid)}"><span class="jno">#${esc(j.no)}</span><span class="bd"><b>${esc(j.customer || "—")}</b><small>${esc(j.address || "")}</small>${j.next_visit ? `<small class="when">${esc(visitText(j.next_visit))}</small>` : ""}</span>${j.open_lists ? `<span class="pill onorder">${j.open_lists} list${j.open_lists > 1 ? "s" : ""}</span>` : ""}</button>`;
+    const find = async () => {
+      const no = s.el.elements.no.value.trim().replace(/^#/, "");
+      if (!no) return;
+      found.innerHTML = loading();
+      try {
+        hit = (await api("/jobs/find?no=" + encodeURIComponent(no))).job;
+        found.innerHTML = jobCardHtml(hit) + (hit.status !== "Work Order" ? `<div class="note-info" style="margin-top:8px">This job is a <b>${esc(hit.status)}</b> in ServiceM8, not a work order.</div>` : "")
+          + `<button type="button" class="btn primary block" style="margin-top:10px" data-a="use">Use job #${esc(hit.no)}</button>`;
+      } catch (e) { hit = null; found.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    };
+    let mine = [];
+    if (isCrew()) {
+      api("/jobs").then((d) => { mine = d.mine; s.el.querySelector(".joblist").innerHTML = mine.map(row).join("") || `<p class="none">Nothing scheduled for you in ServiceM8 for the next two weeks. Type the job number above.</p>`; })
+        .catch((e) => { s.el.querySelector(".joblist").innerHTML = `<div class="err">${esc(e.message)}</div>`; });
+    }
+    setTimeout(() => s.el.elements.no.focus(), 60);
+    s.el.elements.no.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); find(); } });
+    s.el.addEventListener("click", async (e) => {
+      if (e.target.closest("[data-a=find]")) return find();
+      if (e.target.closest("[data-a=use]") && hit) { s.close(); return onPick(hit); }
+      const r = e.target.closest("[data-uuid]"); if (!r) return;
+      const j = mine.find((x) => x.uuid === r.dataset.uuid);
+      if (j) { s.close(); await onPick(j); }
+    });
+  }
+
+  async function showJob(uuid) {
+    $app.innerHTML = shell("scan", loading());
+    const { job, visits, lists, pulled } = await api(`/jobs/${uuid}`);
+    const st = { Open: "s-requested", Picked: "s-passed", Short: "s-failed" };
+    $app.innerHTML = shell("scan", `${back(isCrew() ? "#/" : "#/lists", isCrew() ? "Job" : "Lists")}
+      ${jobCardHtml(job)}
+      <div class="actions" style="margin-top:12px">${!isCrew() || S.job?.uuid !== uuid ? `<button class="btn primary" data-a="use">Pull materials for this job</button>` : ""}${isOffice() ? `<a class="btn ghost" href="#/list/new?job=${esc(uuid)}">${I.plus} Material list</a>` : ""}</div>
+      ${visits.length ? `<div class="card"><h3>Scheduled</h3>${visits.map((v) => `<div class="mv"><div class="t">${esc(visitText(v.start))}<small>${esc(v.staff)}</small></div></div>`).join("")}</div>` : ""}
+      <div class="card"><h3>Material lists <span class="count">${lists.length}</span></h3>
+        ${lists.length ? lists.map((l) => `<a class="mv" href="#/list/${l.id}" style="text-decoration:none;color:inherit"><div class="t"><b>${esc(l.title || "Material list #" + l.id)}</b><small>${l.line_count} item${l.line_count === 1 ? "" : "s"} · ${esc(l.created_by || "")} · ${esc(when(l.created_at))}</small></div><span class="pill ${st[l.status] || ""}">${esc(l.status)}</span></a>`).join("") : `<p class="none">No material list for this job.</p>`}</div>
+      <div class="card"><h3>Materials pulled <span class="count">${pulled.length}</span></h3>
+        ${pulled.length ? pulled.map((m) => `<div class="mv"><div class="d ${m.delta < 0 ? "neg" : "pos"}">${m.delta > 0 ? "+" : ""}${esc(n(m.delta))}</div><div class="t"><a href="#/item/${m.item_id}" style="font-weight:700;text-decoration:none">${esc(m.name)}</a> ${esc(m.unit)}${m.list_id ? ` · list #${m.list_id}` : ""}<small>${esc(m.user_name || "")} · ${esc(when(m.created_at))}</small></div></div>`).join("") : `<p class="none">Nothing pulled for this job yet.</p>`}</div>`);
+    $app.querySelector("[data-a=use]")?.addEventListener("click", () => { setJob(job); toast(`Pulling for job #${job.no}`); location.hash = "#/"; });
+  }
+
+  /* ---------- installer / tech home ---------- */
+  async function showCrewHome() {
+    S.job = S.job || loadJob();
+    $app.innerHTML = shell("scan", `<div class="pagehead"><h1>Job</h1></div>
+      ${S.job ? jobCardHtml(S.job, { change: true, link: true }) : `<div class="card" style="text-align:center;padding:26px"><h3 style="justify-content:center">Which job are you pulling materials for?</h3><p style="color:var(--muted);margin-bottom:14px">Pick it from ServiceM8 first. Everything you take is recorded on that job.</p><button class="btn primary block" data-a="changejob">${I.job} Choose job</button></div>`}
+      <div id="joblists"></div>
+      ${S.job ? `<button class="bigscan" id="go" style="margin-top:12px">${I.scan}Scan materials<small>Scan each item you take for job #${esc(S.job.no)}</small></button>
+        <form id="manual" class="card" style="display:flex;gap:8px;padding:10px;margin-top:12px"><input class="i" name="code" placeholder="Or type a code or item name" autocomplete="off"><button class="btn ghost">Go</button></form>` : ""}`);
+    const main = $app.querySelector("main");
+    main.addEventListener("click", (e) => { if (e.target.closest("[data-a=changejob]")) pickJob((j) => { setJob(j); showCrewHome(); }); });
+    main.querySelector("#go")?.addEventListener("click", openScanner);
+    main.querySelector("#manual")?.addEventListener("submit", (e) => { e.preventDefault(); const v = e.target.code.value.trim(); if (!v) return; e.target.code.value = ""; handleCode(v, { typed: true }); });
+    if (S.job) {
+      try {
+        const { lists } = await api(`/jobs/${S.job.uuid}`);
+        const open = lists.filter((l) => l.status !== "Picked");
+        const box = main.querySelector("#joblists");
+        if (box) box.innerHTML = open.length ? `<div class="card" style="margin-top:12px"><h3>Material list${open.length > 1 ? "s" : ""} from the office</h3>${open.map((l) => `<a class="btn ${l.status === "Short" ? "ghost" : "primary"} block" style="margin-top:8px" href="#/list/${l.id}">${I.clip} ${esc(l.title || "Material list #" + l.id)} · ${l.line_count} item${l.line_count === 1 ? "" : "s"}${l.status === "Short" ? " (short)" : ""}</a>`).join("")}</div>` : "";
+      } catch {}
+    }
+  }
+
+  /* ---------- material lists ---------- */
+  const listStatus = { Open: ["s-requested", "To pick"], Picked: ["s-passed", "Picked"], Short: ["s-failed", "Short"] };
+  async function showLists() {
+    $app.innerHTML = shell("lists", loading());
+    const all = !!S.listsAll;
+    const { lists } = await api("/lists" + (all ? "?all=1" : ""));
+    const myJob = S.job || loadJob();
+    $app.innerHTML = shell("lists", `<div class="pagehead"><h1>Material lists</h1><div class="grow"></div>${isOffice() ? `<a class="btn primary small" href="#/list/new">${I.plus} New list</a>` : ""}</div>
+      <p style="color:var(--muted);margin:-6px 0 12px">${isOffice() ? "Lists of materials for a ServiceM8 job. Installers and techs pick from them; anything they can't get emails the office." : "Materials the office has set out for each job. Open one to pick it."}</p>
+      <div class="chips"><button class="chip ${all ? "" : "on"}" data-all="0">To pick / short</button><button class="chip ${all ? "on" : ""}" data-all="1">All</button></div>
+      <div class="list">${lists.length ? lists.map((l) => { const [cls, lab] = listStatus[l.status] || ["", l.status];
+        return `<a class="pc" href="#/list/${l.id}"><div class="row1"><div class="addr">#${esc(l.job_no)} · ${esc(l.job_customer || "")}</div><span class="pill ${cls}">${esc(lab)}</span></div>
+        <div class="sub">${esc(l.title || "")}${l.title ? " · " : ""}${l.line_count} item${l.line_count === 1 ? "" : "s"}${l.picked_total ? ` · ${esc(n(l.picked_total))} of ${esc(n(l.qty_total))} picked` : ""}${myJob && myJob.uuid === l.job_uuid ? " · <b>your job</b>" : ""}</div>
+        <div class="sub">${esc(l.job_address || "")}</div></a>`; }).join("") : `<div class="empty">${isOffice() ? "No material lists yet. Tap <b>New list</b>, pick the ServiceM8 job and add what it needs." : "Nothing to pick right now."}</div>`}</div>`);
+    $app.querySelector("main").addEventListener("click", (e) => { const c = e.target.closest("[data-all]"); if (c) { S.listsAll = c.dataset.all === "1"; showLists(); } });
+  }
+
+  async function showList(id) {
+    $app.innerHTML = shell("lists", loading());
+    const { list: l, lines } = await api(`/lists/${id}`);
+    const [cls, lab] = listStatus[l.status] || ["", l.status];
+    const job = { uuid: l.job_uuid, no: l.job_no, customer: l.job_customer, address: l.job_address, description: l.job_desc };
+    const remaining = (x) => Math.max(0, x.qty - (x.picked_qty || 0));
+    const pickable = lines.some((x) => remaining(x) > 0);
+    $app.innerHTML = shell("lists", `${back("#/lists", "Material lists")}
+      <div class="pagehead"><h1>${esc(l.title || "Material list #" + l.id)}</h1><span class="pill ${cls}">${esc(lab)}</span><div class="grow"></div>
+        ${isOffice() ? `<button class="btn ghost small" data-a="edit">${I.edit} Edit</button><button class="btn ghost small" data-a="del">${I.trash}</button>` : ""}</div>
+      ${jobCardHtml(job, { link: true })}
+      ${l.notes ? `<div class="note-info" style="margin-top:10px">${esc(l.notes)}</div>` : ""}
+      <div class="card" style="margin-top:12px"><h3>${pickable ? "Pick these" : "Materials"} <span class="count">${lines.length}</span></h3>
+        <form id="pick">${lines.map((x) => { const rem = remaining(x); const def = Math.min(rem, x.on_hand); const shortStock = x.on_hand < rem;
+          return `<div class="pk ${rem === 0 ? "done" : ""}">${thumb({ id: x.item_id, photo_key: x.photo_key })}
+            <div class="bd"><b>${esc(x.name)}</b><div class="where">${esc([x.location_name, x.bin].filter(Boolean).join(" · ") || "No location set")}</div>
+              <small>Need ${esc(n(x.qty))} ${esc(x.unit)}${x.picked_qty ? ` · ${esc(n(x.picked_qty))} picked` : ""}${rem > 0 ? ` · <span style="color:${shortStock ? "var(--red)" : "var(--muted)"};font-weight:${shortStock ? 800 : 500}">${esc(n(x.on_hand))} in stock</span>` : ""}</small></div>
+            ${rem > 0 ? `<div class="pq"><input class="i q" name="l${x.id}" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(def))}"><span class="u">${esc(x.unit)}</span></div>` : `<span class="pill s-passed">✓</span>`}</div>`; }).join("")}
+        ${pickable ? `<label class="f">Note <span style="text-transform:none;font-weight:500">(optional)</span></label><input class="i" name="note" placeholder="e.g. took the last two, need more Friday">
+          <div class="errbox"></div><button class="btn primary block" style="margin-top:12px">Take these for job #${esc(l.job_no)}</button>
+          <p style="color:var(--muted);font-size:.85rem;margin-top:8px">If you take less than the list needs, the office gets an email right away.</p>` : ""}
+        </form></div>
+      ${l.picked_by ? `<p style="color:var(--muted);font-size:.86rem">Last picked by ${esc(l.picked_by)} · ${esc(when(l.picked_at))}</p>` : ""}
+      <p style="color:var(--muted);font-size:.86rem">Made by ${esc(l.created_by || "")} · ${esc(when(l.created_at))}</p>`);
+    const main = $app.querySelector("main");
+    main.addEventListener("click", async (e) => {
+      const a = e.target.closest("[data-a]"); if (!a) return;
+      if (a.dataset.a === "edit") location.hash = `#/list/${id}/edit`;
+      if (a.dataset.a === "del" && confirm("Delete this material list? Anything already taken stays recorded on the job.")) { await api(`/lists/${id}`, { method: "DELETE" }); location.hash = "#/lists"; }
+    });
+    const form = main.querySelector("#pick");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const btn = form.querySelector("button.primary"); const box = form.querySelector(".errbox");
+      const body = { note: val(form, "note"), lines: lines.filter((x) => remaining(x) > 0).map((x) => ({ id: x.id, qty: val(form, "l" + x.id) || 0 })) };
+      const shortNow = lines.filter((x) => remaining(x) > 0 && Number(val(form, "l" + x.id) || 0) < remaining(x));
+      if (shortNow.length && !confirm(`You're taking less than the list needs for ${shortNow.length} item${shortNow.length > 1 ? "s" : ""}. The office will be emailed. Continue?`)) return;
+      btn.disabled = true; box.innerHTML = "";
+      try {
+        const r = await api(`/lists/${id}/pick`, { method: "POST", body });
+        S.items = null;
+        if (r.results.some((x) => x.low)) beep("alarm"); else beep();
+        if (!S.job || S.job.uuid !== l.job_uuid) setJob(job);
+        sheet(r.short.length ? "Taken – some items short" : "All taken", `
+          ${r.short.length ? `<div class="lowalert"><b>SHORT</b>${r.short.map((x) => `${esc(x.name)}: ${esc(n(x.got))} of ${esc(n(x.need))} ${esc(x.unit)}`).join("<br>")}<br>The office has been emailed.</div>` : `<p>Everything on the list is recorded for job #${esc(l.job_no)}.</p>`}
+          ${r.results.filter((x) => x.taken > 0).map((x) => `<div class="mv"><div class="d neg">-${esc(n(x.taken))}</div><div class="t">${esc(x.name)} ${esc(x.unit)}</div></div>`).join("")}
+          <p style="color:var(--muted);font-size:.86rem;margin-top:10px">A note was added to the job in ServiceM8.</p>`, { onClose: () => showList(id) });
+      } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+      finally { btn.disabled = false; }
+    });
+  }
+
+  // Office: build or edit a list for a job.
+  async function showListEdit(id, jobUuid) {
+    $app.innerHTML = shell("lists", loading());
+    if (!S.items) await loadItems();
+    let list = null, lines = [], job = null;
+    if (id) { const r = await api(`/lists/${id}`); list = r.list; lines = r.lines.map((x) => ({ item_id: x.item_id, qty: x.qty })); job = { uuid: list.job_uuid, no: list.job_no, customer: list.job_customer, address: list.job_address, description: list.job_desc }; }
+    else if (jobUuid) { try { job = (await api(`/jobs/${jobUuid}`)).job; } catch {} }
+    S.draftTitle = list?.title || ""; S.draftNotes = list?.notes || "";
+    const draw = () => {
+      const byId = (iid) => S.items.find((i) => i.id === iid) || { id: iid, name: "(removed item)", unit: "" };
+      $app.innerHTML = shell("lists", `${back(id ? `#/list/${id}` : "#/lists", id ? "Back" : "Material lists")}
+        <div class="pagehead"><h1>${id ? "Edit material list" : "New material list"}</h1></div>
+        <div class="card"><h3>Job</h3>${job ? jobCardHtml(job, { change: !id }) : `<button class="btn primary block" data-a="changejob">${I.job} Pick the ServiceM8 job</button>`}</div>
+        <div class="card"><h3>Materials <span class="count">${lines.length}</span><button class="btn ghost small act" data-a="add">${I.plus} Add item</button></h3>
+          ${lines.length ? lines.map((ln, k) => { const it = byId(ln.item_id); return `<div class="ro">${thumb(it)}<div class="bd"><b>${esc(it.name)}</b><small>${esc(n(it.qty))} in stock${whereText(it) ? " · " + esc(whereText(it)) : ""}</small></div>
+            <input class="i q" data-k="${k}" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(ln.qty))}"><span class="u">${esc(it.unit)}</span><button type="button" class="iconbtn" data-rm="${k}" aria-label="Remove">${I.trash}</button></div>`; }).join("")
+          : `<p class="none">Add the materials this job needs.</p>`}</div>
+        <div class="card"><label class="f" style="margin-top:0">Name <span style="text-transform:none;font-weight:500">(optional)</span></label><input class="i" id="title" value="${esc(S.draftTitle || "")}" placeholder="e.g. Drainfield install, Day 1">
+          <label class="f">Notes for the crew <span style="text-transform:none;font-weight:500">(optional)</span></label><textarea class="i" id="notes" placeholder="e.g. Load the night before. Lids are in the yard.">${esc(S.draftNotes || "")}</textarea>
+          <div class="errbox"></div><button class="btn primary block" style="margin-top:12px" data-a="save">${id ? "Save list" : "Save list for the crew"}</button></div>`);
+      $app.querySelector("main").addEventListener("click", onClick);
+    };
+    const keep = () => { const m = $app.querySelector("main"); if (!m) return; m.querySelectorAll("[data-k]").forEach((inp) => { lines[+inp.dataset.k].qty = Number(inp.value); }); S.draftTitle = m.querySelector("#title")?.value; S.draftNotes = m.querySelector("#notes")?.value; };
+    async function onClick(e) {
+      const t = e.target;
+      if (t.closest("[data-a=changejob]")) { keep(); pickJob((j) => { job = j; draw(); }, { title: "Which job is this list for?" }); }
+      else if (t.closest("[data-a=add]")) { keep(); pickItem("Add an item", (it) => { const ex = lines.find((x) => x.item_id === it.id); if (ex) ex.qty += 1; else lines.push({ item_id: it.id, qty: 1 }); draw(); }); }
+      else if (t.closest("[data-rm]")) { keep(); lines.splice(+t.closest("[data-rm]").dataset.rm, 1); draw(); }
+      else if (t.closest("[data-a=save]")) {
+        keep();
+        const box = $app.querySelector(".errbox"); const btn = t.closest("[data-a=save]");
+        if (!job) { box.innerHTML = `<div class="err">Pick the ServiceM8 job first.</div>`; return; }
+        btn.disabled = true;
+        try {
+          const body = { job_uuid: job.uuid, title: S.draftTitle, notes: S.draftNotes, lines };
+          const r = await api(id ? `/lists/${id}` : "/lists", { method: id ? "PATCH" : "POST", body });
+          S.draftTitle = S.draftNotes = "";
+          toast("Material list saved"); location.hash = `#/list/${r.id}`;
+        } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; }
+      }
+    }
+    draw();
   }
 
   /* ---------- locations ---------- */
@@ -855,15 +1089,15 @@
     $app.innerHTML = shell("more", `
       <div class="pagehead"><h1>More</h1></div>
       <div class="card more">
-        <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(S.me.role)}</small></div>
+        <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(isCrew() ? "Installer / Tech" : S.me.role)}</small></div>
         <a class="row" href="#/locations"><span>Locations<br><small>Shop racks, yard, trucks and trailers</small></span>›</a>
         ${isOffice() ? `<a class="row" href="#/distributors"><span>Distributors<br><small>Who you buy from and their order emails</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/orders"><span>Orders<br><small>Restock orders sent and received</small></span>›</a>` : ""}
-        <a class="row" href="#/labels"><span>Print labels<br><small>QR labels for shelves, bins and locations</small></span>›</a>
-        <a class="row" href="#/history"><span>History<br><small>Who took what, and for which job</small></span>›</a>
+        ${isOffice() ? `<a class="row" href="#/labels"><span>Print labels<br><small>QR labels for shelves, bins and locations</small></span>›</a>
+        <a class="row" href="#/history"><span>History<br><small>Who took what, and for which job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="/api/inventory/export.csv"><span>Export to spreadsheet<br><small>Download all items as a CSV file</small></span>↓</a>` : ""}
         ${isOffice() ? `<a class="row" href="/permits/"><span>Permit Progress<br><small>Permits and inspections</small></span>›</a>` : ""}
-        ${isAdmin() ? `<a class="row" href="/permits/#/users"><span>Logins<br><small>Add crew with the "Crew (inventory only)" role</small></span>›</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="/permits/#/users"><span>Logins<br><small>Give installers and techs the "Installer / Tech" role</small></span>›</a>` : ""}
         <button class="row" data-act="pw"><span>Change password</span>›</button>
         ${!standalone ? `<button class="row" data-act="install"><span>Add to home screen<br><small>Use Inventory like an app on your phone</small></span>›</button>` : ""}
         <button class="row" data-act="logout" style="color:var(--red)"><span>Log out</span></button>
@@ -893,17 +1127,22 @@
     const h = location.hash.replace(/^#/, "") || "/";
     let m;
     try {
-      if (h === "/") await showHome();
+      if (h === "/") await (isCrew() ? showCrewHome() : showHome());
+      else if (h === "/lists") await showLists();
+      else if ((m = h.match(/^\/list\/new(?:\?job=([0-9a-f-]{36}))?$/))) { if (isOffice()) await showListEdit(null, m[1]); else location.hash = "#/lists"; }
+      else if ((m = h.match(/^\/list\/(\d+)\/edit$/))) { if (isOffice()) await showListEdit(+m[1]); else location.hash = `#/list/${m[1]}`; }
+      else if ((m = h.match(/^\/list\/(\d+)$/))) await showList(+m[1]);
+      else if ((m = h.match(/^\/job\/([0-9a-f-]{36})$/))) await showJob(m[1]);
       else if (h.startsWith("/items")) await showItems();
       else if ((m = h.match(/^\/item\/(\d+)/))) await showItem(+m[1]);
       else if ((m = h.match(/^\/loc\/(\d+)/))) await showLocation(+m[1]);
       else if (h === "/locations") await showLocations();
-      else if (h === "/distributors") await showDistributors();
+      else if (h === "/distributors" && isOffice()) await showDistributors();
       else if (h === "/reorder") await showReorder();
       else if (h === "/orders") await showOrders();
       else if ((m = h.match(/^\/order\/(\d+)/))) await showOrder(+m[1]);
-      else if (h === "/labels") await showLabels();
-      else if (h === "/history") await showHistory();
+      else if (h === "/labels" && isOffice()) await showLabels();
+      else if (h === "/history" && isOffice()) await showHistory();
       else if (h === "/more") showMore();
       else location.hash = "#/";
       window.scrollTo(0, 0);
@@ -918,6 +1157,7 @@
     catch (e) { $app.innerHTML = `<div class="auth"><div class="card"><h1>Can't connect</h1><p class="c" style="margin-top:8px">${esc(e.message)}</p><button class="btn primary block" onclick="location.reload()">Try again</button></div></div>`; return; }
     if (!st.user) return authScreen("login");
     S.me = st.user;
+    S.job = loadJob();
     try { await loadMeta(); }
     catch (e) { $app.innerHTML = `<div class="auth"><div class="card"><img class="logo" src="/logo-300.webp" alt=""><h1>No inventory access</h1><p class="c" style="margin-top:8px">${esc(e.message)}</p><button class="btn ghost block" id="lo">Log in as someone else</button></div></div>`;
       document.getElementById("lo").onclick = async () => { await api("/auth/logout", { method: "POST", auth: true }); S.me = null; authScreen("login"); }; return; }

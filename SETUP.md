@@ -96,5 +96,10 @@ get a low-stock alarm, and email restock orders to each distributor.
 - Low-stock emails go to `INVENTORY_NOTIFY_TO` (comma separated) or, if that isn't set, `LEAD_EMAIL_TO`:
   one email the moment an item drops to its alarm level, plus a weekday 6:30am list of everything still low and not on order.
 - Restock orders are sent from info@ through Resend, CC'd to whoever sends them, with replies going to them.
-- Roles: admin and staff can do everything; the new **Crew (inventory only)** role can scan, take, put back, count and add photos.
+- Roles: admin and staff can do everything. **Installer / Tech (inventory only)** (role value `crew`) can only take materials out,
+  always for a ServiceM8 job, and never sees distributors, part numbers, costs or orders (the API strips them).
+- Jobs: picked by ServiceM8 job number (`/api/inventory/jobs/find?no=`). Installers / techs also see jobs scheduled for them,
+  matched to ServiceM8 staff by login email (or name). Every pull leaves a note on the job in ServiceM8.
+- Material lists: the office makes a list for a job (Lists tab); installers pick from it. If they take less than the list needs
+  (or there isn't enough in stock), the office is emailed (`INVENTORY_NOTIFY_TO` / `LEAD_EMAIL_TO`). Tables: `inventory-db/002-job-lists.sql` (already run).
 - Labels print on Avery 5160/8160 (small) or 5163/8163 (large, with photo). Item labels hold a link, so a phone's normal camera opens the item too.
