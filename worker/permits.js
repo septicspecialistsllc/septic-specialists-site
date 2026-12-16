@@ -57,6 +57,8 @@ function json(data, status = 200, headers = {}) {
 const bad = (msg, status = 400) => json({ error: msg }, status);
 const clean = (v, max = 500) => String(v ?? "").replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ").trim().slice(0, max);
 const nn = (v, max) => { const s = clean(v, max); return s === "" ? null : s; };
+// one-line text: line breaks (e.g. a ServiceM8 address on two lines) become ", "
+const oneLine = (v, max) => clean(String(v ?? "").replace(/\s*[\r\n]+\s*/g, ", "), max);
 const validEmail = (e) => /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(e || ""));
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
@@ -138,7 +140,7 @@ async function sendMail(env, { to, cc, subject, html, text, replyTo, attachments
   const body = {
     from: env.PERMITS_EMAIL_FROM || "Septic Specialists <info@septicspecialistsllc.com>",
     to: Array.isArray(to) ? to : [to],
-    subject, html, text,
+    subject: oneLine(subject, 250), html, text,
   };
   if (cc && cc.length) body.cc = cc;
   if (replyTo) body.reply_to = replyTo;
@@ -381,7 +383,7 @@ function permitValues(b) {
     if (!(f in b)) continue;
     if (f === "inspector_id") v[f] = b[f] ? +b[f] || null : null;
     else if (f === "permit_no") v[f] = nn(b[f], 40)?.toUpperCase() ?? null;
-    else v[f] = nn(b[f], 200);
+    else { const t = oneLine(b[f], 200); v[f] = t === "" ? null : t; }
   }
   return v;
 }
@@ -868,7 +870,7 @@ async function readPermit(request, env, user, id) {
   const f = tool ? tool.input : {};
   const found = {
     permit_no: clean(f.permit_no, 40).toUpperCase().replace(/\s+/g, ""),
-    address: clean(f.address, 200),
+    address: oneLine(f.address, 200),
     county: clean(f.county, 60).replace(/\s+county$/i, "").replace(/^St\.?\s+Johns$/i, "St. Johns"),
     system_type: clean(f.system_type, 60),
     permit_date: /^\d{4}-\d{2}-\d{2}$/.test(f.permit_date || "") ? f.permit_date : "",
@@ -918,7 +920,7 @@ async function sm8Lookup(env, user, url) {
   }).sort((a, b) => String(b.date).localeCompare(String(a.date)));
   return json({
     job: {
-      uuid: job.uuid, job_no: String(job.generated_job_id || no), address: job.job_address || "",
+      uuid: job.uuid, job_no: String(job.generated_job_id || no), address: oneLine(job.job_address, 200),
       status: job.status, description: (job.job_description || "").slice(0, 400),
       customer_name: (company && company.name) || contactName,
       contact_name: contactName,
