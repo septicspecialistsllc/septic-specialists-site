@@ -691,7 +691,6 @@
       <div class="pagehead"><h1>More</h1></div>
       <div class="card more">
         <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(S.me.role)}</small></div>
-        ${isStaff() ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Scan materials in and out, reorder from distributors</small></span>›</a>` : ""}
         ${isStaff() ? `<a class="row" href="#/inspectors"><span>Inspectors<br><small>Names and emails for inspection requests</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/users"><span>Logins<br><small>Office staff, crew and inspector accounts</small></span>›</a>` : ""}
         ${isStaff() ? `<a class="row" href="/api/permits/export.csv"><span>Export to spreadsheet<br><small>Download all permits as a CSV file</small></span>↓</a>` : ""}

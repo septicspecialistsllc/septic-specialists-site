@@ -1,5 +1,5 @@
--- Septic Specialists inventory (/inventory). Same D1 database as Permit Progress
--- (septic-permits), so both apps share logins. Safe to run more than once.
+-- Septic Specialists inventory (/inventory). Own D1 database: septic-inventory.
+-- Logins come from Permit Progress; nothing inventory-related is stored there. Safe to run more than once.
 CREATE TABLE IF NOT EXISTS inv_locations (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   name TEXT NOT NULL,                           -- e.g. "Shop – Rack A", "Truck 2", "Yard"
