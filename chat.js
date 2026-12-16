@@ -66,13 +66,39 @@
       chips.appendChild(b);
     });
   }
-  function setOpen(o) {
-    state.open = o; save();
+  function setOpen(o, noFocus) {
+    state.open = o;
+    if (o) state.autoShown = true; else state.dismissed = true;
+    save();
     panel.hidden = !o;
     fab.setAttribute("aria-expanded", String(o));
     root.classList.toggle("is-open", o);
-    if (o) { render(); setTimeout(function () { input.focus(); }, 50); }
+    hideTeaser();
+    if (o) { render(); if (!noFocus) setTimeout(function () { input.focus(); }, 50); }
   }
+
+  /* ---- auto pop-open (once per visit) ---- */
+  var AUTO_MS = 25000;
+  var teaser = document.createElement("div");
+  teaser.className = "ssc-teaser"; teaser.hidden = true;
+  teaser.innerHTML = '<button type="button" class="ssc-teaser-go"></button><button type="button" class="ssc-teaser-x" aria-label="Dismiss">×</button>';
+  teaser.querySelector(".ssc-teaser-go").textContent = es ? "¿Necesita un estimado gratis? Chatee con nosotros 👋" : "Need a free estimate? Chat with us 👋";
+  root.insertBefore(teaser, root.firstChild);
+  teaser.querySelector(".ssc-teaser-go").onclick = function () { setOpen(true); };
+  teaser.querySelector(".ssc-teaser-x").onclick = function () { state.dismissed = true; save(); hideTeaser(); };
+  function hideTeaser() { teaser.hidden = true; }
+  function autoPop() {
+    if (state.open || state.autoShown || state.dismissed) return;
+    if (document.body.dataset.page === "thank-you") return;
+    var a = document.activeElement;
+    if (a && /INPUT|TEXTAREA|SELECT/.test(a.tagName)) { setTimeout(autoPop, 10000); return; } // don't interrupt someone typing in a form
+    if (document.hidden) { document.addEventListener("visibilitychange", function v() { if (!document.hidden) { document.removeEventListener("visibilitychange", v); setTimeout(autoPop, 3000); } }); return; }
+    state.autoShown = true; save();
+    track("chat_auto_open");
+    if (window.matchMedia("(max-width: 640px)").matches) teaser.hidden = false; // phones: small bubble
+    else setOpen(true, true);                                                  // computers: open the chat
+  }
+  setTimeout(autoPop, AUTO_MS);
   function track(name) {
     try { if (window.gtag && (window.SS_CONFIG || {}).ga4Id) window.gtag("event", name); } catch (e) {}
   }
@@ -119,5 +145,5 @@
     var t = e.target.closest("[data-open-chat]");
     if (t) { e.preventDefault(); setOpen(true); }
   });
-  if (state.open) setOpen(true);
+  if (state.open) setOpen(true, true);
 })();

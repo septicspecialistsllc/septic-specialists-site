@@ -343,3 +343,12 @@ header.site .wrap{padding:.5rem 0}
   .ssc.is-open{left:12px;right:12px;bottom:12px}
   .ssc-panel{width:100%;height:calc(100vh - 24px)}
 }
+/* chat teaser bubble (phones) */
+.ssc-teaser{position:absolute;right:0;bottom:calc(100% + 10px);display:flex;align-items:flex-start;gap:.2rem;background:#fff;border:1px solid var(--line);border-radius:16px;box-shadow:0 12px 30px -10px rgba(0,0,0,.35);padding:.2rem .2rem .2rem .2rem;width:max-content;max-width:min(270px,calc(100vw - 40px));animation:sscIn .3s ease-out}
+.ssc-teaser[hidden]{display:none}
+.ssc-teaser-go{background:none;border:0;font:inherit;font-weight:700;color:var(--forest);text-align:left;padding:.7rem .4rem .7rem .8rem;cursor:pointer;line-height:1.35}
+.ssc-teaser-x{background:none;border:0;color:var(--muted);font-size:1.3rem;line-height:1;cursor:pointer;padding:.35rem .5rem}
+.ssc.is-open .ssc-teaser{display:none}
+.ssc-panel:not([hidden]){animation:sscIn .25s ease-out}
+@keyframes sscIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
+@media (prefers-reduced-motion:reduce){.ssc-teaser,.ssc-panel{animation:none!important}}
