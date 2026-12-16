@@ -296,6 +296,34 @@ const PUMP_BOOKING = {
 };
 const TANK_SIZES = ["1000", "1250", "1500+"];
 
+/* Major holidays: still bookable online, but they come in as requests the team
+   confirms by phone (an unscheduled Work Order), never straight onto the schedule.
+   Weekend holidays move to the Friday/Monday they're observed. */
+function majorHolidays(year) {
+  const d = (m, day) => new Date(Date.UTC(year, m - 1, day));
+  const nth = (m, weekday, n) => { const x = d(m, 1); x.setUTCDate(1 + ((weekday - x.getUTCDay() + 7) % 7) + (n - 1) * 7); return x; };
+  const last = (m, weekday) => { const x = d(m + 1, 0); x.setUTCDate(x.getUTCDate() - ((x.getUTCDay() - weekday + 7) % 7)); return x; };
+  const observed = (x) => { const w = x.getUTCDay(); if (w === 6) x.setUTCDate(x.getUTCDate() - 1); if (w === 0) x.setUTCDate(x.getUTCDate() + 1); return x; };
+  const thanks = nth(11, 4, 4);
+  const list = [
+    [observed(d(1, 1)), "New Year's Day"],
+    [last(5, 1), "Memorial Day"],
+    [observed(d(7, 4)), "Independence Day"],
+    [nth(9, 1, 1), "Labor Day"],
+    [thanks, "Thanksgiving"],
+    [new Date(thanks.getTime() + 86400000), "Day after Thanksgiving"],
+    [observed(d(12, 24)), "Christmas Eve"],
+    [observed(d(12, 25)), "Christmas Day"],
+  ];
+  // If Christmas Eve and Christmas share an observed day, push the Eve one back.
+  if (ymd(list[6][0]) === ymd(list[7][0])) list[6][0] = new Date(list[7][0].getTime() - 86400000);
+  return Object.fromEntries(list.map(([x, name]) => [ymd(x), name]));
+}
+function holidayName(date) {
+  const y = +date.slice(0, 4);
+  return majorHolidays(y)[date] || majorHolidays(y + 1)[date] || null;
+}
+
 const toMin = (hhmm) => +hhmm.slice(0, 2) * 60 + +hhmm.slice(3, 5);
 const fromMin = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}:00`;
 const minOfDay = (dateTime, date) => {
@@ -315,9 +343,11 @@ function bookableDates() {
     const day = new Date(today.getTime() + i * 86400000);
     const dow = day.getUTCDay();
     if (dow === 0 || dow === 6) continue;
+    const date = ymd(day);
     out.push({
-      date: ymd(day),
+      date,
       label: day.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }),
+      holiday: holidayName(date),
     });
   }
   return out;
@@ -362,7 +392,8 @@ async function pumpSlots(env) {
   const slots = [];
   for (const d of dates) {
     for (const w of PUMP_BOOKING.windows) {
-      if (findOpening(acts, d.date, w)) slots.push({ id: `${d.date}|${w.key}`, date: d.date, day: d.label, window: w.key, label: w.label });
+      if (findOpening(acts, d.date, w))
+        slots.push({ id: `${d.date}|${w.key}`, date: d.date, day: d.label, window: w.key, label: w.label, holiday: d.holiday, needs_confirmation: !!d.holiday });
     }
   }
   return slots;
@@ -382,28 +413,24 @@ async function handlePumpSlots(request, env) {
 
 const recentBookings = new Map(); // booking_id -> result, guards against double submits
 
-async function handleBookPumping(request, env, ctx) {
-  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
-  if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
-  if (limited(request, "book", 5, 10 * 60 * 1000)) return json({ error: "Too many requests. Please call " + PHONE + "." }, 429);
-  if (!env.SERVICEM8_API_KEY) return json({ ok: false, error: "Online booking is unavailable. Please call " + PHONE + "." }, 503);
-
-  let data;
-  try { data = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
-  if (data.website) return json({ ok: true }); // honeypot
+/* Shared by the booking page and the chat assistant.
+   Returns { status, body } where body is what the customer should see. */
+async function bookPumpOut(env, ctx, input, source) {
+  const fail = (status, error, extra = {}) => ({ status, body: { ok: false, error, ...extra } });
+  if (!env.SERVICEM8_API_KEY) return fail(503, "Online booking is unavailable. Please call " + PHONE + ".");
 
   const b = {
-    id: clean(data.booking_id, 64),
-    name: clean(data.name, 120),
-    phone: clean(data.phone, 40),
-    email: clean(data.email, 160),
-    address: clean(data.address, 300),
-    tank: clean(data.tank_size, 10),
-    dosing: clean(data.dosing_tank, 5),
-    slot: clean(data.slot, 20),
-    notes: clean(data.notes, 1000),
+    id: clean(input.booking_id, 64),
+    name: clean(input.name, 120),
+    phone: clean(input.phone, 40),
+    email: clean(input.email, 160),
+    address: clean(input.address, 300),
+    tank: clean(input.tank_size, 10),
+    dosing: clean(input.dosing_tank, 5).toLowerCase(),
+    slot: clean(input.slot, 20),
+    notes: clean(input.notes, 1000),
   };
-  if (b.id && recentBookings.has(b.id)) return json(recentBookings.get(b.id));
+  if (b.id && recentBookings.has(b.id)) return recentBookings.get(b.id);
 
   const errors = [];
   if (!b.name) errors.push("your name");
@@ -413,9 +440,9 @@ async function handleBookPumping(request, env, ctx) {
   if (!["yes", "no"].includes(b.dosing)) errors.push("whether you have a dosing tank");
   const [date, winKey] = b.slot.split("|");
   const win = PUMP_BOOKING.windows.find((w) => w.key === winKey);
-  const dateOk = bookableDates().find((d) => d.date === date);
-  if (!win || !dateOk) errors.push("a day and time");
-  if (errors.length) return json({ ok: false, error: "Please add " + errors.join(", ") + "." }, 400);
+  const day = bookableDates().find((d) => d.date === date);
+  if (!win || !day) errors.push("a day and time");
+  if (errors.length) return fail(400, "Please add " + errors.join(", ") + ".");
 
   // Re-check the live schedule right before booking.
   let opening;
@@ -423,21 +450,22 @@ async function handleBookPumping(request, env, ctx) {
     opening = findOpening(await scheduledActivities(env, date, date), date, win);
   } catch (e) {
     console.log("book check error", String(e));
-    return json({ ok: false, error: "We couldn't reach our schedule. Please try again or call " + PHONE + "." }, 502);
+    return fail(502, "We couldn't reach our schedule. Please try again or call " + PHONE + ".");
   }
-  if (!opening) return json({ ok: false, taken: true, error: "Sorry, that time was just taken. Please pick another." }, 409);
+  if (!opening) return fail(409, "Sorry, that time was just taken. Please pick another.", { taken: true });
 
-  const when = `${dateOk.label}, ${win.label}`;
+  const holiday = day.holiday;
+  const when = `${day.label}, ${win.label}`;
   const tankText = `${b.tank} gallons`;
   const dosingText = b.dosing === "yes" ? "Yes" : "No";
   const description = [
-    `SEPTIC PUMP-OUT – booked online`,
+    holiday ? `SEPTIC PUMP-OUT – NEEDS CONFIRMATION (${holiday}) – call customer before scheduling` : `SEPTIC PUMP-OUT – booked online`,
     `Requested: ${when}`,
     `Tank size: ${tankText}`,
     `Dosing tank: ${dosingText}`,
     `Customer: ${b.name} · ${b.phone}${b.email ? " · " + b.email : ""}`,
     b.notes ? `Notes: ${b.notes}` : null,
-    `Source: Online booking (septicspecialistsllc.com)`,
+    `Source: ${source} (septicspecialistsllc.com)`,
   ].filter(Boolean).join("\n");
 
   let jobUuid;
@@ -452,32 +480,43 @@ async function handleBookPumping(request, env, ctx) {
     if (!jobUuid) throw new Error("ServiceM8 did not return a job id");
   } catch (e) {
     console.log("book job error", String(e));
-    return json({ ok: false, error: "Something went wrong booking your pump-out. Please call " + PHONE + "." }, 502);
+    return fail(502, "Something went wrong booking your pump-out. Please call " + PHONE + ".");
   }
 
-  let scheduled = true;
+  let scheduled = false;
   try {
     const [first, ...rest] = b.name.split(/\s+/);
     await sm8(env, "POST", "jobcontact.json", {
       job_uuid: jobUuid, type: "JOB", first: first || "", last: rest.join(" "), mobile: b.phone, email: b.email || "",
     });
-    await sm8(env, "POST", "jobactivity.json", {
-      job_uuid: jobUuid,
-      staff_uuid: opening.staff.uuid,
-      start_date: opening.start,
-      end_date: opening.end,
-      activity_was_scheduled: 1,
-      active: 1,
-    });
+    if (!holiday) {
+      await sm8(env, "POST", "jobactivity.json", {
+        job_uuid: jobUuid,
+        staff_uuid: opening.staff.uuid,
+        start_date: opening.start,
+        end_date: opening.end,
+        activity_was_scheduled: 1,
+        active: 1,
+      });
+      scheduled = true;
+    }
   } catch (e) {
-    scheduled = false;
     console.log("book schedule error", String(e));
   }
 
   // Team alerts (email + text) run after the response.
+  const headline = scheduled
+    ? `PUMP-OUT BOOKED ONLINE – ${when}`
+    : holiday
+      ? `PUMP-OUT REQUEST – NEEDS CONFIRMATION (${holiday}) – ${when}`
+      : `PUMP-OUT BOOKING NEEDS SCHEDULING – customer asked for ${when}`;
   const alert = [
-    scheduled ? `PUMP-OUT BOOKED ONLINE – ${when}` : `PUMP-OUT BOOKING NEEDS SCHEDULING – customer asked for ${when}`,
-    scheduled ? `Scheduled for ${opening.staff.name}, ${opening.start.slice(11, 16)}–${opening.end.slice(11, 16)}` : `The job was created in ServiceM8 but could not be put on the schedule. Please call the customer.`,
+    headline,
+    scheduled
+      ? `Scheduled for ${opening.staff.name}, ${opening.start.slice(11, 16)}–${opening.end.slice(11, 16)}`
+      : holiday
+        ? `This is a holiday, so it was NOT put on the schedule. Call the customer to confirm, then schedule the job in ServiceM8.`
+        : `The job was created in ServiceM8 but could not be put on the schedule. Please call the customer.`,
     `Name: ${b.name}`,
     `Phone: ${b.phone}`,
     `Email: ${b.email || "-"}`,
@@ -485,24 +524,44 @@ async function handleBookPumping(request, env, ctx) {
     `Tank size: ${tankText}`,
     `Dosing tank: ${dosingText}`,
     `Notes: ${b.notes || "-"}`,
+    `Source: ${source}`,
   ].join("\n");
-  ctx.waitUntil(Promise.allSettled([
-    env.RESEND_API_KEY && env.LEAD_EMAIL_TO
-      ? sendEmail(env, { email: b.email }, alert, `${scheduled ? "Pump-out booked" : "Pump-out needs scheduling"}: ${b.name} – ${when}`)
-      : null,
+  const subject = scheduled
+    ? `Pump-out booked: ${b.name} – ${when}`
+    : `Pump-out needs confirmation: ${b.name} – ${when}`;
+  const alerts = Promise.allSettled([
+    env.RESEND_API_KEY && env.LEAD_EMAIL_TO ? sendEmail(env, { email: b.email }, alert, subject) : null,
     env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM && env.LEAD_SMS_TO
-      ? sendSmsText(env, `Pump-out ${scheduled ? "booked" : "REQUEST (not scheduled)"}: ${b.name} ${b.phone}, ${when}, ${tankText}, dosing ${dosingText}, ${b.address}`)
+      ? sendSmsText(env, `Pump-out ${scheduled ? "booked" : "NEEDS CONFIRMATION"}: ${b.name} ${b.phone}, ${when}, ${tankText}, dosing ${dosingText}, ${b.address}`)
       : null,
-  ]).then((r) => console.log("booking alerts", JSON.stringify(r.map((x) => x.status)))));
+  ]).then((r) => console.log("booking alerts", JSON.stringify(r.map((x) => x.status))));
+  if (ctx && ctx.waitUntil) ctx.waitUntil(alerts); else await alerts;
 
-  const result = scheduled
+  const body = scheduled
     ? { ok: true, scheduled: true, when }
-    : { ok: true, scheduled: false, when, message: `We received your request for ${when}. Our team will call to confirm.` };
+    : {
+        ok: true, scheduled: false, when, needs_confirmation: true,
+        message: holiday
+          ? `${day.label} is ${holiday}, so we'll call you to confirm before we schedule it.`
+          : `We received your request for ${when}. Our team will call to confirm.`,
+      };
+  const result = { status: 200, body };
   if (b.id) {
     recentBookings.set(b.id, result);
     if (recentBookings.size > 500) recentBookings.clear();
   }
-  return json(result);
+  return result;
+}
+
+async function handleBookPumping(request, env, ctx) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
+  if (limited(request, "book", 5, 10 * 60 * 1000)) return json({ error: "Too many requests. Please call " + PHONE + "." }, 429);
+  let data;
+  try { data = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
+  if (data.website) return json({ ok: true }); // honeypot
+  const r = await bookPumpOut(env, ctx, data, "Online booking page");
+  return json(r.body, r.status);
 }
 
 /* ------------------------------------------------------------------ chat */
@@ -518,7 +577,14 @@ ABOUT THE BUSINESS
 - Service area: Duval, St. Johns, Clay, Nassau, Baker, Putnam and Flagler counties, including Jacksonville, Jacksonville Beach, Atlantic Beach, Neptune Beach, Ponte Vedra Beach, St. Augustine, St. Augustine Beach, Orange Park, Middleburg, Green Cove Springs, Yulee, Callahan, Macclenny, Palatka and Palm Coast. If a town isn't listed, say they likely cover it and to call.
 - Financing is available for qualified homeowners (installations, drain fields, replacements, repairs, ATUs, pumping). Most septic system projects range from $8,000 to $25,000. Don't quote any other prices; every job is priced after an on-site look, and estimates are free.
 - Pumping: most homes every 3–5 years, depending on household size, tank size and water use.
-- Pump-outs can be booked online at /book-pumping (pick tank size, dosing tank yes/no, and an open morning or afternoon). Point visitors who want a pump-out there; for anything else, set up a free estimate.
+- Pump-outs can be booked right here in the chat, or on the booking page at /book-pumping.
+
+BOOKING A PUMP-OUT IN CHAT
+- If someone wants their tank pumped, offer to book it now. Collect: tank size (1,000, 1,250, or 1,500+ gallons), whether they have a dosing tank (yes or no), full name, phone number, and the service address. Email and notes for the driver (gate code, dogs, where the lids are) are optional. If they don't know the tank size, suggest 1,000 and note that it's unconfirmed in the notes.
+- Use list_pump_openings to get real open times and offer up to three, as "day, morning (8am–12pm)" or "day, afternoon (12pm–5pm)". Only offer times from that list. Same-day pump-outs can't be booked online; for today, ask them to call ${PHONE}.
+- Openings marked needs_confirmation fall on a major holiday. If they pick one, tell them the team will call to confirm before it's scheduled.
+- Before booking, repeat everything back (time, tank size, dosing tank, name, phone, address) and ask them to confirm. Only call book_pump_out after they say yes, using the exact slot id from list_pump_openings.
+- If the result says scheduled: true, tell them they're booked for that window and the driver arrives during it. If scheduled is false, give them the message from the result. If the time was taken, get fresh openings and offer others.
 - Warning signs: slow drains throughout the house, gurgling, soggy or extra-green areas over the drain field, sewage odors, backups into tubs or toilets.
 
 HOW TO HELP
@@ -527,7 +593,7 @@ HOW TO HELP
 - Your main goal is to help visitors get a free estimate. When someone describes a problem or asks about service, offer to set up a free estimate.
 - To set up an estimate, collect: full name, phone number, service address or town, and a short description of the problem. Email and a preferred day/time are optional. Ask for a few items at a time, not a long list.
 - Before submitting, repeat the details back briefly and ask them to confirm. Only call submit_estimate_request after they confirm. Never submit made-up or placeholder details.
-- If they ask about times, use check_availability and offer up to three openings. Make clear these are requested times and the team will call to confirm. Never say an appointment is booked or guaranteed.
+- For free estimates (not pump-outs), if they ask about times, use check_availability and offer up to three openings. Make clear these are requested times and the team will call to confirm. Never say an estimate appointment is booked or guaranteed.
 - After submitting, tell them the team usually responds within one business day (Mon–Fri) and they can call ${PHONE} for anything urgent.
 - Emergencies (sewage backing up into the home): tell them to limit water use and call ${PHONE} right away.
 - If the submit tool fails, apologize and ask them to call ${PHONE}.
@@ -554,6 +620,29 @@ const TOOLS = [
     },
   },
   {
+    name: "list_pump_openings",
+    description: "List real open pump-out times (morning or afternoon windows) from the live schedule, starting tomorrow. Each opening has a slot id to pass to book_pump_out. Openings with needs_confirmation fall on a holiday.",
+    input_schema: { type: "object", properties: {} },
+  },
+  {
+    name: "book_pump_out",
+    description: "Book a septic pump-out onto the schedule. Only call after the visitor confirmed every detail.",
+    input_schema: {
+      type: "object",
+      properties: {
+        slot: { type: "string", description: "Exact slot id from list_pump_openings, e.g. 2026-12-17|am" },
+        tank_size: { type: "string", enum: ["1000", "1250", "1500+"] },
+        dosing_tank: { type: "string", enum: ["yes", "no"] },
+        name: { type: "string" },
+        phone: { type: "string" },
+        address: { type: "string", description: "Service address with city" },
+        email: { type: "string" },
+        notes: { type: "string", description: "Notes for the driver, in English" },
+      },
+      required: ["slot", "tank_size", "dosing_tank", "name", "phone", "address"],
+    },
+  },
+  {
     name: "check_availability",
     description: "Look up open morning/afternoon windows on the Septic Specialists schedule for the coming days. Returns openings, not confirmed bookings.",
     input_schema: {
@@ -563,7 +652,7 @@ const TOOLS = [
   },
 ];
 
-async function runTool(env, name, input) {
+async function runTool(env, ctx, name, input) {
   try {
     if (name === "submit_estimate_request") {
       const lead = {
@@ -577,6 +666,14 @@ async function runTool(env, name, input) {
       return { ok: false, error: "Could not send the request. Ask the visitor to call " + PHONE + "." };
     }
     if (name === "check_availability") return await checkAvailability(env, input.days_ahead);
+    if (name === "list_pump_openings") {
+      const slots = await pumpSlots(env);
+      return { openings: slots.slice(0, 12).map((x) => ({ slot: x.id, when: `${x.day}, ${x.label}`, needs_confirmation: x.needs_confirmation, holiday: x.holiday || undefined })), more_available: slots.length > 12 };
+    }
+    if (name === "book_pump_out") {
+      const r = await bookPumpOut(env, ctx, input, "Website chat");
+      return r.body;
+    }
     return { error: "Unknown tool" };
   } catch (e) {
     console.log("tool error", name, String(e));
@@ -598,7 +695,7 @@ async function callClaude(env, messages) {
   return res.json();
 }
 
-async function handleChat(request, env) {
+async function handleChat(request, env, ctx) {
   if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
   if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
   if (limited(request, "chat", 40, 10 * 60 * 1000))
@@ -632,8 +729,8 @@ async function handleChat(request, env) {
       const results = [];
       for (const block of out.content) {
         if (block.type !== "tool_use") continue;
-        const result = await runTool(env, block.name, block.input || {});
-        if (block.name === "submit_estimate_request" && result.ok) submitted = true;
+        const result = await runTool(env, ctx, block.name, block.input || {});
+        if ((block.name === "submit_estimate_request" || block.name === "book_pump_out") && result.ok) submitted = true;
         results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(result) });
       }
       messages.push({ role: "user", content: results });

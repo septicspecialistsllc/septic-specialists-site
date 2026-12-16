@@ -378,3 +378,4 @@ nav.main a.nav-book{display:none}
 @media (min-width:1250px){header.site .brand{flex-shrink:0}}
 header.site .wrap{width:min(1400px,96vw)}
 @media (min-width:1001px) and (max-width:1500px){nav.main{gap:.95rem}}
+.slot-hol{display:inline-block;margin-left:.4rem;font-size:.78rem;font-weight:700;color:var(--earth);background:var(--earth-soft);padding:.15rem .55rem;border-radius:999px}
