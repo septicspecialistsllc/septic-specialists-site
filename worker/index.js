@@ -28,6 +28,15 @@ export default {
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     return env.ASSETS.fetch(request);
   },
+
+  // Cron (wrangler.jsonc "triggers"): fires at both the EST and EDT times,
+  // and runReminders only acts when it's actually 6pm or 6am in Jacksonville.
+  async scheduled(event, env, ctx) {
+    const { h } = nyNow();
+    const kind = h === 18 ? "evening" : h === 6 ? "morning" : null;
+    if (!kind) return;
+    ctx.waitUntil(runReminders(env, kind).catch((e) => console.log("reminders error", String(e))));
+  },
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -145,6 +154,23 @@ async function deliverLead(env, lead, source) {
   });
   console.log("lead delivery", JSON.stringify(report));
   const anyOk = settled.some((r) => r.status === "fulfilled");
+  if (anyOk && env.RESEND_API_KEY && validEmail(lead.email)) {
+    try {
+      await sendCustomerEmail(env, lead.email, "We got your request – Septic Specialists", {
+        heading: `Thanks, ${(lead.name || "").split(/\s+/)[0] || "and hello"}!`,
+        intro: "We received your request for a free estimate. Our team usually responds within one business day (Mon–Fri, 8am–5pm).",
+        rows: [
+          ["Service", lead.service || "Not specified"],
+          ["Address / town", lead.address || "-"],
+          ["Phone", lead.phone],
+          ...(lead.preferred_time ? [["Preferred time", lead.preferred_time]] : []),
+        ],
+        outro: [`Septic emergency or sewage backing up? Don't wait – call ${PHONE}.`],
+      });
+    } catch (e) {
+      console.log("customer ack email failed", String(e));
+    }
+  }
   return { status: anyOk ? "ok" : "failed", report };
 }
 
@@ -184,15 +210,16 @@ async function sendServiceM8(env, lead, source, text) {
   return jobUuid;
 }
 
-async function sendEmail(env, lead, text, subject) {
-  // Same key on every retry, so Resend never sends the same lead twice.
-  const idempotencyKey = `lead-${crypto.randomUUID()}`;
+// Low-level Resend send. A fixed idempotency key means retries (ours or a re-run)
+// never deliver the same email twice.
+async function resendSend(env, { to, subject, text, html, replyTo, from, key }) {
   const body = JSON.stringify({
-    from: env.LEAD_EMAIL_FROM || "Web Form <info@septicspecialistsllc.com>",
-    to: env.LEAD_EMAIL_TO.split(",").map((s) => s.trim()),
-    reply_to: lead.email || undefined,
-    subject: subject || `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
+    from: from || env.LEAD_EMAIL_FROM || "Web Form <info@septicspecialistsllc.com>",
+    to: Array.isArray(to) ? to : [to],
+    reply_to: replyTo || undefined,
+    subject,
     text,
+    html: html || undefined,
   });
   let res;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -202,13 +229,58 @@ async function sendEmail(env, lead, text, subject) {
       headers: {
         Authorization: `Bearer ${env.RESEND_API_KEY}`,
         "Content-Type": "application/json",
-        "Idempotency-Key": idempotencyKey,
+        "Idempotency-Key": key || `msg-${crypto.randomUUID()}`,
       },
       body,
     });
     if (res.ok || (res.status !== 429 && res.status < 500)) break;
   }
   if (!res.ok) throw new Error(`Resend: ${res.status} ${(await res.text()).slice(0, 200)}`);
+}
+
+// Team alert to LEAD_EMAIL_TO; replying goes straight to the customer.
+async function sendEmail(env, lead, text, subject) {
+  return resendSend(env, {
+    to: env.LEAD_EMAIL_TO.split(",").map((x) => x.trim()),
+    replyTo: lead.email,
+    subject: subject || `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
+    text,
+  });
+}
+
+/* ---------- customer emails (confirmation + reminders) ---------- */
+
+const CUSTOMER_FROM = "Septic Specialists <info@septicspecialistsllc.com>";
+// Always-on address of this site (keeps working after the main domain points here).
+const SITE_URL = "https://septic-specialists-site.heath-a3a.workers.dev";
+const escHtml = (v) => String(v ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+// Simple branded email: heading, intro, a details table, closing lines.
+function customerEmailHtml({ heading, intro, rows = [], outro = [] }) {
+  const rowHtml = rows.map(([k, v]) =>
+    `<tr><td style="padding:6px 14px 6px 0;color:#5A6652;white-space:nowrap;vertical-align:top">${escHtml(k)}</td><td style="padding:6px 0;color:#1B2416;font-weight:600">${escHtml(v)}</td></tr>`).join("");
+  return `<!doctype html><html><body style="margin:0;background:#F4F7EE;font-family:Arial,Helvetica,sans-serif">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#F4F7EE;padding:24px 12px"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px;background:#fff;border-radius:14px;overflow:hidden;border:1px solid #DDE5D3">
+<tr><td style="background:#1F3D0C;padding:18px 24px"><img src="${SITE_URL}/logo-300.png" alt="Septic Specialists" height="56" style="display:block;height:56px"></td></tr>
+<tr><td style="height:6px;background:#8DC63F"></td></tr>
+<tr><td style="padding:26px 24px 8px"><h1 style="margin:0 0 12px;font-size:22px;color:#1F3D0C">${escHtml(heading)}</h1>
+<p style="margin:0 0 16px;font-size:16px;line-height:1.5;color:#1B2416">${escHtml(intro)}</p>
+${rows.length ? `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:15px;margin:0 0 16px">${rowHtml}</table>` : ""}
+${outro.map((p) => `<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#1B2416">${escHtml(p)}</p>`).join("")}
+</td></tr>
+<tr><td style="padding:8px 24px 24px;font-size:14px;color:#5A6652;line-height:1.5">Questions or need to reschedule? Call <a href="tel:+19049800493" style="color:#1F3D0C;font-weight:700">${PHONE}</a> or just reply to this email.<br>Septic Specialists LLC · 2615 Dawin Rd N, Jacksonville, FL 32207</td></tr>
+</table></td></tr></table></body></html>`;
+}
+function customerEmailText({ heading, intro, rows = [], outro = [] }) {
+  return [heading, "", intro, "", ...rows.map(([k, v]) => `${k}: ${v}`), "", ...outro,
+    "", `Questions or need to reschedule? Call ${PHONE} or reply to this email.`, "Septic Specialists LLC · 2615 Dawin Rd N, Jacksonville, FL 32207"].join("\n");
+}
+async function sendCustomerEmail(env, to, subject, content, key) {
+  return resendSend(env, {
+    from: CUSTOMER_FROM, to, replyTo: "info@septicspecialistsllc.com", subject,
+    text: customerEmailText(content), html: customerEmailHtml(content), key,
+  });
 }
 
 async function sendSms(env, lead, source) {
@@ -536,8 +608,39 @@ async function bookPumpOut(env, ctx, input, source) {
   const subject = scheduled
     ? `Pump-out booked: ${b.name} – ${when}`
     : `Pump-out needs confirmation: ${b.name} – ${when}`;
+  const firstName = b.name.split(/\s+/)[0];
+  const details = [
+    ["When", when],
+    ["Address", b.address],
+    ["Tank size", tankText],
+    ["Dosing tank", dosingText],
+    ...(b.notes ? [["Your notes", b.notes]] : []),
+  ];
+  const customerContent = scheduled
+    ? {
+        heading: `You're booked, ${firstName}!`,
+        intro: `Your septic pump-out is scheduled for ${when}. Our driver will arrive during that window.`,
+        rows: details,
+        outro: [
+          "We'll send you a reminder the evening before and again the morning of your service.",
+          "Before we arrive: please make sure the tank lids are easy to reach, gates are unlocked, and pets are inside.",
+        ],
+      }
+    : {
+        heading: `We got your request, ${firstName}`,
+        intro: holiday
+          ? `You asked for ${when}. That's ${holiday}, so we'll call you to confirm the time before it's on our schedule.`
+          : confirm
+            ? `You asked for ${when}. Saturday appointments are confirmed by phone, so we'll call you to confirm before it's on our schedule.`
+            : `You asked for ${when}. Our team will call you to confirm the time.`,
+        rows: details,
+        outro: ["Once it's confirmed, we'll send you reminders the evening before and the morning of your service."],
+      };
   const alerts = Promise.allSettled([
     env.RESEND_API_KEY && env.LEAD_EMAIL_TO ? sendEmail(env, { email: b.email }, alert, subject) : null,
+    env.RESEND_API_KEY
+      ? sendCustomerEmail(env, b.email, scheduled ? `Your pump-out is booked: ${when}` : `We got your pump-out request: ${when}`, customerContent, `confirm-${jobUuid}`)
+      : null,
     env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM && env.LEAD_SMS_TO
       ? sendSmsText(env, `Pump-out ${scheduled ? "booked" : "NEEDS CONFIRMATION"}: ${b.name} ${b.phone}, ${when}, ${tankText}, dosing ${dosingText}, ${b.address}`)
       : null,
@@ -571,6 +674,69 @@ async function handleBookPumping(request, env, ctx) {
   if (data.website) return json({ ok: true }); // honeypot
   const r = await bookPumpOut(env, ctx, data, "Online booking page");
   return json(r.body, r.status);
+}
+
+/* ------------------------------------------------------------------ appointment reminders */
+
+// Evening before (6pm) and morning of (6:30am) emails for every scheduled job in
+// the "Pump Outs" category, whoever booked it. Each send is noted on the job in ServiceM8.
+async function runReminders(env, kind) {
+  if (!env.SERVICEM8_API_KEY || !env.RESEND_API_KEY) return { skipped: "not configured" };
+  const now = nyNow();
+  const today = new Date(Date.UTC(now.y, now.m - 1, now.d));
+  const target = kind === "evening" ? new Date(today.getTime() + 86400000) : today;
+  const date = ymd(target);
+  const dayLabel = target.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
+
+  const acts = (await scheduledActivities(env, date, date)).filter((a) => String(a.start_date).slice(0, 10) === date);
+  const firstStart = {};
+  for (const a of acts) if (!firstStart[a.job_uuid] || a.start_date < firstStart[a.job_uuid]) firstStart[a.job_uuid] = a.start_date;
+
+  const report = [];
+  for (const [jobUuid, start] of Object.entries(firstStart)) {
+    try {
+      const job = (await (await sm8(env, "GET", `job.json?%24filter=${encodeURIComponent(`uuid eq '${jobUuid}'`)}`)).json())[0];
+      if (!job || String(job.active) !== "1" || job.category_uuid !== PUMP_BOOKING.categoryUuid || job.status !== "Work Order") continue;
+      const contacts = await (await sm8(env, "GET", `jobcontact.json?%24filter=${encodeURIComponent(`job_uuid eq '${jobUuid}'`)}`)).json();
+      const live = contacts.filter((c) => String(c.active) !== "0");
+      const c = live.find((x) => x.type === "JOB" && validEmail(x.email)) || live.find((x) => validEmail(x.email));
+      if (!c) { report.push([jobUuid, "no email"]); continue; }
+
+      const startMin = toMin(String(start).slice(11, 16));
+      const win = PUMP_BOOKING.windows.find((w) => startMin >= toMin(w.start) && startMin < toMin(w.end));
+      const windowText = win ? win.label.replace(/^\w+ \((.*)\)$/, "$1") : `around ${String(start).slice(11, 16)}`;
+      const name = c.first || "there";
+      const address = job.job_address || "";
+
+      const content = kind === "evening"
+        ? {
+            heading: `See you tomorrow, ${name}`,
+            intro: `Reminder: your septic pump-out is tomorrow, ${dayLabel}, between ${windowText}.`,
+            rows: [["When", `${dayLabel}, ${windowText}`], ...(address ? [["Address", address]] : [])],
+            outro: ["Tonight or before we arrive: please make sure the tank lids are easy to reach, gates are unlocked, and pets are inside."],
+          }
+        : {
+            heading: `We're coming today, ${name}`,
+            intro: `Our driver is scheduled to arrive today between ${windowText}.`,
+            rows: [["Today", `${dayLabel}, ${windowText}`], ...(address ? [["Address", address]] : [])],
+            outro: ["Please keep the tank lids clear, gates unlocked, and pets inside. We'll call if anything changes."],
+          };
+      const subject = kind === "evening"
+        ? `Reminder: your septic pump-out is tomorrow (${dayLabel})`
+        : `Today: your septic pump-out, ${windowText}`;
+      await sendCustomerEmail(env, c.email, subject, content, `rem-${kind}-${jobUuid}-${date}`);
+      await sm8(env, "POST", "note.json", {
+        related_object: "job",
+        related_object_uuid: jobUuid,
+        note: `${kind === "evening" ? "Night-before" : "Morning-of"} reminder email sent to ${c.email} (${dayLabel}, ${windowText}).`,
+      }).catch((e) => console.log("reminder note failed", String(e)));
+      report.push([jobUuid, "sent"]);
+    } catch (e) {
+      report.push([jobUuid, String(e).slice(0, 200)]);
+    }
+  }
+  console.log(`reminders ${kind} ${date}`, JSON.stringify(report));
+  return { kind, date, report };
 }
 
 /* ------------------------------------------------------------------ chat */

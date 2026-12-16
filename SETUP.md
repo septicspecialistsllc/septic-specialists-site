@@ -40,6 +40,14 @@ Notes:
 - The **chat assistant** can book pump-outs too: it collects the same details, offers real openings, reads everything back, and books after the customer confirms.
 - To change who takes bookings, the visit length, the windows or how far ahead people can book, edit `PUMP_BOOKING` near the middle of `worker/index.js`. Staff UUIDs are in ServiceM8 → Staff.
 
+## Customer emails and reminders
+
+All customer emails come from **Septic Specialists <info@septicspecialistsllc.com>** (through Resend), and replies go to info@.
+
+- **Booking confirmation**: sent right after an online/chat pump-out booking. Saturday and holiday requests get a "we'll call to confirm" version.
+- **Estimate receipt**: sent after a free-estimate request (form or chat).
+- **Reminders**: every day at **6:00pm** (for tomorrow) and **6:30am** (for today), the site checks ServiceM8 for scheduled jobs in the **Pump Outs** category with status Work Order and emails the job contact (or billing contact). This covers jobs your team schedules by hand too, including confirmed Saturday/holiday requests. Each reminder is added as a note on the job in ServiceM8. Times are set in `wrangler.jsonc` ("triggers") and the wording is in `runReminders()` in `worker/index.js`.
+
 ## Testing
 
 1. Submit the form on the Contact page with your own details and check ServiceM8, email and text.
