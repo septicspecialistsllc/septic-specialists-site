@@ -798,23 +798,50 @@
     if (id) { const r = await api(`/lists/${id}`); list = r.list; lines = r.lines.map((x) => ({ item_id: x.item_id, qty: x.qty })); job = { uuid: list.job_uuid, no: list.job_no, customer: list.job_customer, address: list.job_address, description: list.job_desc }; }
     else if (jobUuid) { try { job = (await api(`/jobs/${jobUuid}`)).job; } catch {} }
     S.draftTitle = list?.title || ""; S.draftNotes = list?.notes || "";
+    let templates = [];
+    try { templates = (await api("/templates")).templates; } catch {}
+    const applyTemplate = (t) => {
+      let added = 0;
+      for (const tl of t.lines) {
+        const ex = lines.find((x) => x.item_id === tl.item_id);
+        if (ex) ex.qty = Number(ex.qty) + Number(tl.qty); else { lines.push({ item_id: tl.item_id, qty: tl.qty }); added++; }
+      }
+      if (!S.draftTitle) S.draftTitle = t.name;
+      if (t.notes && !S.draftNotes) S.draftNotes = t.notes;
+      draw(); toast(`Added "${t.name}" (${t.lines.length} item${t.lines.length === 1 ? "" : "s"})`);
+    };
     const draw = () => {
       const byId = (iid) => S.items.find((i) => i.id === iid) || { id: iid, name: "(removed item)", unit: "" };
       $app.innerHTML = shell("lists", `${back(id ? `#/list/${id}` : "#/lists", id ? "Back" : "Material lists")}
         <div class="pagehead"><h1>${id ? "Edit material list" : "New material list"}</h1></div>
         <div class="card"><h3>Job</h3>${job ? jobCardHtml(job, { change: !id }) : `<button class="btn primary block" data-a="changejob">${I.job} Pick the ServiceM8 job</button>`}</div>
+        <div class="card"><h3>Add from a template <a class="btn ghost small act" href="#/templates">Manage</a></h3>
+          ${templates.length ? `<div class="tplchips">${templates.map((t) => `<button type="button" class="tplchip" data-tpl="${t.id}"><b>${esc(t.name)}</b><small>${t.lines.length} item${t.lines.length === 1 ? "" : "s"}</small></button>`).join("")}</div>
+            <p style="color:var(--muted);font-size:.84rem;margin-top:8px">Tap a template to add its materials. You can still change amounts or remove items below.</p>`
+          : `<p class="none">No templates yet. Build this list, then tap <b>Save as template</b> at the bottom, or make one under <a href="#/templates">More → Templates</a>.</p>`}</div>
         <div class="card"><h3>Materials <span class="count">${lines.length}</span><button class="btn ghost small act" data-a="add">${I.plus} Add item</button></h3>
           ${lines.length ? lines.map((ln, k) => { const it = byId(ln.item_id); return `<div class="ro">${thumb(it)}<div class="bd"><b>${esc(it.name)}</b><small>${esc(n(it.qty))} in stock${whereText(it) ? " · " + esc(whereText(it)) : ""}</small></div>
             <input class="i q" data-k="${k}" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(ln.qty))}"><span class="u">${esc(it.unit)}</span><button type="button" class="iconbtn" data-rm="${k}" aria-label="Remove">${I.trash}</button></div>`; }).join("")
           : `<p class="none">Add the materials this job needs.</p>`}</div>
         <div class="card"><label class="f" style="margin-top:0">Name <span style="text-transform:none;font-weight:500">(optional)</span></label><input class="i" id="title" value="${esc(S.draftTitle || "")}" placeholder="e.g. Drainfield install, Day 1">
           <label class="f">Notes for the crew <span style="text-transform:none;font-weight:500">(optional)</span></label><textarea class="i" id="notes" placeholder="e.g. Load the night before. Lids are in the yard.">${esc(S.draftNotes || "")}</textarea>
-          <div class="errbox"></div><button class="btn primary block" style="margin-top:12px" data-a="save">${id ? "Save list" : "Save list for the crew"}</button></div>`);
+          <div class="errbox"></div><button class="btn primary block" style="margin-top:12px" data-a="save">${id ? "Save list" : "Save list for the crew"}</button>
+          ${lines.length ? `<button type="button" class="btn ghost block" style="margin-top:8px" data-a="astpl">Save these materials as a template</button>` : ""}</div>`);
       $app.querySelector("main").addEventListener("click", onClick);
     };
     const keep = () => { const m = $app.querySelector("main"); if (!m) return; m.querySelectorAll("[data-k]").forEach((inp) => { lines[+inp.dataset.k].qty = Number(inp.value); }); S.draftTitle = m.querySelector("#title")?.value; S.draftNotes = m.querySelector("#notes")?.value; };
     async function onClick(e) {
       const t = e.target;
+      const tp = t.closest("[data-tpl]");
+      if (tp) { keep(); return applyTemplate(templates.find((x) => x.id === +tp.dataset.tpl)); }
+      if (t.closest("[data-a=astpl]")) {
+        keep();
+        return sheet("Save as template", `<p style="color:var(--muted)">Saves these ${lines.length} items and amounts so you can add them to any job's list with one tap.</p>
+          <label class="f">Template name</label><input class="i" name="name" value="${esc(S.draftTitle || "")}" placeholder="e.g. Aerobic pump swap, 1060 tank install">`, {
+          submitLabel: "Save template",
+          submit: async (f) => { await api("/templates", { method: "POST", body: { name: val(f, "name"), lines } }); templates = (await api("/templates")).templates; draw(); toast("Template saved"); },
+        });
+      }
       if (t.closest("[data-a=changejob]")) { keep(); pickJob((j) => { job = j; draw(); }, { title: "Which job is this list for?" }); }
       else if (t.closest("[data-a=add]")) { keep(); pickItem("Add an item", (it) => { const ex = lines.find((x) => x.item_id === it.id); if (ex) ex.qty += 1; else lines.push({ item_id: it.id, qty: 1 }); draw(); }); }
       else if (t.closest("[data-rm]")) { keep(); lines.splice(+t.closest("[data-rm]").dataset.rm, 1); draw(); }
@@ -829,6 +856,54 @@
           S.draftTitle = S.draftNotes = "";
           toast("Material list saved"); location.hash = `#/list/${r.id}`;
         } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; }
+      }
+    }
+    draw();
+  }
+
+
+  /* ---------- list templates ---------- */
+  async function showTemplates() {
+    $app.innerHTML = shell("more", loading());
+    const { templates } = await api("/templates");
+    $app.innerHTML = shell("more", `${back("#/more", "More")}
+      <div class="pagehead"><h1>List templates</h1><div class="grow"></div><a class="btn primary small" href="#/template/new">${I.plus} New template</a></div>
+      <p style="color:var(--muted);margin:-6px 0 12px">Common sets of materials, like a pump swap or a tank install. When you make a job's material list, tap a template to add all of its items at once.</p>
+      <div class="list">${templates.length ? templates.map((t) => `<a class="pc" href="#/template/${t.id}"><div class="row1"><div class="addr">${esc(t.name)}</div><span class="pill">${t.lines.length} item${t.lines.length === 1 ? "" : "s"}</span></div>
+        <div class="sub">${esc(t.lines.slice(0, 4).map((l) => `${n(l.qty)} ${l.name}`).join(" · "))}${t.lines.length > 4 ? " …" : ""}</div></a>`).join("") : `<div class="empty">No templates yet. Tap <b>New template</b>.</div>`}</div>`);
+  }
+
+  async function showTemplateEdit(id) {
+    $app.innerHTML = shell("more", loading());
+    if (!S.items) await loadItems();
+    let t = { name: "", notes: "", lines: [] };
+    if (id) { t = (await api("/templates")).templates.find((x) => x.id === id); if (!t) { location.hash = "#/templates"; return; } }
+    const lines = t.lines.map((l) => ({ item_id: l.item_id, qty: l.qty }));
+    let name = t.name, notes = t.notes || "";
+    const keep = () => { const m = $app.querySelector("main"); if (!m) return; m.querySelectorAll("[data-k]").forEach((inp) => { lines[+inp.dataset.k].qty = Number(inp.value); }); name = m.querySelector("#tname").value; notes = m.querySelector("#tnotes").value; };
+    const draw = () => {
+      const byId = (iid) => S.items.find((i) => i.id === iid) || { id: iid, name: "(removed item)", unit: "" };
+      $app.innerHTML = shell("more", `${back("#/templates", "Templates")}
+        <div class="pagehead"><h1>${id ? "Edit template" : "New template"}</h1>${id ? `<div class="grow"></div><button class="btn ghost small" data-a="del">${I.trash} Delete</button>` : ""}</div>
+        <div class="card"><label class="f" style="margin-top:0">Template name</label><input class="i" id="tname" value="${esc(name)}" placeholder="e.g. Aerobic pump swap">
+          <label class="f">Notes for the crew <span style="text-transform:none;font-weight:500">(optional, copied onto the list)</span></label><textarea class="i" id="tnotes">${esc(notes)}</textarea></div>
+        <div class="card"><h3>Materials <span class="count">${lines.length}</span><button class="btn ghost small act" data-a="add">${I.plus} Add item</button></h3>
+          ${lines.length ? lines.map((ln, k) => { const it = byId(ln.item_id); return `<div class="ro">${thumb(it)}<div class="bd"><b>${esc(it.name)}</b><small>${esc(whereText(it))}</small></div>
+            <input class="i q" data-k="${k}" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(ln.qty))}"><span class="u">${esc(it.unit)}</span><button type="button" class="iconbtn" data-rm="${k}" aria-label="Remove">${I.trash}</button></div>`; }).join("")
+          : `<p class="none">Add the materials this kind of job usually needs.</p>`}
+          <div class="errbox"></div><button class="btn primary block" style="margin-top:12px" data-a="save">Save template</button></div>`);
+      $app.querySelector("main").addEventListener("click", onClick);
+    };
+    async function onClick(e) {
+      const tg = e.target;
+      if (tg.closest("[data-a=add]")) { keep(); pickItem("Add an item", (it) => { const ex = lines.find((x) => x.item_id === it.id); if (ex) ex.qty += 1; else lines.push({ item_id: it.id, qty: 1 }); draw(); }); }
+      else if (tg.closest("[data-rm]")) { keep(); lines.splice(+tg.closest("[data-rm]").dataset.rm, 1); draw(); }
+      else if (tg.closest("[data-a=del]")) { if (confirm(`Delete the "${t.name}" template? Lists already made from it aren't changed.`)) { await api(`/templates/${id}`, { method: "DELETE" }); location.hash = "#/templates"; } }
+      else if (tg.closest("[data-a=save]")) {
+        keep();
+        const box = $app.querySelector(".errbox"), btn = tg.closest("[data-a=save]"); btn.disabled = true;
+        try { await api(id ? `/templates/${id}` : "/templates", { method: id ? "PATCH" : "POST", body: { name, notes, lines } }); toast("Template saved"); location.hash = "#/templates"; }
+        catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; }
       }
     }
     draw();
@@ -1092,6 +1167,7 @@
         <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(isCrew() ? "Installer / Tech" : S.me.role)}</small></div>
         <a class="row" href="#/locations"><span>Locations<br><small>Shop racks, yard, trucks and trailers</small></span>›</a>
         ${isOffice() ? `<a class="row" href="#/distributors"><span>Distributors<br><small>Who you buy from and their order emails</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/templates"><span>List templates<br><small>Common sets of materials to add to a job's list in one tap</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/orders"><span>Orders<br><small>Restock orders sent and received</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/labels"><span>Print labels<br><small>QR labels for shelves, bins and locations</small></span>›</a>
         <a class="row" href="#/history"><span>History<br><small>Who took what, and for which job</small></span>›</a>` : ""}
@@ -1129,6 +1205,8 @@
     try {
       if (h === "/") await (isCrew() ? showCrewHome() : showHome());
       else if (h === "/lists") await showLists();
+      else if (h === "/templates" && isOffice()) await showTemplates();
+      else if ((m = h.match(/^\/template\/(new|\d+)$/)) && isOffice()) await showTemplateEdit(m[1] === "new" ? null : +m[1]);
       else if ((m = h.match(/^\/list\/new(?:\?job=([0-9a-f-]{36}))?$/))) { if (isOffice()) await showListEdit(null, m[1]); else location.hash = "#/lists"; }
       else if ((m = h.match(/^\/list\/(\d+)\/edit$/))) { if (isOffice()) await showListEdit(+m[1]); else location.hash = `#/list/${m[1]}`; }
       else if ((m = h.match(/^\/list\/(\d+)$/))) await showList(+m[1]);

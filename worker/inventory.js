@@ -102,6 +102,12 @@ export async function handleInventory(request, env, ctx) {
       if (method === "DELETE") return office() || closeList(env, +m[1]);
     }
     if ((m = path.match(/^\/lists\/(\d+)\/pick$/)) && method === "POST") return pickList(request, env, user, +m[1], url, ctx);
+    if (path === "/templates" && method === "GET") return office() || listTemplates(env);
+    if (path === "/templates" && method === "POST") return office() || saveTemplate(request, env, user, null);
+    if ((m = path.match(/^\/templates\/(\d+)$/))) {
+      if (method === "PATCH") return office() || saveTemplate(request, env, user, +m[1]);
+      if (method === "DELETE") return office() || deleteTemplate(env, +m[1]);
+    }
 
     if (path === "/locations" && method === "POST") return office() || saveLocation(request, env, null);
     if ((m = path.match(/^\/locations\/(\d+)$/)) && method === "PATCH") return office() || saveLocation(request, env, +m[1]);
@@ -790,4 +796,47 @@ async function shortageEmail(env, origin, user, job, shortages, listId) {
     html: mailHtml("Materials short for a job", rows, paras, button), text: mailText("Materials short for a job", rows, paras, button),
   });
   if (!r.ok) console.log("shortage email failed", r.error);
+}
+
+/* ------------------------------------------------------------------ list templates */
+
+async function listTemplates(env) {
+  const [t, l] = await Promise.all([
+    env.INV_DB.prepare("SELECT * FROM inv_templates WHERE active = 1 ORDER BY name COLLATE NOCASE").all(),
+    env.INV_DB.prepare(`SELECT tl.template_id, tl.item_id, tl.qty, i.name, i.unit FROM inv_template_lines tl
+      JOIN inv_templates t ON t.id = tl.template_id JOIN inv_items i ON i.id = tl.item_id WHERE t.active = 1 AND i.active = 1 ORDER BY tl.id`).all(),
+  ]);
+  const by = {};
+  for (const x of l.results) (by[x.template_id] ||= []).push({ item_id: x.item_id, qty: x.qty, name: x.name, unit: x.unit });
+  return json({ templates: t.results.map((x) => ({ ...x, lines: by[x.id] || [] })) });
+}
+
+async function saveTemplate(request, env, user, id) {
+  const b = await readJson(request);
+  const name = oneLine(b.name, 100);
+  if (!name) return bad("Name the template, e.g. \"Aerobic pump swap\".");
+  const seen = new Set();
+  const lines = (Array.isArray(b.lines) ? b.lines : []).map((l) => ({ item_id: +l.item_id, qty: num(l.qty) }))
+    .filter((l) => l.item_id && l.qty > 0 && !seen.has(l.item_id) && seen.add(l.item_id));
+  if (!lines.length) return bad("Add at least one item with a quantity.");
+  const notes = nn(b.notes, 1000);
+  if (id) {
+    const cur = await env.INV_DB.prepare("SELECT id FROM inv_templates WHERE id = ? AND active = 1").bind(id).first();
+    if (!cur) return bad("Not found", 404);
+    await env.INV_DB.batch([
+      env.INV_DB.prepare("UPDATE inv_templates SET name = ?, notes = ?, updated_at = datetime('now') WHERE id = ?").bind(name, notes, id),
+      env.INV_DB.prepare("DELETE FROM inv_template_lines WHERE template_id = ?").bind(id),
+      ...lines.map((l) => env.INV_DB.prepare("INSERT INTO inv_template_lines (template_id, item_id, qty) VALUES (?, ?, ?)").bind(id, l.item_id, l.qty)),
+    ]);
+    return json({ ok: true, id });
+  }
+  const r = await env.INV_DB.prepare("INSERT INTO inv_templates (name, notes, created_by) VALUES (?, ?, ?)").bind(name, notes, user.name).run();
+  const tid = r.meta.last_row_id;
+  await env.INV_DB.batch(lines.map((l) => env.INV_DB.prepare("INSERT INTO inv_template_lines (template_id, item_id, qty) VALUES (?, ?, ?)").bind(tid, l.item_id, l.qty)));
+  return json({ ok: true, id: tid });
+}
+
+async function deleteTemplate(env, id) {
+  await env.INV_DB.prepare("UPDATE inv_templates SET active = 0 WHERE id = ?").bind(id).run();
+  return json({ ok: true });
 }

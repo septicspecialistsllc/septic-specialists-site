@@ -102,4 +102,5 @@ get a low-stock alarm, and email restock orders to each distributor.
   matched to ServiceM8 staff by login email (or name). Every pull leaves a note on the job in ServiceM8.
 - Material lists: the office makes a list for a job (Lists tab); installers pick from it. If they take less than the list needs
   (or there isn't enough in stock), the office is emailed (`INVENTORY_NOTIFY_TO` / `LEAD_EMAIL_TO`). Tables: `inventory-db/002-job-lists.sql` (already run).
+- List templates (More → List templates): saved sets of common materials; tap one inside a job's material list to add them all. Tables: `inventory-db/003-templates.sql` (already run).
 - Labels print on Avery 5160/8160 (small) or 5163/8163 (large, with photo). Item labels hold a link, so a phone's normal camera opens the item too.

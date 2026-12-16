@@ -352,3 +352,10 @@ table.order td{vertical-align:top}
 .pk .u{font-size:.72rem;color:var(--muted)}
 .ro .iconbtn{flex:none}
 .tabs a{font-size:.7rem}
+
+/* list templates */
+.tplchips{display:flex;flex-wrap:wrap;gap:8px}
+.tplchip{display:flex;flex-direction:column;align-items:flex-start;gap:1px;border:1px solid var(--lime);background:var(--lime-soft);color:var(--forest);border-radius:12px;padding:9px 12px;cursor:pointer;font:inherit;text-align:left;min-height:48px}
+.tplchip:active{background:var(--lime)}
+.tplchip b{font-size:.95rem;line-height:1.2}
+.tplchip small{font-size:.76rem;color:var(--forest-2);font-weight:600}
