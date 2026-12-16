@@ -15,10 +15,8 @@
   "d1_databases": [
     { "binding": "DB", "database_name": "septic-permits", "database_id": "07e7799a-0078-45ba-b9ff-543798b4c7d9" }
   ],
-  // Uploaded permit documents. Turn on R2 in the Cloudflare dashboard, run
-  //   npx wrangler r2 bucket create septic-permit-docs
-  // then remove the // in front of the next line and deploy.
-  // "r2_buckets": [{ "binding": "DOCS", "bucket_name": "septic-permit-docs" }],
+  // Uploaded permit documents (Permit Progress app).
+  "r2_buckets": [{ "binding": "DOCS", "bucket_name": "permits" }],
   // keep variables set in the Cloudflare dashboard when deploying
   "keep_vars": true
 }

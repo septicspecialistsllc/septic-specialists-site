@@ -72,7 +72,7 @@ A login-only web app at **/permits/** that replaces the Permit Progress Google S
 
 1. Database: the `septic-permits` D1 database is already created and loaded (`permits-db/schema.sql`). It's bound as `DB` in `wrangler.jsonc`.
 2. Setup code: `npx wrangler secret put PERMITS_SETUP_CODE` and enter any code. Open `/permits/`, enter that code, and create your admin login. The code only works while no logins exist.
-3. File storage: Cloudflare dashboard → **R2** → turn it on (free up to 10 GB). Then `npx wrangler r2 bucket create septic-permit-docs`, uncomment the `r2_buckets` block in `wrangler.jsonc`, and deploy. Until then the app works but uploads are off (Drive links still open).
+3. File storage: uploads go to the R2 bucket `permits`, bound as `DOCS` in `wrangler.jsonc`.
 4. Deploy: `npx wrangler deploy`.
 5. In the app: More → Inspectors → add AH's email (and each DOH office you use). More → Logins → add office staff and AH.
 

@@ -6,7 +6,7 @@
  *
  * Bindings (wrangler.jsonc):
  *   DB    D1 database "septic-permits"   (schema: permits-db/schema.sql)
- *   DOCS  R2 bucket "septic-permit-docs" (uploaded documents; optional until R2 is turned on)
+ *   DOCS  R2 bucket "permits" (uploaded documents)
  *
  * Secrets / variables:
  *   PERMITS_SETUP_CODE   one-time code to create the first admin login
