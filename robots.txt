@@ -1,5 +1,6 @@
 User-agent: *
 Allow: /
 Disallow: /thank-you
+Disallow: /permits/
 
 Sitemap: https://septicspecialistsllc.com/sitemap.xml

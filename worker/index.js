@@ -3,6 +3,7 @@
  *
  *   POST /api/lead  – free-estimate form  -> ServiceM8 + email + text
  *   POST /api/chat  – Claude chat assistant (can submit leads + check ServiceM8 availability)
+ *   /api/permits/*  – Permit Progress app (worker/permits.js; app files in /permits)
  *   everything else – the static website files
  *
  * Secrets (Cloudflare dashboard → Workers → septic-specialists-site → Settings → Variables and Secrets):
@@ -13,6 +14,8 @@
  *   TWILIO_FROM, LEAD_SMS_TO                  text alerts
  * Any channel without its secrets is simply skipped.
  */
+
+import { handlePermits } from "./permits.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
@@ -25,6 +28,7 @@ export default {
     if (url.pathname === "/api/chat") return handleChat(request, env, ctx);
     if (url.pathname === "/api/pump-slots") return handlePumpSlots(request, env);
     if (url.pathname === "/api/book-pumping") return handleBookPumping(request, env, ctx);
+    if (url.pathname === "/api/permits" || url.pathname.startsWith("/api/permits/")) return handlePermits(request, env, ctx);
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     return env.ASSETS.fetch(request);
   },

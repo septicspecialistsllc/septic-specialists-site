@@ -57,3 +57,27 @@ All customer emails come from **Septic Specialists <info@septicspecialistsllc.co
 ## Changing what the assistant says
 
 The assistant's knowledge and rules are in the `SYSTEM` text near the bottom of `worker/index.js` (hours, services, areas, pricing statement). Update it if anything about the business changes.
+
+## Permit Progress app (/permits)
+
+A login-only web app at **/permits/** that replaces the Permit Progress Google Sheet. It works on phones and can be added to the home screen like an app. The code is `worker/permits.js` (back end) and the `permits/` folder (the app).
+
+- **Permits**: search and filter by status, county and system type; open a permit to see details, documents, inspections and notes. The 89 rows from the sheet were imported, with their notes and Google Drive links.
+- **Documents**: each permit has folders for Permit, Inspections, Soils, Operating Agreement, Final and Other/Photos. Upload PDFs or phone photos, or paste a Google Drive link.
+- **Inspections**: "Request inspection" logs the request and emails it to the inspector (from info@ through Resend, with the permit/soils PDFs attached and you copied). Mark it Scheduled / Passed / Failed; a passed or failed 1st, 2nd or Final also updates the permit's inspection stage.
+- **Logins**: Admin (everything, including logins), Staff (all permits), Inspector (only sees permits with inspections requested from them; can schedule, record results and upload reports; the office gets an email when they do).
+- **Export**: More → Export to spreadsheet downloads every permit as a CSV.
+
+### One-time setup
+
+1. Database: the `septic-permits` D1 database is already created and loaded (`permits-db/schema.sql`). It's bound as `DB` in `wrangler.jsonc`.
+2. Setup code: `npx wrangler secret put PERMITS_SETUP_CODE` and enter any code. Open `/permits/`, enter that code, and create your admin login. The code only works while no logins exist.
+3. File storage: Cloudflare dashboard → **R2** → turn it on (free up to 10 GB). Then `npx wrangler r2 bucket create septic-permit-docs`, uncomment the `r2_buckets` block in `wrangler.jsonc`, and deploy. Until then the app works but uploads are off (Drive links still open).
+4. Deploy: `npx wrangler deploy`.
+5. In the app: More → Inspectors → add AH's email (and each DOH office you use). More → Logins → add office staff and AH.
+
+Optional secrets: `PERMITS_NOTIFY_TO` (who's emailed when an inspector records a result; defaults to `LEAD_EMAIL_TO`) and `PERMITS_EMAIL_FROM`.
+
+### Apple App Store
+
+The app installs to an iPhone home screen today (Safari → Share → Add to Home Screen) with its own icon and full-screen view. For a real App Store listing, wrap `/permits/` with Capacitor (an Xcode project that loads the app), which needs an Apple Developer account ($99/year) and a Mac. Because only your staff and inspector use it, Apple's unlisted distribution or TestFlight is usually a better fit than a public listing, and Apple tends to reject apps that are just a website in a wrapper unless they add phone features such as camera upload or push notifications.

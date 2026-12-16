@@ -11,3 +11,4 @@ SETUP.md
 .wrangler
 .gitignore
 .dev.vars
+permits-db

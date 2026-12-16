@@ -1,0 +1,618 @@
+/* Permit Progress – Septic Specialists LLC
+   Single-page app. Talks to /api/permits/* (worker/permits.js). */
+(() => {
+  "use strict";
+  const $app = document.getElementById("app");
+  const S = { me: null, meta: null, permits: null, filter: { q: "", status: "Open", county: "", system: "", sort: "updated" } };
+  try { Object.assign(S.filter, JSON.parse(localStorage.getItem("permitFilter") || "{}")); } catch {}
+
+  /* ---------- tiny helpers ---------- */
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const slug = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  const pill = (s) => s ? `<span class="pill s-${slug(s)}">${esc(s)}</span>` : "";
+  const isStaff = () => S.me && (S.me.role === "staff" || S.me.role === "admin");
+  const isAdmin = () => S.me && S.me.role === "admin";
+  const catLabel = (id) => (S.meta?.options.docCategories.find((c) => c.id === id) || {}).label || id;
+  const opts = (list, sel, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : "") +
+    list.map((o) => { const v = typeof o === "object" ? o.value : o; const l = typeof o === "object" ? o.label : o;
+      return `<option value="${esc(v)}"${String(v) === String(sel ?? "") ? " selected" : ""}>${esc(l)}</option>`; }).join("");
+  const withCurrent = (list, cur) => (cur && !list.includes(cur) ? [...list, cur] : list);
+  function when(s) {
+    if (!s) return "";
+    const d = new Date(s.includes("T") || s.includes("Z") ? s : s.replace(" ", "T") + "Z");
+    if (isNaN(d)) return s;
+    return d.toLocaleString("en-US", { month: "short", day: "numeric", year: d.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined, hour: "numeric", minute: "2-digit" });
+  }
+  function day(s) {
+    if (!s) return "";
+    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+    if (!m) return s;
+    return new Date(+m[1], +m[2] - 1, +m[3]).toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
+  }
+  const size = (n) => !n ? "" : n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB";
+  const I = {
+    search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
+    list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2"/><circle cx="4.5" cy="12" r="1.2"/><circle cx="4.5" cy="18" r="1.2"/></svg>',
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 2v4M16 2v4M4 10h16M9 15l2 2 4-4"/></svg>',
+    more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>',
+    up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>',
+    note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+    insp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v12H5.5L4 18z"/><path d="m9 10 2 2 4-4"/></svg>',
+    x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="22" height="22"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
+    left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="18" height="18"><path d="m15 5-7 7 7 7"/></svg>',
+    edit: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
+  };
+
+  async function api(path, { method = "GET", body, raw } = {}) {
+    const res = await fetch("/api/permits" + path, {
+      method, credentials: "same-origin",
+      headers: body && !raw ? { "Content-Type": "application/json" } : {},
+      body: raw || (body ? JSON.stringify(body) : undefined),
+    });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (res.status === 401 && !path.startsWith("/auth/")) { S.me = null; route(); throw new Error(data.error || "Please log in."); }
+    if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status}).`);
+    return data;
+  }
+  function toast(msg, ms = 2600) {
+    const t = document.createElement("div");
+    t.className = "toast"; t.textContent = msg;
+    document.body.appendChild(t);
+    setTimeout(() => t.remove(), ms);
+  }
+
+  /* ---------- sheets (modals) ---------- */
+  function sheet(title, inner, { submit, submitLabel = "Save", danger } = {}) {
+    const scrim = document.createElement("div");
+    scrim.className = "scrim";
+    scrim.innerHTML = `<form class="sheet" novalidate><div class="sh"><h2>${esc(title)}</h2><button type="button" class="iconbtn" data-close aria-label="Close">${I.x}</button></div>
+      <div class="body">${inner}</div><div class="errbox"></div>
+      ${submit ? `<div class="foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" type="submit">${esc(submitLabel)}</button></div>` : ""}</form>`;
+    const close = () => { scrim.remove(); document.body.style.overflow = ""; };
+    scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
+    const form = scrim.querySelector("form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!submit) return;
+      const btn = form.querySelector("button[type=submit]");
+      const box = form.querySelector(".errbox");
+      box.innerHTML = ""; btn.disabled = true;
+      try { const keep = await submit(form, close); if (!keep) close(); }
+      catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+      finally { btn.disabled = false; }
+    });
+    document.body.appendChild(scrim);
+    document.body.style.overflow = "hidden";
+    const first = form.querySelector("input:not([type=hidden]):not([type=checkbox]),select,textarea");
+    if (first && matchMedia("(min-width:761px)").matches) first.focus();
+    return { el: form, close };
+  }
+  const val = (form, name) => { const el = form.elements[name]; return el ? (el.type === "checkbox" ? el.checked : el.value.trim()) : undefined; };
+
+  /* ---------- shell ---------- */
+  function shell(active, content, mainClass = "") {
+    const tab = (href, key, icon, label) => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}</a>`;
+    return `<header class="top"><img src="/permits/icon-192.png" alt=""><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
+      <nav>${isStaff() ? `<a href="#/" class="${active === "list" ? "on" : ""}">Permits</a>` : ""}<a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
+      <span class="who">${esc(S.me.name)}</span></header>
+      <main class="${mainClass}">${content}</main>
+      <nav class="tabs">${isStaff() ? tab("#/", "list", I.list, "Permits") : ""}${tab("#/inspections", "insp", I.check, "Inspections")}${tab("#/more", "more", I.more, "More")}</nav>`;
+  }
+  const loading = () => `<div class="loading"><div class="spin"></div></div>`;
+
+  /* ---------- auth screens ---------- */
+  function authScreen(kind, extra = {}) {
+    const forms = {
+      login: `<h1>Permit Progress</h1><p class="c">Log in to manage permits</p>
+        <label class="f">Email</label><input class="i" name="email" type="email" autocomplete="username" required>
+        <label class="f">Password</label><input class="i" name="password" type="password" autocomplete="current-password" required>
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Log in</button>
+        <div style="text-align:center"><button type="button" class="linkbtn" data-go="forgot">Forgot password?</button></div>`,
+      forgot: `<h1>Reset password</h1><p class="c">We'll email you a reset link.</p>
+        <label class="f">Email</label><input class="i" name="email" type="email" required>
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Email me a link</button>
+        <div style="text-align:center"><button type="button" class="linkbtn" data-go="login">Back to log in</button></div>`,
+      reset: `<h1>New password</h1><p class="c">Choose a new password (8+ characters).</p>
+        <label class="f">New password</label><input class="i" name="password" type="password" autocomplete="new-password" required minlength="8">
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Save password</button>`,
+      setup: `<h1>Set up Permit Progress</h1><p class="c">Create the first admin login.</p>
+        <label class="f">Setup code</label><input class="i" name="code" required autocomplete="off">
+        <label class="f">Your name</label><input class="i" name="name" required autocomplete="name">
+        <label class="f">Email</label><input class="i" name="email" type="email" required autocomplete="username">
+        <label class="f">Password</label><input class="i" name="password" type="password" required minlength="8" autocomplete="new-password">
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Create admin login</button>`,
+    };
+    $app.innerHTML = `<div class="auth"><form class="card" novalidate><img class="logo" src="/logo-300.webp" alt="Septic Specialists">${forms[kind]}</form></div>`;
+    const form = $app.querySelector("form");
+    form.addEventListener("click", (e) => { const g = e.target.closest("[data-go]"); if (g) authScreen(g.dataset.go); });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const box = form.querySelector(".errbox"); const btn = form.querySelector("button.primary");
+      box.innerHTML = ""; btn.disabled = true;
+      const f = Object.fromEntries(new FormData(form));
+      try {
+        if (kind === "login") { await api("/auth/login", { method: "POST", body: f }); await boot(); }
+        if (kind === "setup") { await api("/auth/setup", { method: "POST", body: f }); await boot(); }
+        if (kind === "forgot") { await api("/auth/forgot", { method: "POST", body: f }); box.innerHTML = `<div class="note-info">If that email has a login, a reset link is on its way. Check your inbox.</div>`; }
+        if (kind === "reset") { await api("/auth/reset", { method: "POST", body: { ...f, token: extra.token } }); location.hash = "#/"; await boot(); }
+      } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+      finally { btn.disabled = false; }
+    });
+  }
+
+  /* ---------- permit list ---------- */
+  const OPEN_EXCLUDE = ["Finalized", "Cancelled"];
+  function filtered() {
+    const f = S.filter;
+    const q = f.q.toLowerCase();
+    let list = S.permits.filter((p) => {
+      if (f.status === "Open" && OPEN_EXCLUDE.includes(p.status)) return false;
+      if (f.status === "Inspections" && !p.open_inspections) return false;
+      if (f.status === "No status" && p.status) return false;
+      if (!["All", "Open", "Inspections", "No status"].includes(f.status) && p.status !== f.status) return false;
+      if (f.county && p.county !== f.county) return false;
+      if (f.system && p.system_type !== f.system) return false;
+      if (q) {
+        const hay = [p.address, p.permit_no, p.job_no, p.county, p.customer_name, p.last_note, p.system_type].join(" ").toLowerCase();
+        if (!q.split(/\s+/).every((w) => hay.includes(w))) return false;
+      }
+      return true;
+    });
+    const by = { address: (a, b) => (a.address || "").localeCompare(b.address || "", undefined, { numeric: true }),
+      permit: (a, b) => (a.permit_no || "~").localeCompare(b.permit_no || "~"), updated: () => 0 };
+    if (f.sort !== "updated") list = [...list].sort(by[f.sort]);
+    return list;
+  }
+  function permitCard(p) {
+    const cats = (p.doc_cats || "").split(",");
+    const d = (id, l) => `<span class="dot ${cats.includes(id) ? "yes" : ""}">${l}</span>`;
+    const sub = [p.permit_no || "No permit #", p.county, p.system_type, p.job_no ? "Job " + p.job_no : ""].filter(Boolean).join(" · ");
+    return `<a class="pc" href="#/p/${p.id}"><div class="row1"><div class="addr">${esc(p.address || "(no address)")}</div>${pill(p.status || "No status")}</div>
+      <div class="sub">${esc(sub)}</div>
+      <div class="docs">${d("permit", "Permit")}${d("inspection", "Insp")}${d("soils", "Soils")}${d("operating_agreement", "OA")}${d("final", "Final")}
+        ${p.inspection_stage ? `<span class="dot yes" style="background:#F2F7EA">${esc(p.inspection_stage)}</span>` : ""}
+        ${p.open_inspections ? `<span class="pill s-requested">${p.open_inspections} open inspection${p.open_inspections > 1 ? "s" : ""}</span>` : ""}</div>
+      ${p.last_note ? `<div class="last">${esc(p.last_note)}</div>` : ""}</a>`;
+  }
+  function renderList() {
+    const f = S.filter;
+    const all = S.permits;
+    const count = (fn) => all.filter(fn).length;
+    const chips = [
+      ["Open", count((p) => !OPEN_EXCLUDE.includes(p.status))],
+      ["Inspections", count((p) => p.open_inspections)],
+      ...S.meta.options.statuses.map((s) => [s, count((p) => p.status === s)]).filter(([s, n]) => n || s === f.status),
+      ["No status", count((p) => !p.status)],
+      ["All", all.length],
+    ].filter(([s, n]) => n || s === f.status || s === "All" || s === "Open");
+    const list = filtered();
+    const counties = [...new Set(all.map((p) => p.county).filter(Boolean))].sort();
+    const systems = [...new Set(all.map((p) => p.system_type).filter(Boolean))].sort();
+    $app.innerHTML = shell("list", `
+      <div class="pagehead"><h1>Permits</h1><div class="search"><span>${I.search}</span><input class="i" id="q" type="search" placeholder="Search address, permit #, notes…" value="${esc(f.q)}"></div></div>
+      <div class="chips" id="chips">${chips.map(([s, n]) => `<button class="chip ${f.status === s ? "on" : ""}" data-status="${esc(s)}">${esc(s === "Inspections" ? "Open inspections" : s)}<b>${n}</b></button>`).join("")}</div>
+      <div class="filters">
+        <select class="i" id="fCounty">${opts(counties, f.county, "All counties")}</select>
+        <select class="i" id="fSystem">${opts(systems, f.system, "All systems")}</select>
+        <select class="i" id="fSort">${opts([{ value: "updated", label: "Recently updated" }, { value: "address", label: "Address A–Z" }, { value: "permit", label: "Permit #" }], f.sort)}</select>
+      </div>
+      <div class="list" id="list">${list.length ? list.map(permitCard).join("") : `<div class="empty">No permits match.</div>`}</div>
+      ${isStaff() ? `<button class="btn primary fab" id="newPermit">${I.plus} New permit</button>` : ""}`);
+    const save = () => { try { localStorage.setItem("permitFilter", JSON.stringify(S.filter)); } catch {} };
+    const relist = () => { save(); const l = filtered(); $app.querySelector("#list").innerHTML = l.length ? l.map(permitCard).join("") : `<div class="empty">No permits match.</div>`; };
+    $app.querySelector("#q").addEventListener("input", (e) => { f.q = e.target.value; relist(); });
+    $app.querySelector("#chips").addEventListener("click", (e) => { const c = e.target.closest("[data-status]"); if (c) { f.status = c.dataset.status; save(); renderList(); } });
+    $app.querySelector("#fCounty").addEventListener("change", (e) => { f.county = e.target.value; relist(); });
+    $app.querySelector("#fSystem").addEventListener("change", (e) => { f.system = e.target.value; relist(); });
+    $app.querySelector("#fSort").addEventListener("change", (e) => { f.sort = e.target.value; relist(); });
+    const np = $app.querySelector("#newPermit"); if (np) np.addEventListener("click", () => permitForm());
+  }
+  async function showList() {
+    if (!isStaff()) { location.hash = "#/inspections"; return; }
+    if (!S.permits) $app.innerHTML = shell("list", loading());
+    else renderList();
+    const { permits } = await api("/list");
+    S.permits = permits;
+    if (currentRoute() === "list") renderList();
+  }
+
+  /* ---------- permit form ---------- */
+  function permitFields(p = {}) {
+    const o = S.meta.options;
+    const ins = S.meta.inspectors.filter((i) => i.active || i.id === p.inspector_id).map((i) => ({ value: i.id, label: `${i.name}${i.kind === "DOH" ? "" : ""}` }));
+    return `<div class="grid2">
+      <div><label class="f">Job address</label><input class="i" name="address" value="${esc(p.address)}" autocomplete="off"></div>
+      <div><label class="f">Permit #</label><input class="i" name="permit_no" value="${esc(p.permit_no)}" placeholder="AP…" autocapitalize="characters"></div>
+      <div><label class="f">Status</label><select class="i" name="status">${opts(withCurrent(o.statuses, p.status), p.status || "Not Started")}</select></div>
+      <div><label class="f">Inspection stage</label><select class="i" name="inspection_stage">${opts(withCurrent(o.stages, p.inspection_stage).map((s) => ({ value: s, label: s || "—" })), p.inspection_stage || "")}</select></div>
+      <div><label class="f">County</label><select class="i" name="county">${opts(withCurrent(o.counties, p.county), p.county, "—")}</select></div>
+      <div><label class="f">Type of system</label><select class="i" name="system_type">${opts(withCurrent(o.systems, p.system_type), p.system_type, "—")}</select></div>
+      <div><label class="f">Inspector type</label><select class="i" name="inspector_type">${opts(withCurrent(o.inspectorTypes, p.inspector_type), p.inspector_type, "—")}</select></div>
+      <div><label class="f">Usual inspector</label><select class="i" name="inspector_id">${opts(ins, p.inspector_id, "—")}</select></div>
+      <div><label class="f">Job #</label><input class="i" name="job_no" value="${esc(p.job_no)}" inputmode="numeric"></div>
+      <div><label class="f">Permit date</label><input class="i" name="permit_date" type="date" value="${esc(p.permit_date)}"></div>
+      <div><label class="f">Customer name</label><input class="i" name="customer_name" value="${esc(p.customer_name)}"></div>
+      <div><label class="f">Customer phone</label><input class="i" name="customer_phone" type="tel" value="${esc(p.customer_phone)}"></div>
+    </div>
+    <label class="f">Customer email</label><input class="i" name="customer_email" type="email" value="${esc(p.customer_email)}">`;
+  }
+  const FIELDS = ["address", "permit_no", "status", "inspection_stage", "county", "system_type", "inspector_type", "inspector_id", "job_no", "permit_date", "customer_name", "customer_phone", "customer_email"];
+  function permitForm(p) {
+    sheet(p ? "Edit permit" : "New permit", permitFields(p || {}) + (p ? "" : `<label class="f">First note (optional)</label><textarea class="i" name="note"></textarea>`), {
+      submitLabel: p ? "Save" : "Add permit",
+      submit: async (form) => {
+        const body = Object.fromEntries(FIELDS.map((k) => [k, val(form, k)]));
+        if (!p) body.note = val(form, "note");
+        if (p) { await api(`/p/${p.id}`, { method: "PATCH", body }); toast("Saved"); showPermit(p.id); }
+        else { const r = await api("/list", { method: "POST", body }); S.permits = null; location.hash = `#/p/${r.id}`; }
+      },
+    });
+  }
+
+  /* ---------- permit detail ---------- */
+  async function showPermit(id) {
+    if (!$app.querySelector("main.detail")) $app.innerHTML = shell(isStaff() ? "list" : "insp", loading(), "detail");
+    let data;
+    try { data = await api(`/p/${id}`); }
+    catch (e) { $app.innerHTML = shell("list", `<div class="empty">${esc(e.message)}<br><br><a href="#/">Back to permits</a></div>`); return; }
+    S.current = data;
+    renderPermit();
+  }
+  function docRow(d) {
+    const ext = (d.name.split(".").pop() || "").slice(0, 4).toUpperCase();
+    const isDrive = !d.stored && d.external_url;
+    const imported = /^Imported/.test(d.uploaded_by || "");
+    const by = [isDrive ? "Google Drive" : size(d.size), imported ? "from the sheet" : d.uploaded_by, imported ? "" : when(d.created_at)].filter(Boolean).join(" · ");
+    const canDel = isStaff() || d.uploaded_by === S.me.name;
+    return `<div class="doc"><div class="ic ${isDrive ? "drive" : ""}">${isDrive ? "LINK" : esc(ext.length <= 4 ? ext : "FILE")}</div>
+      <a class="name" href="/api/permits/doc/${d.id}" target="_blank" rel="noopener">${esc(d.name)}<small>${esc(by)}</small></a>
+      ${canDel ? `<button class="iconbtn" data-act="deldoc" data-id="${d.id}" aria-label="Remove">${I.trash}</button>` : ""}</div>`;
+  }
+  function inspCard(i) {
+    const lines = [
+      i.inspector_name ? `Inspector: ${i.inspector_name}` : "No inspector picked",
+      i.preferred_date ? `Preferred: ${day(i.preferred_date)}` : "",
+      i.scheduled_date ? `Scheduled: ${day(i.scheduled_date)}` : "",
+      i.result_date ? `Result: ${day(i.result_date)}` : "",
+    ].filter(Boolean).join(" · ");
+    const email = i.email_status ? (i.email_status.startsWith("Sent") ? `Emailed to ${i.email_to} ${when(i.email_status.slice(5))}` : `Email not sent: ${i.email_status.replace(/^Failed: /, "")}`) : "";
+    const canEdit = isStaff() || (S.me.role === "inspector" && S.me.inspector_id === i.inspector_id);
+    return `<div class="insp"><div class="t">${esc(i.kind)}${pill(i.status)}</div>
+      <div class="d">${esc(lines)}</div>
+      ${i.request_notes ? `<div class="d">Request: ${esc(i.request_notes)}</div>` : ""}
+      ${i.result_notes ? `<div class="d"><b>Result notes:</b> ${esc(i.result_notes)}</div>` : ""}
+      ${email ? `<div class="d" style="font-size:.8rem">${esc(email)}</div>` : ""}
+      ${canEdit ? `<div class="btns"><button class="btn small ghost" data-act="updinsp" data-id="${i.id}">Update status</button>
+        <button class="btn small ghost" data-act="upinsp" data-id="${i.id}">${I.up} Upload report</button>
+        ${isStaff() && i.inspector_id ? `<button class="btn small ghost" data-act="resend" data-id="${i.id}">Email again</button>` : ""}</div>` : ""}</div>`;
+  }
+  function renderPermit() {
+    const { permit: p, notes, docs, inspections } = S.current;
+    const o = S.meta.options;
+    const inspector = S.meta.inspectors.find((i) => i.id === p.inspector_id);
+    const kv = [["Permit #", p.permit_no], ["Status", p.status], ["Inspections", p.inspection_stage], ["County", p.county], ["System", p.system_type],
+      ["Inspector type", p.inspector_type], ["Usual inspector", inspector?.name], ["Job #", p.job_no], ["Permit date", p.permit_date ? day(p.permit_date) : ""],
+      ["Customer", p.customer_name], ["Phone", p.customer_phone ? `<a href="tel:${esc(p.customer_phone)}">${esc(p.customer_phone)}</a>` : "", true],
+      ["Email", p.customer_email ? `<a href="mailto:${esc(p.customer_email)}">${esc(p.customer_email)}</a>` : "", true]]
+      .filter(([, v]) => v).map(([k, v, html]) => `<dt>${k}</dt><dd>${html ? v : esc(v)}</dd>`).join("");
+    const cats = isStaff() ? o.docCategories : o.docCategories.filter((c) => c.id === "inspection" || c.id === "permit" || docs.some((d) => d.category === c.id));
+    const canUpload = (cid) => isStaff() || cid === "inspection" || cid === "other";
+    const docsHtml = cats.map((c) => {
+      const list = docs.filter((d) => d.category === c.id);
+      return `<div class="cat"><div class="ch">${esc(c.label)} <span class="n">${list.length || ""}</span>
+        ${canUpload(c.id) ? `<button class="btn small ghost" data-act="upload" data-cat="${c.id}">${I.up} Add</button>` : ""}</div>
+        ${list.length ? list.map(docRow).join("") : `<div class="none">None yet</div>`}</div>`;
+    }).join("");
+    $app.innerHTML = shell(isStaff() ? "list" : "insp", `
+      <a class="back" href="${isStaff() ? "#/" : "#/inspections"}">${I.left} ${isStaff() ? "All permits" : "Inspections"}</a>
+      <div class="ph"><h1>${esc(p.address || "(no address)")}</h1><div class="meta">${pill(p.status || "No status")}<span>${esc([p.permit_no, p.county, p.system_type].filter(Boolean).join(" · "))}</span></div></div>
+      <div class="actions">
+        ${isStaff() ? `<button class="btn primary" data-act="reqinsp">${I.insp} Request inspection</button>` : ""}
+        <button class="btn ${isStaff() ? "ghost" : "primary"}" data-act="upload" data-cat="${isStaff() ? "" : "inspection"}">${I.up} Upload</button>
+        <button class="btn ghost" data-act="focusnote">${I.note} Note</button>
+      </div>
+      <div class="cols"><div>
+        <div class="card"><h3>Details ${isStaff() ? `<button class="btn small ghost act" data-act="edit">${I.edit} Edit</button>` : ""}</h3><dl class="kv">${kv || "<dd>No details yet</dd>"}</dl></div>
+        <div class="card"><h3>Documents <span class="count">${docs.length}</span></h3>${!S.meta.storage ? `<div class="note-info">File uploads turn on once R2 storage is enabled in Cloudflare. Existing Google Drive links still open.</div>` : ""}${docsHtml}</div>
+      </div><div>
+        <div class="card"><h3>Inspections <span class="count">${inspections.length}</span>${isStaff() ? `<button class="btn small ghost act" data-act="reqinsp">${I.plus} Request</button>` : ""}</h3>
+          ${inspections.length ? inspections.map(inspCard).join("") : `<div class="none">No inspections requested yet.</div>`}</div>
+        <div class="card"><h3>Notes &amp; activity</h3>
+          <form class="addnote" id="noteForm"><textarea class="i" name="body" placeholder="Add a note…" rows="1"></textarea><button class="btn dark">Add</button></form>
+          <ul class="tl">${notes.map((n) => `<li class="${n.kind}"><div class="by">${esc(n.author || "")} · ${n.kind === "legacy" ? "from the sheet" : esc(when(n.created_at))}</div><div class="body ${n.kind === "legacy" ? "legacy" : ""}">${esc(n.body)}</div></li>`).join("")}</ul>
+        </div>
+        ${isAdmin() ? `<div style="text-align:center;margin-top:6px"><button class="linkbtn" data-act="archive" style="color:var(--red)">Remove this permit</button></div>` : ""}
+      </div></div>`, "detail");
+
+    const nf = $app.querySelector("#noteForm");
+    const ta = nf.querySelector("textarea");
+    ta.addEventListener("input", () => { ta.style.height = "46px"; ta.style.height = Math.min(220, ta.scrollHeight + 2) + "px"; });
+    nf.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = ta.value.trim(); if (!body) return;
+      nf.querySelector("button").disabled = true;
+      try { await api(`/p/${p.id}/notes`, { method: "POST", body: { body } }); S.permits = null; showPermit(p.id); }
+      catch (err) { toast(err.message); nf.querySelector("button").disabled = false; }
+    });
+    $app.querySelector("main").addEventListener("click", onPermitAction);
+  }
+  async function onPermitAction(e) {
+    const b = e.target.closest("[data-act]"); if (!b) return;
+    const { permit: p, docs, inspections } = S.current;
+    const act = b.dataset.act;
+    if (act === "edit") permitForm(p);
+    if (act === "focusnote") { const t = $app.querySelector("#noteForm textarea"); t.scrollIntoView({ behavior: "smooth", block: "center" }); setTimeout(() => t.focus(), 300); }
+    if (act === "upload") uploadSheet(p, b.dataset.cat);
+    if (act === "upinsp") uploadSheet(p, "inspection", +b.dataset.id);
+    if (act === "reqinsp") requestSheet(p, docs);
+    if (act === "updinsp") updateInspSheet(inspections.find((i) => i.id === +b.dataset.id));
+    if (act === "resend") {
+      b.disabled = true;
+      try { await api(`/inspection/${b.dataset.id}/resend`, { method: "POST" }); toast("Emailed again"); showPermit(p.id); }
+      catch (err) { toast(err.message, 4000); b.disabled = false; }
+    }
+    if (act === "deldoc") {
+      const d = docs.find((x) => x.id === +b.dataset.id);
+      sheet("Remove document?", `<p>${esc(d.name)} will be removed from this permit${d.stored ? " and deleted from storage" : ""}.</p>`, {
+        submitLabel: "Remove", danger: true,
+        submit: async () => { await api(`/doc/${d.id}`, { method: "DELETE" }); S.permits = null; showPermit(p.id); },
+      });
+    }
+    if (act === "archive") {
+      sheet("Remove permit?", `<p>${esc(p.address || p.permit_no)} will be hidden from the permit list. Its documents and notes are kept.</p>`, {
+        submitLabel: "Remove", danger: true,
+        submit: async () => { await api(`/p/${p.id}`, { method: "DELETE" }); S.permits = null; location.hash = "#/"; },
+      });
+    }
+  }
+
+  /* ---------- uploads ---------- */
+  function uploadSheet(p, cat, inspectionId) {
+    if (!S.meta.storage) { toast("File storage isn't turned on yet (Cloudflare R2).", 4000); if (!isStaff()) return; }
+    const cats = S.meta.options.docCategories.filter((c) => isStaff() || c.id === "inspection" || c.id === "other");
+    const s = sheet("Upload documents", `
+      <label class="f">Folder</label><select class="i" name="category">${opts(cats.map((c) => ({ value: c.id, label: c.label })), cat || "permit")}</select>
+      <label class="f">Files or photos</label><input class="i" name="file" type="file" multiple accept="application/pdf,image/*,.doc,.docx,.xls,.xlsx,.heic">
+      <p style="font-size:.85rem;color:var(--muted);margin-top:6px">On a phone you can take a photo or pick from Files. Up to 50 MB each.</p>
+      ${isStaff() ? `<details style="margin-top:14px"><summary style="font-weight:700;color:var(--forest-2);cursor:pointer">Or add a link (Google Drive, etc.)</summary>
+        <label class="f">Link</label><input class="i" name="url" type="url" placeholder="https://drive.google.com/…">
+        <label class="f">Name</label><input class="i" name="linkname" placeholder="e.g. Final permit"></details>` : ""}
+      <div class="progress hidden"><i></i></div>`, {
+      submitLabel: "Upload",
+      submit: async (form) => {
+        const category = val(form, "category");
+        const files = form.elements.file.files;
+        const url = isStaff() ? val(form, "url") : "";
+        if (!files.length && !url) throw new Error("Choose a file, take a photo, or paste a link.");
+        if (url) await api(`/p/${p.id}/links`, { method: "POST", body: { url, name: val(form, "linkname"), category } });
+        if (files.length) {
+          const fd = new FormData();
+          fd.append("category", category);
+          if (inspectionId) fd.append("inspection_id", inspectionId);
+          for (const f of files) fd.append("file", f, f.name);
+          const bar = form.querySelector(".progress"); bar.classList.remove("hidden");
+          await new Promise((resolve, reject) => {
+            const x = new XMLHttpRequest();
+            x.open("POST", `/api/permits/p/${p.id}/docs`);
+            x.upload.onprogress = (ev) => { if (ev.lengthComputable) bar.firstChild.style.width = (ev.loaded / ev.total * 100) + "%"; };
+            x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status < 300 ? resolve(d) : reject(new Error(d.error || "Upload failed.")); };
+            x.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
+            x.send(fd);
+          });
+        }
+        toast(files.length > 1 ? `${files.length} files uploaded` : "Uploaded");
+        S.permits = null; showPermit(p.id);
+      },
+    });
+    return s;
+  }
+
+  /* ---------- inspections ---------- */
+  function requestSheet(p, docs) {
+    const o = S.meta.options;
+    const ins = S.meta.inspectors.filter((i) => i.active);
+    const guess = p.inspector_id || (ins.find((i) => i.kind === (p.inspector_type || "Private")) || {}).id;
+    const st = p.inspection_stage || "";
+    const nextKind = /Final Passed/.test(st) ? "Other" : /2nd/.test(st) ? "Final" : /Passed 1st/.test(st) ? "2nd / Cover-up" : "1st Inspection";
+    const attachable = docs.filter((d) => ["permit", "soils", "operating_agreement", "inspection"].includes(d.category));
+    const s = sheet("Request inspection", `
+      <div class="grid2">
+        <div><label class="f">Inspection</label><select class="i" name="kind">${opts(o.inspectionKinds, nextKind)}</select></div>
+        <div><label class="f">Preferred date</label><input class="i" name="preferred_date" type="date"></div>
+      </div>
+      <label class="f">Inspector</label><select class="i" name="inspector_id">${opts(ins.map((i) => ({ value: i.id, label: `${i.name}${i.email ? " – " + i.email : " (no email saved)"}` })), guess, "— Pick an inspector —")}</select>
+      <div id="noemail"></div>
+      <label class="f">Notes for the inspector</label><textarea class="i" name="notes" placeholder="Gate code, what's ready, best time to call…"></textarea>
+      ${attachable.length ? `<label class="f">Send these documents</label>${attachable.map((d) => `<label class="check"><input type="checkbox" name="doc" value="${d.id}" ${["permit", "soils"].includes(d.category) ? "checked" : ""}> ${esc(catLabel(d.category))}: ${esc(d.name)}${!d.stored ? " (link)" : ""}</label>`).join("")}` : ""}
+      <label class="check" style="margin-top:8px"><input type="checkbox" name="send_email" checked> Email the request to the inspector now</label>`, {
+      submitLabel: "Request inspection",
+      submit: async (form) => {
+        const body = {
+          kind: val(form, "kind"), preferred_date: val(form, "preferred_date"), inspector_id: val(form, "inspector_id") || null,
+          notes: val(form, "notes"), send_email: val(form, "send_email"),
+          doc_ids: [...form.querySelectorAll("input[name=doc]:checked")].map((c) => +c.value),
+        };
+        const r = await api(`/p/${p.id}/inspections`, { method: "POST", body });
+        if (body.send_email && !r.emailed && body.inspector_id) toast("Saved, but the email didn't send: " + (r.emailError || ""), 5000);
+        else toast(r.emailed ? "Inspection requested and emailed" : "Inspection request saved");
+        S.permits = null; showPermit(p.id);
+      },
+    });
+    const sel = s.el.elements.inspector_id;
+    const warn = () => {
+      const i = ins.find((x) => x.id === +sel.value);
+      s.el.querySelector("#noemail").innerHTML = i && !i.email ? `<div class="note-info">${esc(i.name)} has no email saved, so the request will only be logged. Add an email under More → Inspectors.</div>` : "";
+    };
+    sel.addEventListener("change", warn); warn();
+  }
+  function updateInspSheet(i) {
+    const o = S.meta.options;
+    sheet(`${i.kind}`, `
+      <label class="f">Status</label><select class="i" name="status">${opts(o.inspectionStatuses, i.status)}</select>
+      <div class="grid2">
+        <div><label class="f">Scheduled for</label><input class="i" name="scheduled_date" type="date" value="${esc(i.scheduled_date)}"></div>
+        <div><label class="f">Result date</label><input class="i" name="result_date" type="date" value="${esc(i.result_date)}"></div>
+      </div>
+      ${isStaff() ? `<label class="f">Inspector</label><select class="i" name="inspector_id">${opts(S.meta.inspectors.map((x) => ({ value: x.id, label: x.name })), i.inspector_id, "—")}</select>` : ""}
+      <label class="f">Result notes</label><textarea class="i" name="result_notes" placeholder="Corrections needed, OK to cover, etc.">${esc(i.result_notes)}</textarea>
+      <p style="font-size:.85rem;color:var(--muted);margin-top:8px">Marking a 1st, 2nd or Final inspection Passed/Failed also updates the permit's inspection stage.</p>`, {
+      submit: async (form) => {
+        const body = { status: val(form, "status"), scheduled_date: val(form, "scheduled_date"), result_date: val(form, "result_date"), result_notes: val(form, "result_notes") };
+        if (isStaff()) body.inspector_id = val(form, "inspector_id") || null;
+        await api(`/inspection/${i.id}`, { method: "PATCH", body });
+        toast("Inspection updated"); S.permits = null;
+        if (currentRoute() === "insp") showInspections(); else showPermit(i.permit_id);
+      },
+    });
+  }
+  async function showInspections() {
+    $app.innerHTML = shell("insp", loading());
+    const { inspections } = await api("/inspections");
+    const open = inspections.filter((i) => ["Requested", "Scheduled"].includes(i.status));
+    const done = inspections.filter((i) => !["Requested", "Scheduled"].includes(i.status)).slice(0, 40);
+    const row = (i) => `<a class="pc" href="#/p/${i.permit_id}"><div class="row1"><div class="addr">${esc(i.address || i.permit_no || "Permit")}</div>${pill(i.status)}</div>
+      <div class="sub">${esc([i.kind, i.permit_no, i.county, i.inspector_name].filter(Boolean).join(" · "))}</div>
+      <div class="sub">${esc([i.scheduled_date ? "Scheduled " + day(i.scheduled_date) : "", i.preferred_date && !i.scheduled_date ? "Preferred " + day(i.preferred_date) : "", i.result_date ? "Result " + day(i.result_date) : "", "Requested " + when(i.created_at)].filter(Boolean).join(" · "))}</div>
+      ${i.request_notes ? `<div class="last">${esc(i.request_notes)}</div>` : ""}</a>`;
+    $app.innerHTML = shell("insp", `
+      <div class="pagehead"><h1>Inspections</h1></div>
+      ${!isStaff() ? `<p style="color:var(--muted);margin:-6px 0 14px">Inspections Septic Specialists has requested from you. Open one to schedule it, record the result or upload your report.</p>` : ""}
+      <h3 style="margin:6px 0 10px;font-family:Archivo;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Open · ${open.length}</h3>
+      <div class="list">${open.length ? open.map(row).join("") : `<div class="empty">No open inspection requests.</div>`}</div>
+      ${done.length ? `<h3 style="margin:22px 0 10px;font-family:Archivo;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Recent results</h3><div class="list">${done.map(row).join("")}</div>` : ""}`);
+  }
+
+  /* ---------- more / admin ---------- */
+  function showMore() {
+    const standalone = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+    $app.innerHTML = shell("more", `
+      <div class="pagehead"><h1>More</h1></div>
+      <div class="card more">
+        <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(S.me.role)}</small></div>
+        ${isStaff() ? `<a class="row" href="#/inspectors"><span>Inspectors<br><small>Names and emails for inspection requests</small></span>›</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/users"><span>Logins<br><small>Office staff and inspector accounts</small></span>›</a>` : ""}
+        ${isStaff() ? `<a class="row" href="/api/permits/export.csv"><span>Export to spreadsheet<br><small>Download all permits as a CSV file</small></span>↓</a>` : ""}
+        <button class="row" data-act="pw"><span>Change password</span>›</button>
+        ${!standalone ? `<button class="row" data-act="install"><span>Add to home screen<br><small>Use Permit Progress like an app on your phone</small></span>›</button>` : ""}
+        <button class="row" data-act="logout" style="color:var(--red)"><span>Log out</span></button>
+      </div>`);
+    $app.querySelector("main").addEventListener("click", async (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (b.dataset.act === "logout") { await api("/auth/logout", { method: "POST" }); S.me = null; S.permits = null; authScreen("login"); }
+      if (b.dataset.act === "pw") sheet("Change password", `<label class="f">Current password</label><input class="i" type="password" name="current" autocomplete="current-password">
+          <label class="f">New password</label><input class="i" type="password" name="password" autocomplete="new-password" minlength="8">`, {
+        submit: async (f) => { await api("/auth/password", { method: "POST", body: { current: val(f, "current"), password: val(f, "password") } }); toast("Password changed"); } });
+      if (b.dataset.act === "install") {
+        if (S.installPrompt) { S.installPrompt.prompt(); S.installPrompt = null; return; }
+        sheet("Add to home screen", `<p><b>iPhone / iPad (Safari):</b> tap the Share button <span style="font-size:1.2em">⬆︎</span>, then <b>Add to Home Screen</b>.</p>
+          <p style="margin-top:12px"><b>Android (Chrome):</b> tap the ⋮ menu, then <b>Add to Home screen</b> or <b>Install app</b>.</p>
+          <p style="margin-top:12px;color:var(--muted)">It opens full-screen like an app and stays logged in.</p>`);
+      }
+    });
+  }
+  async function showInspectors() {
+    $app.innerHTML = shell("more", loading());
+    const { inspectors } = await api("/inspectors");
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a>
+      <div class="pagehead"><h1 class="grow">Inspectors</h1><button class="btn primary" data-act="add">${I.plus} Add</button></div>
+      <div class="list">${inspectors.map((i) => `<button class="pc" style="text-align:left;cursor:pointer;font:inherit" data-act="edit" data-id="${i.id}">
+        <div class="row1"><div class="addr">${esc(i.name)}</div><span class="pill ${i.active ? "s-finalized" : ""}">${esc(i.kind)}${i.active ? "" : " · inactive"}</span></div>
+        <div class="sub">${esc([i.email || "No email – requests will only be logged", i.phone, i.county].filter(Boolean).join(" · "))}</div></button>`).join("")}</div>`);
+    const form = (i = { active: 1, kind: "Private" }) => sheet(i.id ? "Edit inspector" : "Add inspector", `
+      <label class="f">Name</label><input class="i" name="name" value="${esc(i.name)}" placeholder="e.g. Anna Hall – private inspector">
+      <div class="grid2"><div><label class="f">Type</label><select class="i" name="kind">${opts(["Private", "DOH"], i.kind)}</select></div>
+      <div><label class="f">County (DOH)</label><input class="i" name="county" value="${esc(i.county)}"></div></div>
+      <label class="f">Email for inspection requests</label><input class="i" name="email" type="email" value="${esc(i.email)}">
+      <label class="f">Phone</label><input class="i" name="phone" type="tel" value="${esc(i.phone)}">
+      <label class="check"><input type="checkbox" name="active" ${i.active ? "checked" : ""}> Active</label>`, {
+      submit: async (f) => {
+        const body = { name: val(f, "name"), kind: val(f, "kind"), county: val(f, "county"), email: val(f, "email"), phone: val(f, "phone"), active: val(f, "active") };
+        await api(i.id ? `/inspectors/${i.id}` : "/inspectors", { method: i.id ? "PATCH" : "POST", body });
+        S.meta = await api("/meta"); showInspectors();
+      } });
+    $app.querySelector("main").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (b.dataset.act === "add") form();
+      if (b.dataset.act === "edit") form(inspectors.find((i) => i.id === +b.dataset.id));
+    });
+  }
+  async function showUsers() {
+    $app.innerHTML = shell("more", loading());
+    const { users } = await api("/users");
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a>
+      <div class="pagehead"><h1 class="grow">Logins</h1><button class="btn primary" data-act="add">${I.plus} Add</button></div>
+      <div class="list">${users.map((u) => `<button class="pc" style="text-align:left;cursor:pointer;font:inherit" data-act="edit" data-id="${u.id}">
+        <div class="row1"><div class="addr">${esc(u.name)}</div><span class="pill ${u.active ? "s-finalized" : ""}">${esc(u.role)}${u.active ? "" : " · off"}</span></div>
+        <div class="sub">${esc(u.email)}${u.inspector_name ? " · " + esc(u.inspector_name) : ""}</div></button>`).join("")}</div>
+      <p style="color:var(--muted);font-size:.9rem;margin-top:16px"><b>Admin</b>: everything, including logins. <b>Staff</b>: all permits, uploads and inspection requests. <b>Inspector</b>: only sees permits with inspections requested from them, and can schedule, record results and upload reports.</p>`);
+    const form = (u = { role: "staff", active: 1 }) => {
+      const s = sheet(u.id ? "Edit login" : "Add login", `
+        <label class="f">Name</label><input class="i" name="name" value="${esc(u.name)}">
+        <label class="f">Email</label><input class="i" name="email" type="email" value="${esc(u.email)}" ${u.id ? "disabled" : ""}>
+        <label class="f">Role</label><select class="i" name="role">${opts([{ value: "staff", label: "Office staff" }, { value: "admin", label: "Admin" }, { value: "inspector", label: "Inspector" }], u.role)}</select>
+        <div id="insWrap"><label class="f">Which inspector</label><select class="i" name="inspector_id">${opts(S.meta.inspectors.map((i) => ({ value: i.id, label: i.name })), u.inspector_id, "—")}</select></div>
+        <label class="f">${u.id ? "New password (leave blank to keep)" : "Starting password"}</label><input class="i" name="password" type="text" autocomplete="off" placeholder="8+ characters">
+        ${u.id ? `<label class="check"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Can log in</label>` : ""}
+        <p style="font-size:.85rem;color:var(--muted);margin-top:8px">Share the password with them directly. They can change it under More → Change password, or use "Forgot password" on the login screen.</p>`, {
+        submit: async (f) => {
+          const body = { name: val(f, "name"), email: val(f, "email"), role: val(f, "role"), inspector_id: val(f, "inspector_id"), password: val(f, "password"), active: u.id ? val(f, "active") : true };
+          await api(u.id ? `/users/${u.id}` : "/users", { method: u.id ? "PATCH" : "POST", body });
+          showUsers();
+        } });
+      const role = s.el.elements.role, w = s.el.querySelector("#insWrap");
+      const sync = () => w.classList.toggle("hidden", role.value !== "inspector");
+      role.addEventListener("change", sync); sync();
+    };
+    $app.querySelector("main").addEventListener("click", (e) => {
+      const b = e.target.closest("[data-act]"); if (!b) return;
+      if (b.dataset.act === "add") form();
+      if (b.dataset.act === "edit") form(users.find((u) => u.id === +b.dataset.id));
+    });
+  }
+
+  /* ---------- router ---------- */
+  function currentRoute() {
+    const h = location.hash.replace(/^#/, "") || "/";
+    if (h.startsWith("/p/")) return "permit";
+    if (h.startsWith("/inspections")) return "insp";
+    if (h.startsWith("/more")) return "more";
+    if (h.startsWith("/inspectors")) return "inspectors";
+    if (h.startsWith("/users")) return "users";
+    return "list";
+  }
+  async function route() {
+    const h = location.hash.replace(/^#/, "") || "/";
+    const reset = h.match(/^\/reset\/([0-9a-f]{64})$/);
+    if (reset) return authScreen("reset", { token: reset[1] });
+    if (!S.me) return boot();
+    window.scrollTo(0, 0);
+    try {
+      const r = currentRoute();
+      if (r === "permit") return await showPermit(+h.split("/")[2]);
+      if (r === "insp") return await showInspections();
+      if (r === "more") return showMore();
+      if (r === "inspectors") return await showInspectors();
+      if (r === "users") return await showUsers();
+      return await showList();
+    } catch (e) { if (S.me) toast(e.message, 4000); }
+  }
+  async function boot() {
+    const h = location.hash.replace(/^#/, "");
+    if (/^\/reset\//.test(h)) return route();
+    let st;
+    try { st = await api("/auth/status"); }
+    catch (e) { $app.innerHTML = `<div class="auth"><div class="card"><h1>Can't connect</h1><p class="c" style="margin-top:8px">${esc(e.message)}</p><button class="btn primary block" onclick="location.reload()">Try again</button></div></div>`; return; }
+    if (st.needsSetup) return authScreen("setup");
+    if (!st.user) return authScreen("login");
+    S.me = st.user;
+    S.meta = await api("/meta");
+    route();
+  }
+  window.addEventListener("hashchange", route);
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); S.installPrompt = e; });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/permits/sw.js", { scope: "/permits/" }).catch(() => {});
+  boot();
+})();
