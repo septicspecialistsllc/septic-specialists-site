@@ -218,6 +218,11 @@ export async function handlePermits(request, env, ctx) {
       if (method === "DELETE") return archivePermit(env, user, id);
     }
     if ((m = path.match(/^\/p\/(\d+)\/notes$/)) && method === "POST") return addNote(request, env, user, +m[1]);
+    if ((m = path.match(/^\/p\/(\d+)\/archive$/)) && method === "POST") return setArchived(request, env, user, +m[1]);
+    if ((m = path.match(/^\/p\/(\d+)\/read-permit$/)) && method === "POST") return readPermit(request, env, user, +m[1]);
+    if ((m = path.match(/^\/p\/(\d+)\/sm8-import$/)) && method === "POST") return sm8Import(request, env, user, +m[1]).catch((e) => { console.log("sm8 import", String(e)); return bad("Couldn't get the files from ServiceM8. The permit was saved; try Pull from ServiceM8 again.", 502); });
+    if (path === "/archive-finalized" && method === "POST") return archiveFinalized(env, user);
+    if (path === "/sm8/job" && method === "GET") return sm8Lookup(env, user, url).catch((e) => { console.log("sm8 lookup", String(e)); return bad("Couldn't reach ServiceM8 right now. Try again in a minute.", 502); });
     if ((m = path.match(/^\/p\/(\d+)\/docs$/)) && method === "POST") return uploadDocs(request, env, user, +m[1]);
     if ((m = path.match(/^\/p\/(\d+)\/links$/)) && method === "POST") return addLink(request, env, user, +m[1]);
     if ((m = path.match(/^\/p\/(\d+)\/inspections$/)) && method === "POST") return requestInspection(request, env, user, +m[1], url);
@@ -343,11 +348,12 @@ async function meta(env, user) {
   return json({
     user, options: PERMIT_OPTIONS, inspectors,
     storage: !!env.DOCS, email: !!env.RESEND_API_KEY,
+    reader: !!env.ANTHROPIC_API_KEY, servicem8: !!env.SERVICEM8_API_KEY,
   });
 }
 
 async function listPermits(env, user, url) {
-  const where = ["p.archived = 0"];
+  const where = ["1 = 1"];
   const binds = [];
   if (!isStaff(user)) {
     where.push("p.id IN (SELECT permit_id FROM inspections WHERE inspector_id = ?)");
@@ -384,8 +390,9 @@ async function createPermit(request, env, user) {
   if (!isStaff(user)) return bad("Only office staff can add permits.", 403);
   const b = await readJson(request);
   const v = permitValues(b);
-  if (!v.address && !v.permit_no) return bad("Enter at least the job address or the permit number.");
+  if (!v.address && !v.permit_no && !b.pending) return bad("Enter at least the job address or the permit number.");
   if (!v.status) v.status = "Not Started";
+  if (b.sm8_job_uuid && /^[0-9a-f-]{20,40}$/i.test(b.sm8_job_uuid)) v.sm8_job_uuid = b.sm8_job_uuid;
   const cols = Object.keys(v);
   const r = await env.DB.prepare(`INSERT INTO permits (${cols.join(",")}) VALUES (${cols.map(() => "?").join(",")})`)
     .bind(...cols.map((c) => v[c])).run();
@@ -584,12 +591,17 @@ async function inspectionEmail(env, origin, permit, insp, inspector, user, docs)
   });
 }
 
-// A final inspection can only be requested once the permit has a PPI document.
-async function missingPpi(env, permitId) {
-  const r = await env.DB.prepare("SELECT 1 FROM documents WHERE permit_id = ? AND category = 'ppi' LIMIT 1").bind(permitId).first();
-  return !r;
+// Documents a permit must have before an inspection can be requested.
+export const REQUIRED_DOCS = {
+  "1st Inspection": { category: "permit", message: "Upload the permit before requesting a 1st inspection." },
+  Final: { category: "ppi", message: "Upload the PPI to this permit before requesting a final inspection." },
+};
+async function missingRequiredDoc(env, permitId, kind) {
+  const req = REQUIRED_DOCS[kind];
+  if (!req) return null;
+  const r = await env.DB.prepare("SELECT 1 FROM documents WHERE permit_id = ? AND category = ? LIMIT 1").bind(permitId, req.category).first();
+  return r ? null : req.message;
 }
-const PPI_REQUIRED = "Upload the PPI to this permit before requesting a final inspection.";
 
 async function requestInspection(request, env, user, id, url) {
   if (!isStaff(user)) return bad("Only office staff can request inspections.", 403);
@@ -597,7 +609,8 @@ async function requestInspection(request, env, user, id, url) {
   if (!permit) return bad("Not found", 404);
   const b = await readJson(request);
   const kind = PERMIT_OPTIONS.inspectionKinds.includes(b.kind) ? b.kind : "Other";
-  if (kind === "Final" && (await missingPpi(env, id))) return bad(PPI_REQUIRED, 409);
+  const missing = await missingRequiredDoc(env, id, kind);
+  if (missing) return bad(missing, 409);
   const inspectorId = b.inspector_id ? +b.inspector_id : null;
   const inspector = inspectorId ? await env.DB.prepare("SELECT * FROM inspectors WHERE id = ?").bind(inspectorId).first() : null;
   const insp = {
@@ -645,7 +658,8 @@ async function resendInspection(env, user, inspId, url) {
   if (!insp) return bad("Not found", 404);
   const inspector = insp.inspector_id ? await env.DB.prepare("SELECT * FROM inspectors WHERE id = ?").bind(insp.inspector_id).first() : null;
   if (!inspector || !validEmail(inspector.email)) return bad("Add an email address for this inspector first (Inspectors screen).");
-  if (insp.kind === "Final" && (await missingPpi(env, insp.permit_id))) return bad(PPI_REQUIRED, 409);
+  const missing = await missingRequiredDoc(env, insp.permit_id, insp.kind);
+  if (missing) return bad(missing, 409);
   const permit = await env.DB.prepare("SELECT * FROM permits WHERE id = ?").bind(insp.permit_id).first();
   const docs = (await env.DB.prepare("SELECT * FROM documents WHERE permit_id = ? AND category IN ('permit','soils'" + (insp.kind === "Final" ? ",'ppi'" : "") + ")").bind(insp.permit_id).all()).results;
   const r = await inspectionEmail(env, url.origin, permit, insp, inspector, user, docs);
@@ -667,7 +681,10 @@ async function updateInspection(request, env, user, inspId, url, ctx) {
   if ("result_notes" in b) v.result_notes = nn(b.result_notes, 3000);
   if (isStaff(user) && "inspector_id" in b) v.inspector_id = b.inspector_id ? +b.inspector_id : null;
   if (isStaff(user) && b.kind && PERMIT_OPTIONS.inspectionKinds.includes(b.kind)) v.kind = b.kind;
-  if (v.kind === "Final" && insp.kind !== "Final" && (await missingPpi(env, insp.permit_id))) return bad(PPI_REQUIRED, 409);
+  if (v.kind && v.kind !== insp.kind) {
+    const missing = await missingRequiredDoc(env, insp.permit_id, v.kind);
+    if (missing) return bad(missing, 409);
+  }
   if ((v.status === "Passed" || v.status === "Failed") && !v.result_date && !insp.result_date)
     v.result_date = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   if (v.scheduled_date && !v.status && insp.status === "Requested") v.status = "Scheduled";
@@ -764,6 +781,184 @@ async function saveUser(request, env, user, id) {
   const r = await env.DB.prepare("INSERT INTO users (email, name, role, inspector_id, pw_hash, pw_salt) VALUES (?,?,?,?,?,?)")
     .bind(email, name, role, inspectorId, h.hash, h.salt).run();
   return json({ ok: true, id: r.meta.last_row_id });
+}
+
+
+/* ------------------------------------------------------------------ archive */
+
+async function setArchived(request, env, user, id) {
+  if (!isStaff(user)) return bad("Only office staff can archive permits.", 403);
+  const b = await readJson(request);
+  const archived = b.archived === false ? 0 : 1;
+  await env.DB.prepare("UPDATE permits SET archived = ?, updated_at = datetime('now') WHERE id = ?").bind(archived, id).run();
+  await systemNote(env, id, user, archived ? "Permit archived" : "Permit moved back to active");
+  return json({ ok: true });
+}
+
+async function archiveFinalized(env, user) {
+  if (!isStaff(user)) return bad("Only office staff can archive permits.", 403);
+  const rows = (await env.DB.prepare("SELECT id FROM permits WHERE archived = 0 AND status = 'Finalized'").all()).results;
+  if (!rows.length) return json({ ok: true, count: 0 });
+  const stmts = [];
+  for (const r of rows) {
+    stmts.push(env.DB.prepare("UPDATE permits SET archived = 1 WHERE id = ?").bind(r.id));
+    stmts.push(env.DB.prepare("INSERT INTO notes (permit_id, body, author, kind) VALUES (?, 'Permit archived (finalized)', ?, 'system')").bind(r.id, user.name));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true, count: rows.length });
+}
+
+/* ------------------------------------------------------------------ read a permit with Claude */
+
+const READ_MODEL = "claude-sonnet-5-5";
+const READ_TOOL = {
+  name: "record_permit",
+  description: "Record the details printed on the septic permit.",
+  input_schema: {
+    type: "object",
+    properties: {
+      permit_no: { type: "string", description: "Permit / application number, usually starts with AP, e.g. AP2297138. Empty if not shown." },
+      address: { type: "string", description: "Job site street address with city, e.g. '11501 Gerado Rd, Jacksonville, FL 32258'. Not the owner's mailing address unless it is the only one." },
+      county: { type: "string", description: "County name without the word County, e.g. Duval, St. Johns." },
+      system_type: { type: "string", description: "One of: ATU, Standard, Drainfield Repair, Modification, Abandonment. ATU for aerobic treatment unit / ATU / PBTS; Standard for a conventional new septic tank and drainfield; Drainfield Repair or Modification for repair permits; Abandonment for abandonment-only permits. Empty if unclear." },
+      permit_date: { type: "string", description: "Date the permit was issued or approved, as YYYY-MM-DD. If no issue date, the application date. Empty if none." },
+      owner_name: { type: "string", description: "Property owner or applicant name." },
+    },
+    required: ["permit_no", "address", "county", "system_type", "permit_date", "owner_name"],
+  },
+};
+
+async function readPermit(request, env, user, id) {
+  if (!isStaff(user)) return bad("Only office staff can do that.", 403);
+  if (!env.ANTHROPIC_API_KEY) return bad("Permit reading needs the ANTHROPIC_API_KEY secret.", 503);
+  if (!env.DOCS) return bad("File storage isn't connected.", 503);
+  const b = await readJson(request);
+  const doc = b.doc_id
+    ? await env.DB.prepare("SELECT * FROM documents WHERE id = ? AND permit_id = ?").bind(+b.doc_id, id).first()
+    : await env.DB.prepare("SELECT * FROM documents WHERE permit_id = ? AND category = 'permit' AND r2_key IS NOT NULL ORDER BY id DESC LIMIT 1").bind(id).first();
+  if (!doc) return bad("Upload the permit file first, then I can read it.", 404);
+  if (!doc.r2_key) return bad("That permit is a link, not an uploaded file, so it can't be read.", 400);
+  const mime = (doc.mime || "").toLowerCase();
+  const isPdf = mime === "application/pdf" || /\.pdf$/i.test(doc.name);
+  const img = /^image\/(jpeg|png|gif|webp)$/.test(mime) ? mime : null;
+  if (!isPdf && !img) return bad("Only PDF, JPG or PNG permits can be read. iPhone HEIC photos: take a screenshot or save as JPG.", 400);
+  if ((doc.size || 0) > 20 * 1024 * 1024) return bad("That file is too large to read (over 20 MB).", 400);
+  const obj = await env.DOCS.get(doc.r2_key);
+  if (!obj) return bad("File is missing from storage.", 404);
+  const data = b64(await obj.arrayBuffer());
+  const source = isPdf
+    ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
+    : { type: "image", source: { type: "base64", media_type: img, data } };
+  const res = await fetch("https://api.anthropic.com/v1/messages", {
+    method: "POST",
+    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+    body: JSON.stringify({
+      model: READ_MODEL, max_tokens: 800,
+      system: "You read Florida Department of Health onsite sewage (OSTDS / septic) construction permits and applications for Septic Specialists LLC, a septic contractor in Northeast Florida. Copy values exactly as printed. Leave a field empty rather than guessing.",
+      tools: [READ_TOOL], tool_choice: { type: "tool", name: "record_permit" },
+      messages: [{ role: "user", content: [source, { type: "text", text: "Read this permit and record its details." }] }],
+    }),
+  });
+  if (!res.ok) {
+    console.log("read permit failed", res.status, (await res.text()).slice(0, 300));
+    return bad("Couldn't read the permit right now. Try again in a minute.", 502);
+  }
+  const out = await res.json();
+  const tool = (out.content || []).find((c) => c.type === "tool_use");
+  const f = tool ? tool.input : {};
+  const found = {
+    permit_no: clean(f.permit_no, 40).toUpperCase().replace(/\s+/g, ""),
+    address: clean(f.address, 200),
+    county: clean(f.county, 60).replace(/\s+county$/i, "").replace(/^St\.?\s+Johns$/i, "St. Johns"),
+    system_type: clean(f.system_type, 60),
+    permit_date: /^\d{4}-\d{2}-\d{2}$/.test(f.permit_date || "") ? f.permit_date : "",
+    customer_name: clean(f.owner_name, 120),
+  };
+  await systemNote(env, id, user, `Read permit file: ${doc.name}`);
+  return json({ ok: true, doc: { id: doc.id, name: doc.name }, found });
+}
+
+/* ------------------------------------------------------------------ ServiceM8 */
+
+async function sm8Get(env, path) {
+  const res = await fetch("https://api.servicem8.com/api_1.0/" + path, {
+    headers: { "X-API-Key": env.SERVICEM8_API_KEY, Accept: "application/json" },
+  });
+  if (!res.ok) throw new Error(`ServiceM8 ${path}: ${res.status}`);
+  return res;
+}
+const sm8Filter = (field, value) => `$filter=${encodeURIComponent(`${field} eq '${String(value).replace(/'/g, "")}'`)}`;
+
+async function sm8Lookup(env, user, url) {
+  if (!isStaff(user)) return bad("Only office staff can do that.", 403);
+  if (!env.SERVICEM8_API_KEY) return bad("ServiceM8 isn't connected (SERVICEM8_API_KEY missing).", 503);
+  const no = clean(url.searchParams.get("no"), 20).replace(/^#/, "");
+  if (!/^\d+$/.test(no)) return bad("Enter the ServiceM8 job number, e.g. 1433.");
+  const jobs = await (await sm8Get(env, `job.json?${sm8Filter("generated_job_id", no)}`)).json();
+  const job = (jobs || []).find((j) => j.active !== 0) || (jobs || [])[0];
+  if (!job) return bad(`No ServiceM8 job #${no} found.`, 404);
+  const [company, contacts, atts] = await Promise.all([
+    job.company_uuid ? sm8Get(env, `company/${job.company_uuid}.json`).then((r) => r.json()).catch(() => null) : null,
+    sm8Get(env, `jobcontact.json?${sm8Filter("job_uuid", job.uuid)}`).then((r) => r.json()).catch(() => []),
+    sm8Get(env, `attachment.json?${sm8Filter("related_object_uuid", job.uuid)}`).then((r) => r.json()).catch(() => []),
+  ]);
+  const live = (contacts || []).filter((c) => c.active !== 0);
+  const pick = live.find((c) => /job/i.test(c.type)) || live.find((c) => /billing/i.test(c.type)) || live[0] || {};
+  const contactName = [pick.first, pick.last].filter(Boolean).join(" ").trim();
+  const attachments = (atts || []).filter((a) => a.active !== 0).map((a) => {
+    const name = a.attachment_name || "attachment";
+    const ext = (a.file_type || "").replace(/^\./, "").toLowerCase();
+    const fileName = ext && !name.toLowerCase().endsWith("." + ext) ? `${name}.${ext}` : name;
+    return {
+      uuid: a.uuid, name: fileName, ext, date: a.timestamp,
+      suggest: /\bppi\b/i.test(name) ? "ppi" : /permit/i.test(name) ? "permit" : /soil/i.test(name) ? "soils"
+        : /operat/i.test(name) ? "operating_agreement" : /mainten/i.test(name) ? "maintenance_agreement"
+        : /deed|restrict/i.test(name) ? "deed_restrictions" : /abandon/i.test(name) ? "abandonment_letter" : "other",
+    };
+  }).sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  return json({
+    job: {
+      uuid: job.uuid, job_no: String(job.generated_job_id || no), address: job.job_address || "",
+      status: job.status, description: (job.job_description || "").slice(0, 400),
+      customer_name: (company && company.name) || contactName,
+      contact_name: contactName,
+      customer_phone: pick.mobile || pick.phone || "",
+      customer_email: pick.email || "",
+    },
+    attachments,
+  });
+}
+
+async function sm8Import(request, env, user, id) {
+  if (!isStaff(user)) return bad("Only office staff can do that.", 403);
+  if (!env.SERVICEM8_API_KEY) return bad("ServiceM8 isn't connected.", 503);
+  if (!env.DOCS) return bad("File storage isn't connected.", 503);
+  const b = await readJson(request);
+  const items = (Array.isArray(b.items) ? b.items : []).slice(0, 15);
+  const saved = [];
+  for (const it of items) {
+    if (!/^[0-9a-f-]{20,40}$/i.test(it.uuid || "")) continue;
+    const category = CATS.includes(it.category) ? it.category : "other";
+    const meta = await (await sm8Get(env, `attachment/${it.uuid}.json`)).json();
+    const res = await sm8Get(env, `Attachment/${it.uuid}.file`);
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > MAX_FILE) continue;
+    const ext = (meta.file_type || "").replace(/^\./, "").toLowerCase();
+    let name = safeName(meta.attachment_name || "ServiceM8 file");
+    if (ext && !name.toLowerCase().endsWith("." + ext)) name += "." + ext;
+    const mime = { pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", heic: "image/heic", doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document" }[ext]
+      || (res.headers.get("Content-Type") || "application/octet-stream").split(";")[0];
+    const key = `permit-${id}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+    await env.DOCS.put(key, buf, { httpMetadata: { contentType: mime } });
+    const r = await env.DB.prepare(
+      "INSERT INTO documents (permit_id, category, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?, ?)"
+    ).bind(id, category, name, key, mime, buf.byteLength, user.name + " (from ServiceM8)").run();
+    saved.push({ id: r.meta.last_row_id, name, category });
+  }
+  if (b.job_uuid && /^[0-9a-f-]{20,40}$/i.test(b.job_uuid))
+    await env.DB.prepare("UPDATE permits SET sm8_job_uuid = ? WHERE id = ?").bind(b.job_uuid, id).run();
+  if (saved.length) await systemNote(env, id, user, `Imported from ServiceM8 job card: ${saved.map((x) => x.name).join(", ")}`);
+  return json({ ok: true, saved });
 }
 
 /* ------------------------------------------------------------------ export */

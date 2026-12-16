@@ -149,10 +149,12 @@
     const f = S.filter;
     const q = f.q.toLowerCase();
     let list = S.permits.filter((p) => {
+      if (f.status === "Archived") { if (!p.archived) return false; }
+      else if (p.archived) return false;
       if (f.status === "Open" && OPEN_EXCLUDE.includes(p.status)) return false;
       if (f.status === "Inspections" && !p.open_inspections) return false;
       if (f.status === "No status" && p.status) return false;
-      if (!["All", "Open", "Inspections", "No status"].includes(f.status) && p.status !== f.status) return false;
+      if (!["All", "Open", "Inspections", "No status", "Archived"].includes(f.status) && p.status !== f.status) return false;
       if (f.county && p.county !== f.county) return false;
       if (f.system && p.system_type !== f.system) return false;
       if (q) {
@@ -179,7 +181,8 @@
   }
   function renderList() {
     const f = S.filter;
-    const all = S.permits;
+    const all = S.permits.filter((p) => !p.archived);
+    const archivedCount = S.permits.length - all.length;
     const count = (fn) => all.filter(fn).length;
     const chips = [
       ["Open", count((p) => !OPEN_EXCLUDE.includes(p.status))],
@@ -187,7 +190,9 @@
       ...S.meta.options.statuses.map((s) => [s, count((p) => p.status === s)]).filter(([s, n]) => n || s === f.status),
       ["No status", count((p) => !p.status)],
       ["All", all.length],
+      ["Archived", archivedCount],
     ].filter(([s, n]) => n || s === f.status || s === "All" || s === "Open");
+    const finalizedActive = count((p) => p.status === "Finalized");
     const list = filtered();
     const counties = [...new Set(all.map((p) => p.county).filter(Boolean))].sort();
     const systems = [...new Set(all.map((p) => p.system_type).filter(Boolean))].sort();
@@ -199,6 +204,8 @@
         <select class="i" id="fSystem">${opts(systems, f.system, "All systems")}</select>
         <select class="i" id="fSort">${opts([{ value: "updated", label: "Recently updated" }, { value: "address", label: "Address A–Z" }, { value: "permit", label: "Permit #" }], f.sort)}</select>
       </div>
+      ${isStaff() && f.status === "Finalized" && finalizedActive ? `<div class="note-info" style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="flex:1">Finalized permits can be archived to clear them off the list. They stay searchable under Archived.</span><button class="btn small dark" id="archiveAll">Archive all ${finalizedActive}</button></div>` : ""}
+      ${f.status === "Archived" ? `<p style="color:var(--muted);margin:0 0 10px;font-size:.92rem">Archived permits. Open one and tap “Move back to active” to restore it.</p>` : ""}
       <div class="list" id="list">${list.length ? list.map(permitCard).join("") : `<div class="empty">No permits match.</div>`}</div>
       ${isStaff() ? `<button class="btn primary fab" id="newPermit">${I.plus} New permit</button>` : ""}`);
     const save = () => { try { localStorage.setItem("permitFilter", JSON.stringify(S.filter)); } catch {} };
@@ -208,7 +215,12 @@
     $app.querySelector("#fCounty").addEventListener("change", (e) => { f.county = e.target.value; relist(); });
     $app.querySelector("#fSystem").addEventListener("change", (e) => { f.system = e.target.value; relist(); });
     $app.querySelector("#fSort").addEventListener("change", (e) => { f.sort = e.target.value; relist(); });
-    const np = $app.querySelector("#newPermit"); if (np) np.addEventListener("click", () => permitForm());
+    const np = $app.querySelector("#newPermit"); if (np) np.addEventListener("click", () => newPermitSheet());
+    const aa = $app.querySelector("#archiveAll");
+    if (aa) aa.addEventListener("click", () => sheet(`Archive ${finalizedActive} finalized permits?`, `<p>They'll move off the main list into <b>Archived</b>. Nothing is deleted, and you can move any of them back.</p>`, {
+      submitLabel: "Archive them",
+      submit: async () => { const r = await api("/archive-finalized", { method: "POST" }); toast(`${r.count} permits archived`); S.permits = null; showList(); },
+    }));
   }
   async function showList() {
     if (!isStaff()) { location.hash = "#/inspections"; return; }
@@ -241,15 +253,188 @@
   }
   const FIELDS = ["address", "permit_no", "status", "inspection_stage", "county", "system_type", "inspector_type", "inspector_id", "job_no", "permit_date", "customer_name", "customer_phone", "customer_email"];
   function permitForm(p) {
-    sheet(p ? "Edit permit" : "New permit", permitFields(p || {}) + (p ? "" : `<label class="f">First note (optional)</label><textarea class="i" name="note"></textarea>`), {
-      submitLabel: p ? "Save" : "Add permit",
+    sheet("Edit permit", permitFields(p), {
+      submitLabel: "Save",
       submit: async (form) => {
         const body = Object.fromEntries(FIELDS.map((k) => [k, val(form, k)]));
-        if (!p) body.note = val(form, "note");
-        if (p) { await api(`/p/${p.id}`, { method: "PATCH", body }); toast("Saved"); showPermit(p.id); }
-        else { const r = await api("/list", { method: "POST", body }); S.permits = null; location.hash = `#/p/${r.id}`; }
+        await api(`/p/${p.id}`, { method: "PATCH", body }); toast("Saved"); S.permits = null;
+        await showPermit(p.id);
+        if (body.status === "Finalized" && p.status !== "Finalized" && !p.archived) askArchive(p);
       },
     });
+  }
+
+  function askArchive(p) {
+    sheet("Archive this permit?", `<p>It's finalized. Archive it to clear it off the main list? You can find it under <b>Archived</b> and move it back any time.</p>`, {
+      submitLabel: "Archive",
+      submit: async () => { await api(`/p/${p.id}/archive`, { method: "POST", body: { archived: true } }); toast("Archived"); S.permits = null; showPermit(p.id); },
+    });
+  }
+
+  /* ---------- upload helper ---------- */
+  function sendFiles(permitId, files, category, inspectionId, bar) {
+    const fd = new FormData();
+    fd.append("category", category);
+    if (inspectionId) fd.append("inspection_id", inspectionId);
+    for (const f of files) fd.append("file", f, f.name);
+    if (bar) bar.classList.remove("hidden");
+    return new Promise((resolve, reject) => {
+      const x = new XMLHttpRequest();
+      x.open("POST", `/api/permits/p/${permitId}/docs`);
+      x.upload.onprogress = (ev) => { if (bar && ev.lengthComputable) bar.firstChild.style.width = (ev.loaded / ev.total * 100) + "%"; };
+      x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status < 300 ? resolve(d) : reject(new Error(d.error || "Upload failed.")); };
+      x.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
+      x.send(fd);
+    });
+  }
+  const readable = (f) => /^(application\/pdf|image\/(jpeg|png|gif|webp))$/i.test(f.type || "") || /\.(pdf|jpe?g|png)$/i.test(f.name || "");
+
+  /* ---------- read a permit and review what was found ---------- */
+  const READ_FIELDS = [["permit_no", "Permit #"], ["address", "Job address"], ["county", "County"], ["system_type", "Type of system"], ["permit_date", "Permit date"], ["customer_name", "Owner / customer"]];
+  async function readAndReview(permitId, docId) {
+    if (!S.meta.reader) return;
+    const wait = sheet("Reading the permit…", `<div class="loading" style="padding:30px"><div class="spin"></div></div><p style="text-align:center;color:var(--muted)">Pulling the address, AP number, system type and date from the file. This takes a few seconds.</p>`);
+    let r;
+    try { r = await api(`/p/${permitId}/read-permit`, { method: "POST", body: docId ? { doc_id: docId } : {} }); }
+    catch (e) { wait.close(); toast(e.message, 5000); return; }
+    wait.close();
+    const { data } = { data: await api(`/p/${permitId}`) };
+    const cur = data.permit;
+    const rows = READ_FIELDS.filter(([k]) => r.found[k]);
+    if (!rows.length) { toast("Couldn't find permit details in that file.", 4000); return; }
+    sheet("Found on the permit", `<p style="color:var(--muted);font-size:.9rem">From <b>${esc(r.doc.name)}</b>. Check each value, then tap Apply. Ticked boxes will be saved.</p>
+      ${rows.map(([k, label]) => {
+        const now = cur[k] || "";
+        const same = now.toLowerCase() === r.found[k].toLowerCase();
+        return `<label class="f">${label}</label>
+          <div style="display:flex;gap:10px;align-items:center"><input type="checkbox" name="use_${k}" ${!now ? "checked" : ""} ${same ? "disabled" : ""} style="width:22px;height:22px;accent-color:var(--forest-2)">
+          <input class="i" name="${k}" value="${esc(r.found[k])}" ${k === "permit_date" ? 'type="date"' : ""}></div>
+          ${now ? `<div style="font-size:.8rem;color:var(--muted);margin:4px 0 0 32px">${same ? "Already matches" : "Now: " + esc(now)}</div>` : ""}`;
+      }).join("")}`, {
+      submitLabel: "Apply",
+      submit: async (form) => {
+        const body = {};
+        for (const [k] of rows) if (form.elements["use_" + k].checked) body[k] = val(form, k);
+        if (Object.keys(body).length) { await api(`/p/${permitId}`, { method: "PATCH", body }); toast("Permit details updated"); }
+        S.permits = null; showPermit(permitId);
+      },
+    });
+  }
+
+  /* ---------- ServiceM8 lookup ---------- */
+  const SM8_FIELDS = [["address", "Job address"], ["job_no", "Job #"], ["customer_name", "Customer"], ["customer_phone", "Phone"], ["customer_email", "Email"]];
+  function sm8Block(prefill = "") {
+    return S.meta.servicem8 ? `<div style="background:var(--lime-soft);border-radius:12px;padding:12px;margin-top:6px">
+      <label class="f" style="margin-top:0">ServiceM8 job #</label>
+      <div style="display:flex;gap:8px"><input class="i" name="sm8no" inputmode="numeric" placeholder="e.g. 1433" value="${esc(prefill)}"><button type="button" class="btn dark" data-sm8>Look up</button></div>
+      <div id="sm8res" style="font-size:.9rem"></div></div>` : "";
+  }
+  function attachRows(atts) {
+    const cats = S.meta.options.docCategories;
+    return atts.length ? `<div style="margin-top:10px;font-weight:700">Files on the job card</div>${atts.map((a, i) => `
+      <div style="display:flex;gap:8px;align-items:center;padding:6px 0;border-top:1px solid var(--line)">
+        <input type="checkbox" name="att_${i}" ${a.suggest !== "other" ? "checked" : ""} style="width:22px;height:22px;flex:none;accent-color:var(--forest-2)">
+        <span style="flex:1;word-break:break-word">${esc(a.name)}</span>
+        <select class="i" name="attcat_${i}" style="width:auto;min-height:36px;padding:5px 8px;font-size:.85rem">${opts(cats.map((c) => ({ value: c.id, label: c.label })), a.suggest)}</select></div>`).join("")}`
+      : `<div style="margin-top:8px;color:var(--muted)">No files on that job card.</div>`;
+  }
+  async function sm8Fetch(form, onFound) {
+    const no = val(form, "sm8no");
+    const box = form.querySelector("#sm8res");
+    box.innerHTML = `<div style="padding:8px 0;color:var(--muted)">Looking up job #${esc(no)}…</div>`;
+    try {
+      const r = await api(`/sm8/job?no=${encodeURIComponent(no)}`);
+      form._sm8 = r;
+      box.innerHTML = `<div style="margin-top:10px"><b>#${esc(r.job.job_no)}</b> · ${esc(r.job.customer_name || "")}${r.job.status ? " · " + esc(r.job.status) : ""}<br><span style="color:var(--muted)">${esc(r.job.address)}</span></div>${attachRows(r.attachments)}`;
+      onFound(r);
+    } catch (e) { form._sm8 = null; box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+  function chosenAttachments(form) {
+    const r = form._sm8; if (!r) return [];
+    return r.attachments.map((a, i) => ({ uuid: a.uuid, name: a.name, category: form.elements["attcat_" + i]?.value, on: form.elements["att_" + i]?.checked }))
+      .filter((a) => a.on);
+  }
+
+  function newPermitSheet() {
+    const s = sheet("New permit", `
+      ${sm8Block()}
+      ${S.meta.storage ? `<label class="f">Permit file</label><input class="i" name="permitfile" type="file" accept="application/pdf,image/*">
+      <p style="font-size:.85rem;color:var(--muted);margin-top:6px">${S.meta.reader ? "The address, AP number, system type and permit date are read from the permit for you." : "Saved to the Permit folder."} Or tick the permit in the job card files above.</p>` : ""}
+      ${permitFields({})}
+      <label class="f">First note (optional)</label><textarea class="i" name="note"></textarea>
+      <div class="progress hidden"><i></i></div>`, {
+      submitLabel: "Add permit",
+      submit: async (form) => {
+        const body = Object.fromEntries(FIELDS.map((k) => [k, val(form, k)]));
+        body.note = val(form, "note");
+        const file = form.elements.permitfile?.files[0];
+        const atts = chosenAttachments(form);
+        if (!body.address && !body.permit_no && !file && !atts.some((a) => a.category === "permit"))
+          throw new Error("Look up a ServiceM8 job, add the permit file, or type the address or permit #.");
+        if (!body.address && !body.permit_no) body.pending = true;
+        if (form._sm8) body.sm8_job_uuid = form._sm8.job.uuid;
+        const btn = form.querySelector("button[type=submit]");
+        btn.textContent = "Saving…";
+        const r = await api("/list", { method: "POST", body });
+        let readDoc = null;
+        if (atts.length) {
+          btn.textContent = "Getting files from ServiceM8…";
+          const imp = await api(`/p/${r.id}/sm8-import`, { method: "POST", body: { job_uuid: form._sm8.job.uuid, items: atts } });
+          const pd = imp.saved.find((x) => x.category === "permit" && /\.(pdf|jpe?g|png)$/i.test(x.name));
+          if (pd) readDoc = pd.id;
+        }
+        if (file) {
+          btn.textContent = "Uploading permit…";
+          const up = await sendFiles(r.id, [file], "permit", null, form.querySelector(".progress"));
+          if (readable(file)) readDoc = up.saved[0].id;
+        }
+        S.permits = null;
+        location.hash = `#/p/${r.id}`;
+        if (readDoc && S.meta.reader) setTimeout(() => readAndReview(r.id, readDoc), 400);
+      },
+    });
+    const form = s.el;
+    form.addEventListener("click", (e) => {
+      if (!e.target.closest("[data-sm8]")) return;
+      sm8Fetch(form, (r) => {
+        for (const [k] of SM8_FIELDS) if (r.job[k] && form.elements[k] && !form.elements[k].value) form.elements[k].value = r.job[k];
+      });
+    });
+    form.addEventListener("keydown", (e) => { if (e.target.name === "sm8no" && e.key === "Enter") { e.preventDefault(); form.querySelector("[data-sm8]").click(); } });
+  }
+
+  function sm8Sheet(p) {
+    const s = sheet("Pull from ServiceM8", `${sm8Block(p.job_no && /^\d{1,6}$/.test(p.job_no) ? p.job_no : "")}<div id="sm8fields"></div><div class="progress hidden"><i></i></div>`, {
+      submitLabel: "Apply",
+      submit: async (form) => {
+        const r = form._sm8;
+        if (!r) throw new Error("Look up a job first.");
+        const body = {};
+        for (const [k] of SM8_FIELDS) if (form.elements["use_" + k]?.checked) body[k] = r.job[k];
+        if (Object.keys(body).length) await api(`/p/${p.id}`, { method: "PATCH", body });
+        const atts = chosenAttachments(form);
+        let readDoc = null;
+        if (atts.length || r.job.uuid) {
+          form.querySelector("button[type=submit]").textContent = atts.length ? "Getting files…" : "Saving…";
+          const imp = await api(`/p/${p.id}/sm8-import`, { method: "POST", body: { job_uuid: r.job.uuid, items: atts } });
+          const pd = imp.saved.find((x) => x.category === "permit" && /\.(pdf|jpe?g|png)$/i.test(x.name));
+          if (pd) readDoc = pd.id;
+        }
+        toast("Updated from ServiceM8"); S.permits = null;
+        await showPermit(p.id);
+        if (readDoc && S.meta.reader) readAndReview(p.id, readDoc);
+      },
+    });
+    const form = s.el;
+    const go = () => sm8Fetch(form, (r) => {
+      form.querySelector("#sm8fields").innerHTML = `<div style="margin-top:12px;font-weight:700">Customer info</div>` + SM8_FIELDS.filter(([k]) => r.job[k]).map(([k, label]) => {
+        const now = p[k] || ""; const same = now.toLowerCase() === String(r.job[k]).toLowerCase();
+        return `<label class="check"><input type="checkbox" name="use_${k}" ${!now ? "checked" : ""} ${same ? "disabled" : ""}> <span><b>${label}:</b> ${esc(r.job[k])}${now && !same ? `<br><small style="color:var(--muted)">Now: ${esc(now)}</small>` : ""}</span></label>`;
+      }).join("");
+    });
+    form.addEventListener("click", (e) => { if (e.target.closest("[data-sm8]")) go(); });
+    form.addEventListener("keydown", (e) => { if (e.target.name === "sm8no" && e.key === "Enter") { e.preventDefault(); go(); } });
+    if (form.elements.sm8no?.value) go();
   }
 
   /* ---------- permit detail ---------- */
@@ -269,6 +454,7 @@
     const canDel = isStaff() || d.uploaded_by === S.me.name;
     return `<div class="doc"><div class="ic ${isDrive ? "drive" : ""}">${isDrive ? "LINK" : esc(ext.length <= 4 ? ext : "FILE")}</div>
       <a class="name" href="/api/permits/doc/${d.id}" target="_blank" rel="noopener">${esc(d.name)}<small>${esc(by)}</small></a>
+      ${isStaff() && S.meta.reader && d.stored && d.category === "permit" && /\.(pdf|jpe?g|png)$/i.test(d.name) ? `<button class="btn small ghost" data-act="readpermit" data-id="${d.id}" title="Read the details from this permit">Read</button>` : ""}
       ${canDel ? `<button class="iconbtn" data-act="deldoc" data-id="${d.id}" aria-label="Remove">${I.trash}</button>` : ""}</div>`;
   }
   function inspCard(i) {
@@ -308,6 +494,7 @@
     }).join("");
     $app.innerHTML = shell(isStaff() ? "list" : "insp", `
       <a class="back" href="${isStaff() ? "#/" : "#/inspections"}">${I.left} ${isStaff() ? "All permits" : "Inspections"}</a>
+      ${p.archived ? `<div class="note-info" style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b>Archived.</b> This permit is off the main list.</span>${isStaff() ? `<button class="btn small dark" data-act="unarchive">Move back to active</button>` : ""}</div>` : ""}
       <div class="ph"><h1>${esc(p.address || "(no address)")}</h1><div class="meta">${pill(p.status || "No status")}<span>${esc([p.permit_no, p.county, p.system_type].filter(Boolean).join(" · "))}</span></div></div>
       <div class="actions">
         ${isStaff() ? `<button class="btn primary" data-act="reqinsp">${I.insp} Request inspection</button>` : ""}
@@ -315,7 +502,7 @@
         <button class="btn ghost" data-act="focusnote">${I.note} Note</button>
       </div>
       <div class="cols"><div>
-        <div class="card"><h3>Details ${isStaff() ? `<button class="btn small ghost act" data-act="edit">${I.edit} Edit</button>` : ""}</h3><dl class="kv">${kv || "<dd>No details yet</dd>"}</dl></div>
+        <div class="card"><h3>Details ${isStaff() ? `<span class="act" style="display:flex;gap:6px">${S.meta.servicem8 ? `<button class="btn small ghost" data-act="sm8">ServiceM8</button>` : ""}<button class="btn small ghost" data-act="edit">${I.edit} Edit</button></span>` : ""}</h3><dl class="kv">${kv || "<dd>No details yet</dd>"}</dl></div>
         <div class="card"><h3>Documents <span class="count">${docs.length}</span></h3>${!S.meta.storage ? `<div class="note-info">File uploads turn on once R2 storage is enabled in Cloudflare. Existing Google Drive links still open.</div>` : ""}${docsHtml}</div>
       </div><div>
         <div class="card"><h3>Inspections <span class="count">${inspections.length}</span>${isStaff() ? `<button class="btn small ghost act" data-act="reqinsp">${I.plus} Request</button>` : ""}</h3>
@@ -324,7 +511,7 @@
           <form class="addnote" id="noteForm"><textarea class="i" name="body" placeholder="Add a note…" rows="1"></textarea><button class="btn dark">Add</button></form>
           <ul class="tl">${notes.map((n) => `<li class="${n.kind}"><div class="by">${esc(n.author || "")} · ${n.kind === "legacy" ? "from the sheet" : esc(when(n.created_at))}</div><div class="body ${n.kind === "legacy" ? "legacy" : ""}">${esc(n.body)}</div></li>`).join("")}</ul>
         </div>
-        ${isAdmin() ? `<div style="text-align:center;margin-top:6px"><button class="linkbtn" data-act="archive" style="color:var(--red)">Remove this permit</button></div>` : ""}
+        ${isStaff() && !p.archived ? `<div style="text-align:center;margin-top:6px"><button class="linkbtn" data-act="archive">Archive this permit</button></div>` : ""}
       </div></div>`, "detail");
 
     const nf = $app.querySelector("#noteForm");
@@ -362,11 +549,16 @@
       });
     }
     if (act === "archive") {
-      sheet("Remove permit?", `<p>${esc(p.address || p.permit_no)} will be hidden from the permit list. Its documents and notes are kept.</p>`, {
-        submitLabel: "Remove", danger: true,
-        submit: async () => { await api(`/p/${p.id}`, { method: "DELETE" }); S.permits = null; location.hash = "#/"; },
+      sheet("Archive this permit?", `<p>${esc(p.address || p.permit_no)} moves off the main list into <b>Archived</b>. Documents, inspections and notes are kept, and you can move it back any time.</p>`, {
+        submitLabel: "Archive",
+        submit: async () => { await api(`/p/${p.id}/archive`, { method: "POST", body: { archived: true } }); toast("Archived"); S.permits = null; location.hash = "#/"; },
       });
     }
+    if (act === "unarchive") {
+      await api(`/p/${p.id}/archive`, { method: "POST", body: { archived: false } }); toast("Moved back to active"); S.permits = null; showPermit(p.id);
+    }
+    if (act === "sm8") sm8Sheet(p);
+    if (act === "readpermit") readAndReview(p.id, +b.dataset.id);
   }
 
   /* ---------- uploads ---------- */
@@ -388,23 +580,15 @@
         const url = isStaff() ? val(form, "url") : "";
         if (!files.length && !url) throw new Error("Choose a file, take a photo, or paste a link.");
         if (url) await api(`/p/${p.id}/links`, { method: "POST", body: { url, name: val(form, "linkname"), category } });
+        let readDoc = null;
         if (files.length) {
-          const fd = new FormData();
-          fd.append("category", category);
-          if (inspectionId) fd.append("inspection_id", inspectionId);
-          for (const f of files) fd.append("file", f, f.name);
-          const bar = form.querySelector(".progress"); bar.classList.remove("hidden");
-          await new Promise((resolve, reject) => {
-            const x = new XMLHttpRequest();
-            x.open("POST", `/api/permits/p/${p.id}/docs`);
-            x.upload.onprogress = (ev) => { if (ev.lengthComputable) bar.firstChild.style.width = (ev.loaded / ev.total * 100) + "%"; };
-            x.onload = () => { let d = {}; try { d = JSON.parse(x.responseText); } catch {} x.status < 300 ? resolve(d) : reject(new Error(d.error || "Upload failed.")); };
-            x.onerror = () => reject(new Error("Upload failed. Check your connection and try again."));
-            x.send(fd);
-          });
+          const up = await sendFiles(p.id, files, category, inspectionId, form.querySelector(".progress"));
+          const i = [...files].findIndex(readable);
+          if (category === "permit" && isStaff() && i >= 0) readDoc = up.saved[i].id;
         }
         toast(files.length > 1 ? `${files.length} files uploaded` : "Uploaded");
-        S.permits = null; showPermit(p.id);
+        S.permits = null; await showPermit(p.id);
+        if (readDoc && S.meta.reader) readAndReview(p.id, readDoc);
       },
     });
     return s;
@@ -418,7 +602,9 @@
     const st = p.inspection_stage || "";
     const nextKind = /Final Passed/.test(st) ? "Other" : /2nd/.test(st) ? "Final" : /Passed 1st/.test(st) ? "2nd / Cover-up" : "1st Inspection";
     const attachable = docs.filter((d) => ["permit", "soils", "ppi", "operating_agreement", "maintenance_agreement", "deed_restrictions", "abandonment_letter", "inspection"].includes(d.category));
-    const hasPpi = docs.some((d) => d.category === "ppi");
+    const REQ = { "1st Inspection": ["permit", "The permit must be uploaded before a 1st inspection can be requested.", "Upload permit"],
+      Final: ["ppi", "A PPI is required before a final inspection can be requested.", "Upload PPI"] };
+    const missingFor = (kind) => { const r = REQ[kind]; return r && !docs.some((d) => d.category === r[0]) ? r : null; };
     const s = sheet("Request inspection", `
       <div class="grid2">
         <div><label class="f">Inspection</label><select class="i" name="kind">${opts(o.inspectionKinds, nextKind)}</select></div>
@@ -431,7 +617,8 @@
       <label class="check" style="margin-top:8px"><input type="checkbox" name="send_email" checked> Email the request to the inspector now</label>`, {
       submitLabel: "Request inspection",
       submit: async (form) => {
-        if (val(form, "kind") === "Final" && !hasPpi) throw new Error("Upload the PPI to this permit before requesting a final inspection.");
+        const miss = missingFor(val(form, "kind"));
+        if (miss) throw new Error(miss[1]);
         const body = {
           kind: val(form, "kind"), preferred_date: val(form, "preferred_date"), inspector_id: val(form, "inspector_id") || null,
           notes: val(form, "notes"), send_email: val(form, "send_email"),
@@ -450,15 +637,15 @@
     };
     sel.addEventListener("change", warn); warn();
     const kindSel = s.el.elements.kind;
-    const ppiCheck = () => {
-      const fin = kindSel.value === "Final";
-      s.el.querySelector("#ppiwarn").innerHTML = fin && !hasPpi
-        ? `<div class="err" style="margin-top:12px">A PPI is required before a final inspection can be requested. <button type="button" class="btn small ghost" data-ppi style="margin-top:8px">Upload PPI</button></div>` : "";
-      s.el.querySelectorAll("input[data-cat=ppi]").forEach((c) => { if (fin) c.checked = true; });
-      s.el.querySelector("button[type=submit]").disabled = fin && !hasPpi;
+    const reqCheck = () => {
+      const miss = missingFor(kindSel.value);
+      s.el.querySelector("#ppiwarn").innerHTML = miss
+        ? `<div class="err" style="margin-top:12px">${miss[1]} <button type="button" class="btn small ghost" data-need="${miss[0]}" style="margin-top:8px">${miss[2]}</button></div>` : "";
+      if (kindSel.value === "Final") s.el.querySelectorAll("input[data-cat=ppi]").forEach((c) => { c.checked = true; });
+      s.el.querySelector("button[type=submit]").disabled = !!miss;
     };
-    kindSel.addEventListener("change", ppiCheck); ppiCheck();
-    s.el.addEventListener("click", (e) => { if (e.target.closest("[data-ppi]")) { s.close(); uploadSheet(p, "ppi"); } });
+    kindSel.addEventListener("change", reqCheck); reqCheck();
+    s.el.addEventListener("click", (e) => { const n = e.target.closest("[data-need]"); if (n) { s.close(); uploadSheet(p, n.dataset.need); } });
   }
   function updateInspSheet(i) {
     const o = S.meta.options;

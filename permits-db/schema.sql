@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS permits (
   inspector_id INTEGER,
   customer_name TEXT, customer_phone TEXT, customer_email TEXT,
   permit_date TEXT,
+  sm8_job_uuid TEXT,                            -- ServiceM8 job this permit came from
   archived INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT (datetime('now')),
   updated_at TEXT NOT NULL DEFAULT (datetime('now'))
