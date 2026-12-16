@@ -4,11 +4,11 @@
   X-Frame-Options: SAMEORIGIN
 
 /*.css
-  Cache-Control: public, max-age=86400
+  Cache-Control: public, max-age=0, must-revalidate
 /*.js
-  Cache-Control: public, max-age=3600
+  Cache-Control: public, max-age=0, must-revalidate
 /config.js
-  Cache-Control: public, max-age=300
+  Cache-Control: public, max-age=0, must-revalidate
 /*.webp
   Cache-Control: public, max-age=2592000
 /*.png
