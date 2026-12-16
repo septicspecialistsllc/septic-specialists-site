@@ -352,3 +352,22 @@ header.site .wrap{padding:.5rem 0}
 .ssc-panel:not([hidden]){animation:sscIn .25s ease-out}
 @keyframes sscIn{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}
 @media (prefers-reduced-motion:reduce){.ssc-teaser,.ssc-panel{animation:none!important}}
+
+/* ---------- online pump-out booking ---------- */
+.pick-group{border:0;padding:0;margin:0;display:grid;gap:.5rem}
+.pick-group legend{font-weight:700;font-size:.95rem;margin-bottom:.5rem;padding:0}
+.pick{display:flex;flex-wrap:wrap;gap:.5rem}
+.pick label{display:block;font-weight:600}
+.pick input{position:absolute;opacity:0;width:1px;height:1px}
+.pick span{display:inline-block;padding:.65rem 1.1rem;border:1.5px solid var(--line);border-radius:999px;background:var(--paper);color:var(--forest);cursor:pointer;transition:background .15s,border-color .15s}
+.pick span:hover{border-color:var(--lime)}
+.pick input:checked+span{background:var(--lime);border-color:var(--lime);color:var(--forest);box-shadow:0 6px 16px -8px rgba(141,198,63,.9)}
+.pick input:focus-visible+span{outline:3px solid var(--lime-soft);outline-offset:2px}
+.slots{display:grid;gap:.9rem;max-height:420px;overflow:auto;padding-right:.25rem}
+.slot-day{display:grid;gap:.4rem}
+.slot-day b{font-size:.92rem;color:var(--ink)}
+.hint{font-size:.85rem;color:var(--muted);font-weight:400}
+.form-err{color:#b3261e;font-size:.92rem}
+.booked h3{margin:0}
+.booked:focus{outline:none}
+.form[hidden]{display:none}

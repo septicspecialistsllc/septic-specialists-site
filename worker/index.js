@@ -23,6 +23,8 @@ export default {
     const url = new URL(request.url);
     if (url.pathname === "/api/lead") return handleLead(request, env, ctx);
     if (url.pathname === "/api/chat") return handleChat(request, env, ctx);
+    if (url.pathname === "/api/pump-slots") return handlePumpSlots(request, env);
+    if (url.pathname === "/api/book-pumping") return handleBookPumping(request, env, ctx);
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     return env.ASSETS.fetch(request);
   },
@@ -177,14 +179,14 @@ async function sendServiceM8(env, lead, source, text) {
   return jobUuid;
 }
 
-async function sendEmail(env, lead, text) {
+async function sendEmail(env, lead, text, subject) {
   // Same key on every retry, so Resend never sends the same lead twice.
   const idempotencyKey = `lead-${crypto.randomUUID()}`;
   const body = JSON.stringify({
     from: env.LEAD_EMAIL_FROM || "Web Form <info@septicspecialistsllc.com>",
     to: env.LEAD_EMAIL_TO.split(",").map((s) => s.trim()),
     reply_to: lead.email || undefined,
-    subject: `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
+    subject: subject || `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
     text,
   });
   let res;
@@ -205,10 +207,14 @@ async function sendEmail(env, lead, text) {
 }
 
 async function sendSms(env, lead, source) {
+  return sendSmsText(env, `New ${source.toLowerCase()} lead: ${lead.name || "-"} ${lead.phone}. ${lead.service || ""} ${lead.address ? "@ " + lead.address : ""}. ${lead.details}`);
+}
+
+async function sendSmsText(env, text) {
   const body = new URLSearchParams({
     To: env.LEAD_SMS_TO,
     From: env.TWILIO_FROM,
-    Body: `New ${source.toLowerCase()} lead: ${lead.name || "-"} ${lead.phone}. ${lead.service || ""} ${lead.address ? "@ " + lead.address : ""}. ${lead.details}`.slice(0, 600),
+    Body: text.slice(0, 600),
   });
   const res = await fetch(`https://api.twilio.com/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages.json`, {
     method: "POST",
@@ -275,6 +281,230 @@ async function checkAvailability(env, daysAhead = 7) {
   };
 }
 
+/* ------------------------------------------------------------------ online pump-out booking */
+
+// Who gets online pump-out bookings, and how bookings are sized.
+const PUMP_BOOKING = {
+  staff: [{ uuid: "01a1783b-f530-7b58-897a-cdd51d99891b", name: "Tyler Miskiv" }],
+  categoryUuid: "cfb2f310-3c81-4565-bd13-2366d2a0d0bb", // ServiceM8 category "Pump Outs"
+  jobMinutes: 120,  // time blocked on the schedule for each pump-out
+  daysAhead: 14,    // how far ahead customers can book
+  windows: [
+    { key: "am", start: "08:00", end: "12:00", label: "Morning (8am–12pm)" },
+    { key: "pm", start: "12:00", end: "17:00", label: "Afternoon (12pm–5pm)" },
+  ],
+};
+const TANK_SIZES = ["1000", "1250", "1500+"];
+
+const toMin = (hhmm) => +hhmm.slice(0, 2) * 60 + +hhmm.slice(3, 5);
+const fromMin = (m) => `${pad(Math.floor(m / 60))}:${pad(m % 60)}:00`;
+const minOfDay = (dateTime, date) => {
+  // ServiceM8 times are "YYYY-MM-DD HH:MM:SS" in the account's local time
+  const d = String(dateTime || "");
+  if (d.slice(0, 10) < date) return 0;
+  if (d.slice(0, 10) > date) return 24 * 60;
+  return toMin(d.slice(11, 16));
+};
+
+// Business days from tomorrow through daysAhead (no same-day online bookings).
+function bookableDates() {
+  const now = nyNow();
+  const today = new Date(Date.UTC(now.y, now.m - 1, now.d));
+  const out = [];
+  for (let i = 1; i <= PUMP_BOOKING.daysAhead; i++) {
+    const day = new Date(today.getTime() + i * 86400000);
+    const dow = day.getUTCDay();
+    if (dow === 0 || dow === 6) continue;
+    out.push({
+      date: ymd(day),
+      label: day.toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" }),
+    });
+  }
+  return out;
+}
+
+async function scheduledActivities(env, fromDate, toDate) {
+  const filter = `active eq 1 and start_date lt '${toDate} 23:59:59' and end_date gt '${fromDate} 00:00:00'`;
+  const res = await sm8(env, "GET", `jobactivity.json?%24filter=${encodeURIComponent(filter)}`);
+  return (await res.json()).filter(
+    (a) => String(a.activity_was_scheduled) === "1" || a.activity_was_scheduled === true || a.activity_was_scheduled === "true"
+  );
+}
+
+// First free gap long enough for a pump-out inside one window, for one staff member.
+function firstGap(acts, staffUuid, date, win) {
+  const ws = toMin(win.start), we = toMin(win.end);
+  const busy = acts
+    .filter((a) => a.staff_uuid === staffUuid)
+    .map((a) => [Math.max(ws, minOfDay(a.start_date, date)), Math.min(we, minOfDay(a.end_date, date))])
+    .filter(([s, e]) => e > s)
+    .sort((x, y) => x[0] - y[0]);
+  let cursor = ws;
+  for (const [s, e] of busy) {
+    if (s - cursor >= PUMP_BOOKING.jobMinutes) return cursor;
+    cursor = Math.max(cursor, e);
+  }
+  return we - cursor >= PUMP_BOOKING.jobMinutes ? cursor : null;
+}
+
+function findOpening(acts, date, win) {
+  for (const s of PUMP_BOOKING.staff) {
+    const start = firstGap(acts, s.uuid, date, win);
+    if (start !== null) return { staff: s, start: `${date} ${fromMin(start)}`, end: `${date} ${fromMin(start + PUMP_BOOKING.jobMinutes)}` };
+  }
+  return null;
+}
+
+async function pumpSlots(env) {
+  const dates = bookableDates();
+  if (!dates.length) return [];
+  const acts = await scheduledActivities(env, dates[0].date, dates[dates.length - 1].date);
+  const slots = [];
+  for (const d of dates) {
+    for (const w of PUMP_BOOKING.windows) {
+      if (findOpening(acts, d.date, w)) slots.push({ id: `${d.date}|${w.key}`, date: d.date, day: d.label, window: w.key, label: w.label });
+    }
+  }
+  return slots;
+}
+
+async function handlePumpSlots(request, env) {
+  if (request.method !== "GET") return json({ error: "Method not allowed" }, 405);
+  if (limited(request, "slots", 60, 10 * 60 * 1000)) return json({ error: "Too many requests" }, 429);
+  if (!env.SERVICEM8_API_KEY) return json({ ok: false, offline: true }, 503);
+  try {
+    return json({ ok: true, slots: await pumpSlots(env) });
+  } catch (e) {
+    console.log("pump slots error", String(e));
+    return json({ ok: false, error: "Schedule unavailable" }, 502);
+  }
+}
+
+const recentBookings = new Map(); // booking_id -> result, guards against double submits
+
+async function handleBookPumping(request, env, ctx) {
+  if (request.method !== "POST") return json({ error: "Method not allowed" }, 405);
+  if (!sameOrigin(request)) return json({ error: "Forbidden" }, 403);
+  if (limited(request, "book", 5, 10 * 60 * 1000)) return json({ error: "Too many requests. Please call " + PHONE + "." }, 429);
+  if (!env.SERVICEM8_API_KEY) return json({ ok: false, error: "Online booking is unavailable. Please call " + PHONE + "." }, 503);
+
+  let data;
+  try { data = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
+  if (data.website) return json({ ok: true }); // honeypot
+
+  const b = {
+    id: clean(data.booking_id, 64),
+    name: clean(data.name, 120),
+    phone: clean(data.phone, 40),
+    email: clean(data.email, 160),
+    address: clean(data.address, 300),
+    tank: clean(data.tank_size, 10),
+    dosing: clean(data.dosing_tank, 5),
+    slot: clean(data.slot, 20),
+    notes: clean(data.notes, 1000),
+  };
+  if (b.id && recentBookings.has(b.id)) return json(recentBookings.get(b.id));
+
+  const errors = [];
+  if (!b.name) errors.push("your name");
+  if (!b.phone || b.phone.replace(/\D/g, "").length < 10) errors.push("a valid phone number");
+  if (b.address.length < 6) errors.push("the service address");
+  if (!TANK_SIZES.includes(b.tank)) errors.push("your tank size");
+  if (!["yes", "no"].includes(b.dosing)) errors.push("whether you have a dosing tank");
+  const [date, winKey] = b.slot.split("|");
+  const win = PUMP_BOOKING.windows.find((w) => w.key === winKey);
+  const dateOk = bookableDates().find((d) => d.date === date);
+  if (!win || !dateOk) errors.push("a day and time");
+  if (errors.length) return json({ ok: false, error: "Please add " + errors.join(", ") + "." }, 400);
+
+  // Re-check the live schedule right before booking.
+  let opening;
+  try {
+    opening = findOpening(await scheduledActivities(env, date, date), date, win);
+  } catch (e) {
+    console.log("book check error", String(e));
+    return json({ ok: false, error: "We couldn't reach our schedule. Please try again or call " + PHONE + "." }, 502);
+  }
+  if (!opening) return json({ ok: false, taken: true, error: "Sorry, that time was just taken. Please pick another." }, 409);
+
+  const when = `${dateOk.label}, ${win.label}`;
+  const tankText = `${b.tank} gallons`;
+  const dosingText = b.dosing === "yes" ? "Yes" : "No";
+  const description = [
+    `SEPTIC PUMP-OUT – booked online`,
+    `Requested: ${when}`,
+    `Tank size: ${tankText}`,
+    `Dosing tank: ${dosingText}`,
+    `Customer: ${b.name} · ${b.phone}${b.email ? " · " + b.email : ""}`,
+    b.notes ? `Notes: ${b.notes}` : null,
+    `Source: Online booking (septicspecialistsllc.com)`,
+  ].filter(Boolean).join("\n");
+
+  let jobUuid;
+  try {
+    const res = await sm8(env, "POST", "job.json", {
+      status: "Work Order",
+      job_address: b.address,
+      job_description: description,
+      category_uuid: PUMP_BOOKING.categoryUuid,
+    });
+    jobUuid = res.headers.get("x-record-uuid");
+    if (!jobUuid) throw new Error("ServiceM8 did not return a job id");
+  } catch (e) {
+    console.log("book job error", String(e));
+    return json({ ok: false, error: "Something went wrong booking your pump-out. Please call " + PHONE + "." }, 502);
+  }
+
+  let scheduled = true;
+  try {
+    const [first, ...rest] = b.name.split(/\s+/);
+    await sm8(env, "POST", "jobcontact.json", {
+      job_uuid: jobUuid, type: "JOB", first: first || "", last: rest.join(" "), mobile: b.phone, email: b.email || "",
+    });
+    await sm8(env, "POST", "jobactivity.json", {
+      job_uuid: jobUuid,
+      staff_uuid: opening.staff.uuid,
+      start_date: opening.start,
+      end_date: opening.end,
+      activity_was_scheduled: 1,
+      active: 1,
+    });
+  } catch (e) {
+    scheduled = false;
+    console.log("book schedule error", String(e));
+  }
+
+  // Team alerts (email + text) run after the response.
+  const alert = [
+    scheduled ? `PUMP-OUT BOOKED ONLINE – ${when}` : `PUMP-OUT BOOKING NEEDS SCHEDULING – customer asked for ${when}`,
+    scheduled ? `Scheduled for ${opening.staff.name}, ${opening.start.slice(11, 16)}–${opening.end.slice(11, 16)}` : `The job was created in ServiceM8 but could not be put on the schedule. Please call the customer.`,
+    `Name: ${b.name}`,
+    `Phone: ${b.phone}`,
+    `Email: ${b.email || "-"}`,
+    `Address: ${b.address}`,
+    `Tank size: ${tankText}`,
+    `Dosing tank: ${dosingText}`,
+    `Notes: ${b.notes || "-"}`,
+  ].join("\n");
+  ctx.waitUntil(Promise.allSettled([
+    env.RESEND_API_KEY && env.LEAD_EMAIL_TO
+      ? sendEmail(env, { email: b.email }, alert, `${scheduled ? "Pump-out booked" : "Pump-out needs scheduling"}: ${b.name} – ${when}`)
+      : null,
+    env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && env.TWILIO_FROM && env.LEAD_SMS_TO
+      ? sendSmsText(env, `Pump-out ${scheduled ? "booked" : "REQUEST (not scheduled)"}: ${b.name} ${b.phone}, ${when}, ${tankText}, dosing ${dosingText}, ${b.address}`)
+      : null,
+  ]).then((r) => console.log("booking alerts", JSON.stringify(r.map((x) => x.status)))));
+
+  const result = scheduled
+    ? { ok: true, scheduled: true, when }
+    : { ok: true, scheduled: false, when, message: `We received your request for ${when}. Our team will call to confirm.` };
+  if (b.id) {
+    recentBookings.set(b.id, result);
+    if (recentBookings.size > 500) recentBookings.clear();
+  }
+  return json(result);
+}
+
 /* ------------------------------------------------------------------ chat */
 
 const SYSTEM = `You are the friendly website assistant for Septic Specialists LLC, a family-owned septic company in Jacksonville, Florida, owned by Heath and Lucy.
@@ -288,6 +518,7 @@ ABOUT THE BUSINESS
 - Service area: Duval, St. Johns, Clay, Nassau, Baker, Putnam and Flagler counties, including Jacksonville, Jacksonville Beach, Atlantic Beach, Neptune Beach, Ponte Vedra Beach, St. Augustine, St. Augustine Beach, Orange Park, Middleburg, Green Cove Springs, Yulee, Callahan, Macclenny, Palatka and Palm Coast. If a town isn't listed, say they likely cover it and to call.
 - Financing is available for qualified homeowners (installations, drain fields, replacements, repairs, ATUs, pumping). Most septic system projects range from $8,000 to $25,000. Don't quote any other prices; every job is priced after an on-site look, and estimates are free.
 - Pumping: most homes every 3–5 years, depending on household size, tank size and water use.
+- Pump-outs can be booked online at /book-pumping (pick tank size, dosing tank yes/no, and an open morning or afternoon). Point visitors who want a pump-out there; for anything else, set up a free estimate.
 - Warning signs: slow drains throughout the house, gurgling, soggy or extra-green areas over the drain field, sewage odors, backups into tubs or toilets.
 
 HOW TO HELP

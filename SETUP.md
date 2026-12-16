@@ -28,6 +28,15 @@ Notes:
 - US text messages from a Twilio number need A2P 10DLC registration in Twilio before carriers deliver them.
 - Open times from ServiceM8 are suggestions (Mon–Fri, morning 8–12 / afternoon 12–5, for any free staff member). The chat never books. Your team confirms by phone.
 
+## Online pump-out booking
+
+`book-pumping.html` lets customers book a pump-out straight onto the ServiceM8 schedule.
+
+- They pick tank size (1,000 / 1,250 / 1,500+ gal), dosing tank yes/no, and an open **morning (8–12)** or **afternoon (12–5)**, Mon–Fri, from tomorrow up to 14 days out.
+- Openings come live from ServiceM8 (`/api/pump-slots`): a window is open when **Tyler Miskiv** has a free 2-hour gap in it.
+- Booking (`/api/book-pumping`) re-checks the schedule, then creates a **Work Order** job in the **Pump Outs** category with the tank details, adds the customer as job contact, and schedules a 2-hour visit for Tyler. The team gets an email (and text, if Twilio is set up).
+- To change who takes bookings, the visit length, the windows or how far ahead people can book, edit `PUMP_BOOKING` near the middle of `worker/index.js`. Staff UUIDs are in ServiceM8 → Staff.
+
 ## Testing
 
 1. Submit the form on the Contact page with your own details and check ServiceM8, email and text.
