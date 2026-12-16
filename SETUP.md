@@ -63,7 +63,7 @@ The assistant's knowledge and rules are in the `SYSTEM` text near the bottom of 
 A login-only web app at **/permits/** that replaces the Permit Progress Google Sheet. It works on phones and can be added to the home screen like an app. The code is `worker/permits.js` (back end) and the `permits/` folder (the app).
 
 - **Permits**: search and filter by status, county and system type; open a permit to see details, documents, inspections and notes. The 89 rows from the sheet were imported, with their notes and Google Drive links.
-- **Documents**: each permit has folders for Permit, Inspections, Soils, Operating Agreement, Final and Other/Photos. Upload PDFs or phone photos, or paste a Google Drive link.
+- **Documents**: each permit has folders for Permit, Soils, Inspections, PPI, Operating Agreement, Maintenance Agreement, Deed of Restrictions, Abandonment Letter, Final and Other/Photos. A final inspection can only be requested once a PPI is uploaded. Upload PDFs or phone photos, or paste a Google Drive link.
 - **Inspections**: "Request inspection" logs the request and emails it to the inspector (from info@ through Resend, with the permit/soils PDFs attached and you copied). Mark it Scheduled / Passed / Failed; a passed or failed 1st, 2nd or Final also updates the permit's inspection stage.
 - **Logins**: Admin (everything, including logins), Staff (all permits), Inspector (only sees permits with inspections requested from them; can schedule, record results and upload reports; the office gets an email when they do).
 - **Export**: More → Export to spreadsheet downloads every permit as a CSV.

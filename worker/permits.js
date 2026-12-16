@@ -25,9 +25,13 @@ export const PERMIT_OPTIONS = {
   inspectionStatuses: ["Requested", "Scheduled", "Passed", "Failed", "Cancelled"],
   docCategories: [
     { id: "permit", label: "Permit" },
-    { id: "inspection", label: "Inspections" },
     { id: "soils", label: "Soils" },
+    { id: "inspection", label: "Inspections" },
+    { id: "ppi", label: "PPI" },
     { id: "operating_agreement", label: "Operating Agreement" },
+    { id: "maintenance_agreement", label: "Maintenance Agreement" },
+    { id: "deed_restrictions", label: "Deed of Restrictions" },
+    { id: "abandonment_letter", label: "Abandonment Letter" },
     { id: "final", label: "Final" },
     { id: "other", label: "Other / Photos" },
   ],
@@ -580,12 +584,20 @@ async function inspectionEmail(env, origin, permit, insp, inspector, user, docs)
   });
 }
 
+// A final inspection can only be requested once the permit has a PPI document.
+async function missingPpi(env, permitId) {
+  const r = await env.DB.prepare("SELECT 1 FROM documents WHERE permit_id = ? AND category = 'ppi' LIMIT 1").bind(permitId).first();
+  return !r;
+}
+const PPI_REQUIRED = "Upload the PPI to this permit before requesting a final inspection.";
+
 async function requestInspection(request, env, user, id, url) {
   if (!isStaff(user)) return bad("Only office staff can request inspections.", 403);
   const permit = await env.DB.prepare("SELECT * FROM permits WHERE id = ?").bind(id).first();
   if (!permit) return bad("Not found", 404);
   const b = await readJson(request);
   const kind = PERMIT_OPTIONS.inspectionKinds.includes(b.kind) ? b.kind : "Other";
+  if (kind === "Final" && (await missingPpi(env, id))) return bad(PPI_REQUIRED, 409);
   const inspectorId = b.inspector_id ? +b.inspector_id : null;
   const inspector = inspectorId ? await env.DB.prepare("SELECT * FROM inspectors WHERE id = ?").bind(inspectorId).first() : null;
   const insp = {
@@ -633,8 +645,9 @@ async function resendInspection(env, user, inspId, url) {
   if (!insp) return bad("Not found", 404);
   const inspector = insp.inspector_id ? await env.DB.prepare("SELECT * FROM inspectors WHERE id = ?").bind(insp.inspector_id).first() : null;
   if (!inspector || !validEmail(inspector.email)) return bad("Add an email address for this inspector first (Inspectors screen).");
+  if (insp.kind === "Final" && (await missingPpi(env, insp.permit_id))) return bad(PPI_REQUIRED, 409);
   const permit = await env.DB.prepare("SELECT * FROM permits WHERE id = ?").bind(insp.permit_id).first();
-  const docs = (await env.DB.prepare("SELECT * FROM documents WHERE permit_id = ? AND category IN ('permit','soils')").bind(insp.permit_id).all()).results;
+  const docs = (await env.DB.prepare("SELECT * FROM documents WHERE permit_id = ? AND category IN ('permit','soils'" + (insp.kind === "Final" ? ",'ppi'" : "") + ")").bind(insp.permit_id).all()).results;
   const r = await inspectionEmail(env, url.origin, permit, insp, inspector, user, docs);
   await env.DB.prepare("UPDATE inspections SET email_to = ?, email_status = ? WHERE id = ?")
     .bind(inspector.email, r.ok ? `Sent ${new Date().toISOString()}` : `Failed: ${r.error}`, inspId).run();
@@ -654,6 +667,7 @@ async function updateInspection(request, env, user, inspId, url, ctx) {
   if ("result_notes" in b) v.result_notes = nn(b.result_notes, 3000);
   if (isStaff(user) && "inspector_id" in b) v.inspector_id = b.inspector_id ? +b.inspector_id : null;
   if (isStaff(user) && b.kind && PERMIT_OPTIONS.inspectionKinds.includes(b.kind)) v.kind = b.kind;
+  if (v.kind === "Final" && insp.kind !== "Final" && (await missingPpi(env, insp.permit_id))) return bad(PPI_REQUIRED, 409);
   if ((v.status === "Passed" || v.status === "Failed") && !v.result_date && !insp.result_date)
     v.result_date = new Date().toLocaleDateString("en-CA", { timeZone: "America/New_York" });
   if (v.scheduled_date && !v.status && insp.status === "Requested") v.status = "Scheduled";

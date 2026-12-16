@@ -172,7 +172,7 @@
     const sub = [p.permit_no || "No permit #", p.county, p.system_type, p.job_no ? "Job " + p.job_no : ""].filter(Boolean).join(" · ");
     return `<a class="pc" href="#/p/${p.id}"><div class="row1"><div class="addr">${esc(p.address || "(no address)")}</div>${pill(p.status || "No status")}</div>
       <div class="sub">${esc(sub)}</div>
-      <div class="docs">${d("permit", "Permit")}${d("inspection", "Insp")}${d("soils", "Soils")}${d("operating_agreement", "OA")}${d("final", "Final")}
+      <div class="docs">${d("permit", "Permit")}${d("soils", "Soils")}${d("inspection", "Insp")}${d("ppi", "PPI")}${d("operating_agreement", "OA")}${d("final", "Final")}
         ${p.inspection_stage ? `<span class="dot yes" style="background:#F2F7EA">${esc(p.inspection_stage)}</span>` : ""}
         ${p.open_inspections ? `<span class="pill s-requested">${p.open_inspections} open inspection${p.open_inspections > 1 ? "s" : ""}</span>` : ""}</div>
       ${p.last_note ? `<div class="last">${esc(p.last_note)}</div>` : ""}</a>`;
@@ -417,19 +417,21 @@
     const guess = p.inspector_id || (ins.find((i) => i.kind === (p.inspector_type || "Private")) || {}).id;
     const st = p.inspection_stage || "";
     const nextKind = /Final Passed/.test(st) ? "Other" : /2nd/.test(st) ? "Final" : /Passed 1st/.test(st) ? "2nd / Cover-up" : "1st Inspection";
-    const attachable = docs.filter((d) => ["permit", "soils", "operating_agreement", "inspection"].includes(d.category));
+    const attachable = docs.filter((d) => ["permit", "soils", "ppi", "operating_agreement", "maintenance_agreement", "deed_restrictions", "abandonment_letter", "inspection"].includes(d.category));
+    const hasPpi = docs.some((d) => d.category === "ppi");
     const s = sheet("Request inspection", `
       <div class="grid2">
         <div><label class="f">Inspection</label><select class="i" name="kind">${opts(o.inspectionKinds, nextKind)}</select></div>
         <div><label class="f">Preferred date</label><input class="i" name="preferred_date" type="date"></div>
       </div>
       <label class="f">Inspector</label><select class="i" name="inspector_id">${opts(ins.map((i) => ({ value: i.id, label: `${i.name}${i.email ? " – " + i.email : " (no email saved)"}` })), guess, "— Pick an inspector —")}</select>
-      <div id="noemail"></div>
+      <div id="noemail"></div><div id="ppiwarn"></div>
       <label class="f">Notes for the inspector</label><textarea class="i" name="notes" placeholder="Gate code, what's ready, best time to call…"></textarea>
-      ${attachable.length ? `<label class="f">Send these documents</label>${attachable.map((d) => `<label class="check"><input type="checkbox" name="doc" value="${d.id}" ${["permit", "soils"].includes(d.category) ? "checked" : ""}> ${esc(catLabel(d.category))}: ${esc(d.name)}${!d.stored ? " (link)" : ""}</label>`).join("")}` : ""}
+      ${attachable.length ? `<label class="f">Send these documents</label>${attachable.map((d) => `<label class="check"><input type="checkbox" name="doc" value="${d.id}" data-cat="${d.category}" ${["permit", "soils"].includes(d.category) ? "checked" : ""}> ${esc(catLabel(d.category))}: ${esc(d.name)}${!d.stored ? " (link)" : ""}</label>`).join("")}` : ""}
       <label class="check" style="margin-top:8px"><input type="checkbox" name="send_email" checked> Email the request to the inspector now</label>`, {
       submitLabel: "Request inspection",
       submit: async (form) => {
+        if (val(form, "kind") === "Final" && !hasPpi) throw new Error("Upload the PPI to this permit before requesting a final inspection.");
         const body = {
           kind: val(form, "kind"), preferred_date: val(form, "preferred_date"), inspector_id: val(form, "inspector_id") || null,
           notes: val(form, "notes"), send_email: val(form, "send_email"),
@@ -447,6 +449,16 @@
       s.el.querySelector("#noemail").innerHTML = i && !i.email ? `<div class="note-info">${esc(i.name)} has no email saved, so the request will only be logged. Add an email under More → Inspectors.</div>` : "";
     };
     sel.addEventListener("change", warn); warn();
+    const kindSel = s.el.elements.kind;
+    const ppiCheck = () => {
+      const fin = kindSel.value === "Final";
+      s.el.querySelector("#ppiwarn").innerHTML = fin && !hasPpi
+        ? `<div class="err" style="margin-top:12px">A PPI is required before a final inspection can be requested. <button type="button" class="btn small ghost" data-ppi style="margin-top:8px">Upload PPI</button></div>` : "";
+      s.el.querySelectorAll("input[data-cat=ppi]").forEach((c) => { if (fin) c.checked = true; });
+      s.el.querySelector("button[type=submit]").disabled = fin && !hasPpi;
+    };
+    kindSel.addEventListener("change", ppiCheck); ppiCheck();
+    s.el.addEventListener("click", (e) => { if (e.target.closest("[data-ppi]")) { s.close(); uploadSheet(p, "ppi"); } });
   }
   function updateInspSheet(i) {
     const o = S.meta.options;
