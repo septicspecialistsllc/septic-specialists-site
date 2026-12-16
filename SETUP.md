@@ -17,7 +17,7 @@ Cloudflare dashboard → **Workers & Pages** → **septic-specialists-site** →
 | `SERVICEM8_API_KEY` | Creates a Quote job + contact in ServiceM8, and reads the schedule for open times | ServiceM8 → Settings → API Keys |
 | `RESEND_API_KEY` | Sends lead emails | resend.com → API Keys |
 | `LEAD_EMAIL_TO` | Who gets lead emails (comma-separate several) | e.g. `you@yourdomain.com` |
-| `LEAD_EMAIL_FROM` | Optional sender, once your domain is verified in Resend | e.g. `Website <leads@septicspecialistsllc.com>` |
+| `LEAD_EMAIL_FROM` | Optional sender override. Defaults to `Web Form <info@septicspecialistsllc.com>` (domain verified in Resend) | e.g. `Website <leads@septicspecialistsllc.com>` |
 | `TWILIO_ACCOUNT_SID` | Text alerts | twilio.com console |
 | `TWILIO_AUTH_TOKEN` | Text alerts | twilio.com console |
 | `TWILIO_FROM` | Your Twilio phone number | e.g. `+19045550000` |

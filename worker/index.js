@@ -178,17 +178,29 @@ async function sendServiceM8(env, lead, source, text) {
 }
 
 async function sendEmail(env, lead, text) {
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({
-      from: env.LEAD_EMAIL_FROM || "Septic Specialists Website <onboarding@resend.dev>",
-      to: env.LEAD_EMAIL_TO.split(",").map((s) => s.trim()),
-      reply_to: lead.email || undefined,
-      subject: `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
-      text,
-    }),
+  // Same key on every retry, so Resend never sends the same lead twice.
+  const idempotencyKey = `lead-${crypto.randomUUID()}`;
+  const body = JSON.stringify({
+    from: env.LEAD_EMAIL_FROM || "Web Form <info@septicspecialistsllc.com>",
+    to: env.LEAD_EMAIL_TO.split(",").map((s) => s.trim()),
+    reply_to: lead.email || undefined,
+    subject: `New estimate request: ${lead.name || lead.phone}${lead.service ? " – " + lead.service : ""}`,
+    text,
   });
+  let res;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (attempt) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
+    res = await fetch("https://api.resend.com/emails", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${env.RESEND_API_KEY}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": idempotencyKey,
+      },
+      body,
+    });
+    if (res.ok || (res.status !== 429 && res.status < 500)) break;
+  }
   if (!res.ok) throw new Error(`Resend: ${res.status} ${(await res.text()).slice(0, 200)}`);
 }
 
