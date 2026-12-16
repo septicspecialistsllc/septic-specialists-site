@@ -285,7 +285,7 @@ nav.main a[aria-current="page"]{color:var(--forest-2);background:var(--lime-soft
 nav.main a,.btn,.brand .wm small{white-space:nowrap}
 nav.main > a, nav.main .dd > a{padding:.55rem .6rem;font-size:.95rem}
 .brand .wm small{letter-spacing:.1em}
-@media (max-width:1360px){.hdr-cta .btn-ghost{display:none}}
+@media (max-width:1400px){.hdr-cta .btn-ghost{display:none}}
 @media (max-width:1160px){.brand .wm{display:none}}
 /* ===== logo ===== */
 .brand img{height:74px;width:auto}
@@ -371,3 +371,10 @@ header.site .wrap{padding:.5rem 0}
 .booked h3{margin:0}
 .booked:focus{outline:none}
 .form[hidden]{display:none}
+.hdr-cta .btn{padding:.7rem 1.1rem;font-size:.95rem;white-space:nowrap}
+@media (min-width:1250px) and (max-width:1400px){.hdr-cta .btn-book{display:inline-flex}}
+nav.main a.nav-book{display:none}
+@media (max-width:1000px){nav.main a.nav-book{display:block;font-weight:700;color:var(--forest)}}
+@media (min-width:1250px){header.site .brand{flex-shrink:0}}
+header.site .wrap{width:min(1400px,96vw)}
+@media (min-width:1001px) and (max-width:1500px){nav.main{gap:.95rem}}
