@@ -1,0 +1,15 @@
+{
+  "name": "Inventory – Septic Specialists",
+  "short_name": "Inventory",
+  "description": "Scan materials in and out, see where they are, and reorder from distributors.",
+  "start_url": "/inventory/",
+  "scope": "/inventory/",
+  "display": "standalone",
+  "background_color": "#F6F8F2",
+  "theme_color": "#1F3D0C",
+  "icons": [
+    { "src": "/inventory/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/inventory/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/inventory/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

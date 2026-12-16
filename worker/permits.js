@@ -759,7 +759,7 @@ async function listUsers(env, user) {
 async function saveUser(request, env, user, id) {
   if (!isAdmin(user)) return bad("Only an admin can manage logins.", 403);
   const b = await readJson(request);
-  const role = ["admin", "staff", "inspector"].includes(b.role) ? b.role : "staff";
+  const role = ["admin", "staff", "inspector", "crew"].includes(b.role) ? b.role : "staff";
   const inspectorId = role === "inspector" ? (+b.inspector_id || null) : null;
   if (role === "inspector" && !inspectorId) return bad("Pick which inspector this login belongs to.");
   const password = String(b.password || "");
@@ -987,3 +987,6 @@ async function exportCsv(env, user) {
     },
   });
 }
+
+// Shared with the Inventory app (worker/inventory.js): same logins, same email setup.
+export { currentUser, sendMail, mailHtml, mailText, json, bad, clean, nn, oneLine, validEmail, esc, sameOrigin, readJson, randomToken };

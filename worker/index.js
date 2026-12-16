@@ -4,6 +4,7 @@
  *   POST /api/lead  – free-estimate form  -> ServiceM8 + email + text
  *   POST /api/chat  – Claude chat assistant (can submit leads + check ServiceM8 availability)
  *   /api/permits/*  – Permit Progress app (worker/permits.js; app files in /permits)
+ *   /api/inventory/* – Inventory app (worker/inventory.js; app files in /inventory)
  *   everything else – the static website files
  *
  * Secrets (Cloudflare dashboard → Workers → septic-specialists-site → Settings → Variables and Secrets):
@@ -16,6 +17,7 @@
  */
 
 import { handlePermits } from "./permits.js";
+import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
@@ -29,6 +31,7 @@ export default {
     if (url.pathname === "/api/pump-slots") return handlePumpSlots(request, env);
     if (url.pathname === "/api/book-pumping") return handleBookPumping(request, env, ctx);
     if (url.pathname === "/api/permits" || url.pathname.startsWith("/api/permits/")) return handlePermits(request, env, ctx);
+    if (url.pathname === "/api/inventory" || url.pathname.startsWith("/api/inventory/")) return handleInventory(request, env, ctx);
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     return env.ASSETS.fetch(request);
   },
@@ -40,6 +43,10 @@ export default {
     const kind = h === 18 ? "evening" : h === 6 ? "morning" : null;
     if (!kind) return;
     ctx.waitUntil(runReminders(env, kind).catch((e) => console.log("reminders error", String(e))));
+    // Weekday mornings: one email listing everything at or below its low-stock alarm.
+    const wd = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" }).format(new Date());
+    if (kind === "morning" && !["Sat", "Sun"].includes(wd))
+      ctx.waitUntil(inventoryMorningDigest(env, SITE_URL).catch((e) => console.log("inventory digest error", String(e))));
   },
 };
 

@@ -691,8 +691,9 @@
       <div class="pagehead"><h1>More</h1></div>
       <div class="card more">
         <div style="padding-bottom:10px"><b>${esc(S.me.name)}</b><br><small style="color:var(--muted)">${esc(S.me.email)} · ${esc(S.me.role)}</small></div>
+        ${isStaff() ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Scan materials in and out, reorder from distributors</small></span>›</a>` : ""}
         ${isStaff() ? `<a class="row" href="#/inspectors"><span>Inspectors<br><small>Names and emails for inspection requests</small></span>›</a>` : ""}
-        ${isAdmin() ? `<a class="row" href="#/users"><span>Logins<br><small>Office staff and inspector accounts</small></span>›</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/users"><span>Logins<br><small>Office staff, crew and inspector accounts</small></span>›</a>` : ""}
         ${isStaff() ? `<a class="row" href="/api/permits/export.csv"><span>Export to spreadsheet<br><small>Download all permits as a CSV file</small></span>↓</a>` : ""}
         <button class="row" data-act="pw"><span>Change password</span>›</button>
         ${!standalone ? `<button class="row" data-act="install"><span>Add to home screen<br><small>Use Permit Progress like an app on your phone</small></span>›</button>` : ""}
@@ -751,7 +752,7 @@
       const s = sheet(u.id ? "Edit login" : "Add login", `
         <label class="f">Name</label><input class="i" name="name" value="${esc(u.name)}">
         <label class="f">Email</label><input class="i" name="email" type="email" value="${esc(u.email)}" ${u.id ? "disabled" : ""}>
-        <label class="f">Role</label><select class="i" name="role">${opts([{ value: "staff", label: "Office staff" }, { value: "admin", label: "Admin" }, { value: "inspector", label: "Inspector" }], u.role)}</select>
+        <label class="f">Role</label><select class="i" name="role">${opts([{ value: "staff", label: "Office staff" }, { value: "admin", label: "Admin" }, { value: "inspector", label: "Inspector" }, { value: "crew", label: "Crew (inventory only)" }], u.role)}</select>
         <div id="insWrap"><label class="f">Which inspector</label><select class="i" name="inspector_id">${opts(S.meta.inspectors.map((i) => ({ value: i.id, label: i.name })), u.inspector_id, "—")}</select></div>
         <label class="f">${u.id ? "New password (leave blank to keep)" : "Starting password"}</label><input class="i" name="password" type="text" autocomplete="off" placeholder="8+ characters">
         ${u.id ? `<label class="check"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Can log in</label>` : ""}
@@ -807,6 +808,7 @@
     if (st.needsSetup) return authScreen("setup");
     if (!st.user) return authScreen("login");
     S.me = st.user;
+    if (S.me.role === "crew") { location.replace("/inventory/"); return; }
     S.meta = await api("/meta");
     route();
   }

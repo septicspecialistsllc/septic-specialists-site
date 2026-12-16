@@ -84,3 +84,17 @@ Optional secrets: `PERMITS_NOTIFY_TO` (who's emailed when an inspector records a
 ### Apple App Store
 
 The app installs to an iPhone home screen today (Safari → Share → Add to Home Screen) with its own icon and full-screen view. For a real App Store listing, wrap `/permits/` with Capacitor (an Xcode project that loads the app), which needs an Apple Developer account ($99/year) and a Mac. Because only your staff and inspector use it, Apple's unlisted distribution or TestFlight is usually a better fit than a public listing, and Apple tends to reject apps that are just a website in a wrapper unless they add phone features such as camera upload or push notifications.
+
+## Inventory app (/inventory)
+
+Scan materials in and out with a phone camera (barcodes and QR) or a handheld scanner, see a photo and where each item is kept,
+get a low-stock alarm, and email restock orders to each distributor.
+
+- Code: `worker/inventory.js` (API at `/api/inventory/*`) and `inventory/` (the app). Uses the Permit Progress logins.
+- Database: the same `septic-permits` D1 database. Tables are in `permits-db/inventory.sql` (run it once; safe to re-run).
+- Photos: the same R2 bucket (`DOCS`), under `inventory/`.
+- Low-stock emails go to `INVENTORY_NOTIFY_TO` (comma separated) or, if that isn't set, `LEAD_EMAIL_TO`:
+  one email the moment an item drops to its alarm level, plus a weekday 6:30am list of everything still low and not on order.
+- Restock orders are sent from info@ through Resend, CC'd to whoever sends them, with replies going to them.
+- Roles: admin and staff can do everything; the new **Crew (inventory only)** role can scan, take, put back, count and add photos.
+- Labels print on Avery 5160/8160 (small) or 5163/8163 (large, with photo). Item labels hold a link, so a phone's normal camera opens the item too.
