@@ -105,3 +105,39 @@ get a low-stock alarm, and email restock orders to each distributor.
   (or there isn't enough in stock), the office is emailed (`INVENTORY_NOTIFY_TO` / `LEAD_EMAIL_TO`). Tables: `inventory-db/002-job-lists.sql` (already run).
 - List templates (More → List templates): saved sets of common materials; tap one inside a job's material list to add them all. Tables: `inventory-db/003-templates.sql` (already run).
 - Labels print on Avery 5160/8160 (small) or 5163/8163 (large, with photo). Item labels hold a link, so a phone's normal camera opens the item too.
+
+## CRM (/crm) – replacing ServiceM8
+
+A login-only app at **/crm/** that does what ServiceM8 does, with Permit Progress and Inventory built in. Same logins as Permits and Inventory.
+Code: `worker/crm.js` (API at `/api/crm/*`) and the `crm/` folder (the app). Data: D1 database `septic-crm` (binding `CRM_DB`, schema `crm-db/schema.sql`);
+files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
+
+- **Home**: quotes, work orders, jobs still to schedule, today's visits, queue counts with past-due, recent jobs.
+- **Jobs**: search by job #, name, address, phone or email; filter by status, category, queue, badge. New job from a template, for an existing or new customer.
+- **Job page**: status bar (Quote / Work Order / Completed / Unsuccessful), queue + assigned + due-back date, badges, contacts, schedule, notes & diary,
+  files & photos, and the job's **permit** (from Permit Progress, or "Start permit") and **materials** (Inventory lists and pulls).
+- **Pipeline**: one column per queue (Waiting on permit, Waiting PPI, Waiting Final, …). Drag a job between columns. Red dates are past due.
+- **Schedule**: dispatch board, one row per person, 7am–6pm, plus a week view. Click an empty spot or drag a job from "To schedule" to book it.
+  Booking a quote turns it into a work order. Staff colours and who shows on the board: More → Staff.
+- **Customers**: search, customer page with all their jobs and contacts.
+- **Installers / techs** (login role `crew`, linked to their staff row under More → Staff, or matched by email/name): see "My jobs" for the next 7 days,
+  open those jobs, get directions, check in / check out, add notes and photos. They can't see other jobs or change status.
+
+### Running side by side with ServiceM8
+
+- More → ServiceM8 → **Start import** copies staff, categories, badges, queues, job templates, customers and contacts, every job, the schedule,
+  notes and the list of job files. Re-running updates instead of duplicating. A ServiceM8 file is copied into R2 the first time someone opens it.
+- While "running side by side" is on, changes made in the CRM (status, queue, badges, notes, contacts, new jobs and customers, bookings) are also sent
+  to ServiceM8, new jobs get their number from ServiceM8 so both match, and anything changed in ServiceM8 is pulled in hourly (cron at :15).
+- **Switch over** (same page) stops all reading from and writing to ServiceM8. New jobs then continue the job-number sequence.
+- Uses the existing `SERVICEM8_API_KEY`.
+
+### One-time setup
+
+1. `npx wrangler d1 create septic-crm`, put its id in `wrangler.jsonc`, then `npx wrangler d1 execute septic-crm --remote --file crm-db/schema.sql`.
+2. `npx wrangler r2 bucket create crm-files`.
+3. Deploy, open `/crm/`, log in as an admin, More → ServiceM8 → Start import.
+
+### Still to come
+Quotes & invoices with line items, card payments, the field forms (ATU report, closeout, install checklist), text/email templates and automatic
+follow-ups, then the Google Play / App Store builds.

@@ -5,6 +5,7 @@
  *   POST /api/chat  – Claude chat assistant (can submit leads + check ServiceM8 availability)
  *   /api/permits/*  – Permit Progress app (worker/permits.js; app files in /permits)
  *   /api/inventory/* – Inventory app (worker/inventory.js; app files in /inventory)
+ *   /api/crm/*      – CRM that replaces ServiceM8 (worker/crm.js; app files in /crm)
  *   everything else – the static website files
  *
  * Secrets (Cloudflare dashboard → Workers → septic-specialists-site → Settings → Variables and Secrets):
@@ -18,6 +19,7 @@
 
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
+import { handleCrm, syncChanges } from "./crm.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
@@ -32,6 +34,7 @@ export default {
     if (url.pathname === "/api/book-pumping") return handleBookPumping(request, env, ctx);
     if (url.pathname === "/api/permits" || url.pathname.startsWith("/api/permits/")) return handlePermits(request, env, ctx);
     if (url.pathname === "/api/inventory" || url.pathname.startsWith("/api/inventory/")) return handleInventory(request, env, ctx);
+    if (url.pathname === "/api/crm" || url.pathname.startsWith("/api/crm/")) return handleCrm(request, env, ctx);
     if (url.pathname.startsWith("/api/")) return json({ error: "Not found" }, 404);
     return env.ASSETS.fetch(request);
   },
@@ -39,6 +42,11 @@ export default {
   // Cron (wrangler.jsonc "triggers"): fires at both the EST and EDT times,
   // and runReminders only acts when it's actually 6pm or 6am in Jacksonville.
   async scheduled(event, env, ctx) {
+    // Hourly: pull anything changed in ServiceM8 into the CRM (only while running side by side).
+    if (event.cron === "15 * * * *") {
+      ctx.waitUntil(syncChanges(env).then((r) => console.log("crm sync", JSON.stringify(r))).catch((e) => console.log("crm sync error", String(e))));
+      return;
+    }
     const { h } = nyNow();
     const kind = h === 18 ? "evening" : h === 6 ? "morning" : null;
     if (!kind) return;

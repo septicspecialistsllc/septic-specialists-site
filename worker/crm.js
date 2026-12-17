@@ -1,0 +1,996 @@
+/**
+ * Septic Specialists – CRM back end (replaces ServiceM8)
+ *
+ *   /crm/            the app (static files in /crm)
+ *   /api/crm/*       this module
+ *
+ * Data: D1 database CRM_DB (septic-crm, schema crm-db/schema.sql); files in R2 bucket CRM_FILES.
+ * Logins are the shared Permit Progress logins (users table in DB).
+ *
+ * Side-by-side with ServiceM8 (crm_settings.mode = 'sync', the default)
+ *   - "Import from ServiceM8" copies everything over (staff, categories, badges, queues, templates,
+ *     customers, contacts, jobs, job contacts, scheduled visits, notes, file list). Re-running it
+ *     updates records instead of duplicating them. An hourly cron pulls in anything changed since.
+ *   - Changes made here (status, queue, badges, notes, new jobs/customers, schedule) are also written to
+ *     ServiceM8, so both stay in step until you switch over.
+ *   - Things ServiceM8 doesn't have (permit link, schedule colours, check-in by our app) stay here only.
+ * After cutover (mode = 'standalone') nothing is read from or written to ServiceM8.
+ *
+ * Who can do what
+ *   admin, staff   everything (admin also runs the import and the cutover switch)
+ *   crew           their own schedule; the jobs they're booked on: read, notes, photos, check in/out
+ *   inspector      no access
+ */
+import {
+  currentUser, json, bad, clean, nn, oneLine, validEmail, sameOrigin, readJson, randomToken,
+} from "./permits.js";
+
+const TZ = "America/New_York";
+const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
+const MAX_FILE = 50 * 1024 * 1024;
+const PALETTE = ["#2E5A12", "#2F7FA8", "#A86A00", "#B4382B", "#6B4FA0", "#0E8A7A", "#C2551E", "#5A6652", "#8A6A3F", "#3D6FD1", "#9A3D7A", "#4D8B1F", "#1F6E5A", "#7A5C00", "#B0476A"];
+// Import order matters: later resources look up earlier ones by ServiceM8 uuid.
+const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "company", "companycontact", "job", "jobcontact", "jobactivity", "note", "attachment"];
+const RES_LABEL = {
+  staff: "Staff", category: "Categories", badge: "Badges", queue: "Queues", jobtemplate: "Job templates", company: "Customers",
+  companycontact: "Customer contacts", job: "Jobs", jobcontact: "Job contacts", jobactivity: "Schedule", note: "Notes", attachment: "File list",
+};
+
+const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
+const isAdmin = (u) => u && u.role === "admin";
+const canUse = (u) => u && ["admin", "staff", "crew"].includes(u.role);
+const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
+const numOrNull = (v) => {
+  if (v === null || v === undefined || String(v).trim() === "") return null;
+  const n = Number(String(v).replace(/[$,\s]/g, ""));
+  return Number.isFinite(n) ? n : null;
+};
+const okDateTime = (s) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(String(s || ""));
+const okDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
+const sm8Date = (s) => (!s || String(s).startsWith("0000") ? null : String(s));
+const fullName = (c) => [c.first, c.last].filter(Boolean).join(" ").trim();
+
+function nyNowString() {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date()).map((x) => [x.type, x.value]));
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
+}
+
+async function getSetting(env, key, dflt = null) {
+  const r = await env.CRM_DB.prepare("SELECT value FROM crm_settings WHERE key = ?").bind(key).first();
+  return r ? r.value : dflt;
+}
+async function setSetting(env, key, value) {
+  await env.CRM_DB.prepare("INSERT INTO crm_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(key, value === null ? null : String(value)).run();
+}
+const syncOn = async (env) => !!env.SERVICEM8_API_KEY && (await getSetting(env, "mode", "sync")) === "sync";
+
+async function runBatches(env, stmts, size = 80) {
+  for (let i = 0; i < stmts.length; i += size) await env.CRM_DB.batch(stmts.slice(i, i + size));
+}
+
+/* ------------------------------------------------------------------ ServiceM8 */
+
+async function sm8(env, method, path, body) {
+  const res = await fetch((env.SERVICEM8_API_BASE || "https://api.servicem8.com/api_1.0/") + path, {
+    method,
+    headers: { "X-API-Key": env.SERVICEM8_API_KEY, Accept: "application/json", ...(body ? { "Content-Type": "application/json" } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (!res.ok) throw new Error(`ServiceM8 ${method} ${path.split("?")[0]}: ${res.status} ${(await res.text()).slice(0, 160)}`);
+  return res;
+}
+// Best-effort write-through while running side by side. Returns a warning string on failure.
+async function pushSM8(env, method, path, body) {
+  if (!(await syncOn(env))) return { skipped: true };
+  try {
+    const res = await sm8(env, method, path, body);
+    return { ok: true, uuid: res.headers.get("x-record-uuid") };
+  } catch (e) {
+    console.log("crm sm8 push failed", String(e));
+    return { ok: false, warning: "Saved here, but ServiceM8 didn't take the change: " + String(e.message || e).slice(0, 160) };
+  }
+}
+
+/* ------------------------------------------------------------------ router */
+
+export async function handleCrm(request, env, ctx) {
+  if (!env.CRM_DB || !env.DB) return bad("The CRM database isn't connected (CRM_DB binding missing).", 503);
+  const url = new URL(request.url);
+  const path = url.pathname.replace(/^\/api\/crm/, "") || "/";
+  const method = request.method;
+  if (method !== "GET" && method !== "HEAD" && !sameOrigin(request)) return bad("Forbidden", 403);
+
+  try {
+    const user = await currentUser(request, env);
+    if (!user) return bad("Please log in.", 401);
+    if (!canUse(user)) return bad("Your login doesn't have CRM access. Ask the office.", 403);
+    const office = () => (isOffice(user) ? null : bad("Only office staff can do that.", 403));
+    const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
+    let m;
+
+    if (path === "/meta" && method === "GET") return meta(env, user);
+    if (path === "/home" && method === "GET") return home(env, user);
+    if (path === "/my" && method === "GET") return mySchedule(env, user, url);
+
+    if (path === "/jobs" && method === "GET") return office() || listJobs(env, url);
+    if (path === "/jobs" && method === "POST") return office() || createJob(request, env, user);
+    if (path === "/jobs/next-no" && method === "GET") return office() || json({ next: await nextJobNo(env) });
+    if ((m = path.match(/^\/jobs\/(\d+)$/))) {
+      if (method === "GET") return getJob(env, user, +m[1]);
+      if (method === "PATCH") return office() || updateJob(request, env, user, +m[1]);
+    }
+    if ((m = path.match(/^\/jobs\/no\/(\d+)$/)) && method === "GET") {
+      const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE job_no = ? ORDER BY active DESC LIMIT 1").bind(+m[1]).first();
+      return j ? json({ id: j.id }) : bad(`No job #${m[1]}.`, 404);
+    }
+    if ((m = path.match(/^\/jobs\/(\d+)\/notes$/)) && method === "POST") return addNote(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/files$/)) && method === "POST") return uploadFiles(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/visits$/)) && method === "POST") return office() || saveVisit(request, env, user, null, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/contacts$/)) && method === "POST") return office() || saveJobContact(request, env, +m[1], null);
+    if ((m = path.match(/^\/contacts\/(\d+)$/)) && method === "PATCH") return office() || saveJobContact(request, env, null, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/permit$/)) && method === "POST") return office() || linkPermit(request, env, user, +m[1]);
+
+    if (path === "/pipeline" && method === "GET") return office() || pipeline(env, url);
+    if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
+    if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
+    if ((m = path.match(/^\/visits\/(\d+)$/))) {
+      if (method === "PATCH") return office() || saveVisit(request, env, user, +m[1], null);
+      if (method === "DELETE") return office() || deleteVisit(env, user, +m[1]);
+    }
+    if ((m = path.match(/^\/visits\/(\d+)\/(checkin|checkout)$/)) && method === "POST") return checkInOut(env, user, +m[1], m[2]);
+
+    if (path === "/customers" && method === "GET") return office() || listCustomers(env, url);
+    if (path === "/customers" && method === "POST") return office() || saveCustomer(request, env, user, null);
+    if ((m = path.match(/^\/customers\/(\d+)$/))) {
+      if (method === "GET") return office() || getCustomer(env, +m[1]);
+      if (method === "PATCH") return office() || saveCustomer(request, env, user, +m[1]);
+    }
+
+    if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
+
+    if ((m = path.match(/^\/staff\/(\d+)$/)) && method === "PATCH") return admin() || saveStaff(request, env, +m[1]);
+    if (path === "/staff" && method === "POST") return admin() || saveStaff(request, env, null);
+    if (path === "/settings" && method === "PATCH") return admin() || saveSettings(request, env);
+    if (path === "/import/status" && method === "GET") return office() || importStatus(env);
+    if (path === "/import/step" && method === "POST") return admin() || importStep(request, env);
+    if (path === "/import/changes" && method === "POST") return admin() || json(await syncChanges(env));
+
+    return bad("Not found", 404);
+  } catch (e) {
+    console.log("crm error", path, String((e && e.stack) || e));
+    return bad("Something went wrong. Please try again.", 500);
+  }
+}
+
+/* ------------------------------------------------------------------ meta & home */
+
+async function myStaff(env, user) {
+  return env.CRM_DB.prepare(
+    "SELECT * FROM crm_staff WHERE active = 1 AND (user_id = ? OR (email IS NOT NULL AND lower(email) = lower(?)) OR lower(name) = lower(?)) ORDER BY user_id = ? DESC LIMIT 1"
+  ).bind(user.id, user.email, user.name, user.id).first();
+}
+
+async function meta(env, user) {
+  const q = (sql) => env.CRM_DB.prepare(sql).all().then((r) => r.results);
+  const [staff, categories, badges, queues, templates, settings] = await Promise.all([
+    q("SELECT id, name, email, mobile, job_title, color, user_id, on_schedule, active FROM crm_staff ORDER BY active DESC, name"),
+    q("SELECT id, name, color, active FROM crm_categories ORDER BY active DESC, name"),
+    q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
+    q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
+    isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at')"),
+  ]);
+  const me = await myStaff(env, user);
+  const s = Object.fromEntries(settings.map((r) => [r.key, r.value]));
+  const logins = isAdmin(user) ? (await env.DB.prepare("SELECT id, name, email, role FROM users WHERE active = 1 ORDER BY name").all()).results : [];
+  return json({
+    statuses: STATUSES, staff, categories, badges, queues, templates, logins,
+    mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
+    sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
+  });
+}
+
+async function home(env, user) {
+  const today = nyNowString().slice(0, 10);
+  if (!isOffice(user)) return mySchedule(env, user, new URL("https://x/?day=" + today));
+  const one = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).first();
+  const [counts, queueCounts, todayVisits, unsched, recent] = await Promise.all([
+    env.CRM_DB.prepare("SELECT status, COUNT(*) n FROM crm_jobs WHERE active = 1 GROUP BY status").all(),
+    env.CRM_DB.prepare("SELECT queue_id, COUNT(*) n, SUM(CASE WHEN queue_until IS NOT NULL AND queue_until < ? THEN 1 ELSE 0 END) overdue FROM crm_jobs WHERE active = 1 AND queue_id IS NOT NULL AND status IN ('Quote','Work Order') GROUP BY queue_id").bind(today).all(),
+    visitsBetween(env, today + " 00:00:00", today + " 23:59:59"),
+    one(`SELECT COUNT(*) n FROM crm_jobs j WHERE j.active = 1 AND j.status = 'Work Order' AND j.queue_id IS NULL
+         AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)`, today),
+    env.CRM_DB.prepare(`${JOB_SELECT} WHERE j.active = 1 ORDER BY j.updated_at DESC LIMIT 8`).all(),
+  ]);
+  return json({
+    today,
+    status_counts: Object.fromEntries(counts.results.map((r) => [r.status, r.n])),
+    queue_counts: queueCounts.results,
+    today_visits: todayVisits,
+    unscheduled_work_orders: unsched ? unsched.n : 0,
+    recent: recent.results,
+  });
+}
+
+/* ------------------------------------------------------------------ jobs */
+
+const JOB_SELECT = `SELECT j.id, j.job_no, j.status, j.site_address, j.description, j.category_id, j.queue_id, j.queue_staff_id, j.queue_until,
+  j.total, j.quote_sent, j.invoice_sent, j.paid, j.job_date, j.completion_date, j.updated_at, j.customer_id, j.permit_id,
+  c.name AS customer, (SELECT group_concat(badge_id) FROM crm_job_badges b WHERE b.job_id = j.id) AS badge_ids,
+  (SELECT MIN(start_at) FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.end_at >= strftime('%Y-%m-%d %H:%M:%S','now','-5 hours')) AS next_visit
+  FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id`;
+
+async function listJobs(env, url) {
+  const p = url.searchParams;
+  const where = ["j.active = 1"], bind = [];
+  const q = clean(p.get("q"), 100);
+  if (q) {
+    const n = q.replace(/^#/, "");
+    if (/^\d+$/.test(n)) { where.push("(j.job_no = ? OR j.site_address LIKE ? OR c.name LIKE ?)"); bind.push(+n, `%${q}%`, `%${q}%`); }
+    else {
+      where.push(`(c.name LIKE ? OR j.site_address LIKE ? OR j.description LIKE ? OR j.po_number LIKE ?
+        OR EXISTS (SELECT 1 FROM crm_job_contacts x WHERE x.job_id = j.id AND (x.first || ' ' || ifnull(x.last,'') LIKE ? OR x.email LIKE ? OR x.mobile LIKE ? OR x.phone LIKE ?)))`);
+      for (let i = 0; i < 8; i++) bind.push(`%${q}%`);
+    }
+  }
+  if (STATUSES.includes(p.get("status"))) { where.push("j.status = ?"); bind.push(p.get("status")); }
+  else if (p.get("status") === "open") where.push("j.status IN ('Quote','Work Order')");
+  if (p.get("queue") === "none") where.push("j.queue_id IS NULL");
+  else if (intOrNull(p.get("queue"))) { where.push("j.queue_id = ?"); bind.push(+p.get("queue")); }
+  if (intOrNull(p.get("category"))) { where.push("j.category_id = ?"); bind.push(+p.get("category")); }
+  if (intOrNull(p.get("badge"))) { where.push("EXISTS (SELECT 1 FROM crm_job_badges b WHERE b.job_id = j.id AND b.badge_id = ?)"); bind.push(+p.get("badge")); }
+  if (intOrNull(p.get("customer"))) { where.push("j.customer_id = ?"); bind.push(+p.get("customer")); }
+  if (p.get("quote_sent") === "0") where.push("j.status = 'Quote' AND j.quote_sent = 0");
+  if (p.get("unpaid") === "1") where.push("j.status = 'Completed' AND j.paid = 0 AND ifnull(j.total,0) > 0");
+  const limit = Math.min(500, intOrNull(p.get("limit")) || 150);
+  const sort = p.get("sort") === "no" ? "j.job_no DESC" : "j.updated_at DESC";
+  const rows = await env.CRM_DB.prepare(`${JOB_SELECT} WHERE ${where.join(" AND ")} ORDER BY ${sort} LIMIT ${limit}`).bind(...bind).all();
+  return json({ jobs: rows.results });
+}
+
+async function nextJobNo(env) {
+  const r = await env.CRM_DB.prepare("SELECT MAX(job_no) n FROM crm_jobs").first();
+  const floor = intOrNull(await getSetting(env, "job_no_floor")) || 0;
+  return Math.max((r && r.n) || 0, floor) + 1;
+}
+
+async function canSeeJob(env, user, jobId) {
+  if (isOffice(user)) return true;
+  const me = await myStaff(env, user);
+  if (!me) return false;
+  const r = await env.CRM_DB.prepare("SELECT 1 FROM crm_visits WHERE job_id = ? AND staff_id = ? AND active = 1 LIMIT 1").bind(jobId, me.id).first();
+  return !!r;
+}
+
+async function getJob(env, user, id) {
+  if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
+  const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
+  if (!job) return bad("Job not found.", 404);
+  delete job.raw;
+  const q = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).all().then((r) => r.results);
+  const [contacts, badges, visits, notes, files, customer] = await Promise.all([
+    q("SELECT id, type, first, last, email, phone, mobile FROM crm_job_contacts WHERE job_id = ? AND active = 1 ORDER BY type = 'JOB' DESC, id", id),
+    q("SELECT badge_id FROM crm_job_badges WHERE job_id = ?", id),
+    q("SELECT v.*, s.name AS staff FROM crm_visits v LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.job_id = ? AND v.active = 1 ORDER BY v.start_at DESC", id),
+    q("SELECT id, body, author, kind, created_at FROM crm_notes WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT 300", id),
+    q("SELECT id, name, mime, size, uploaded_by, created_at, r2_key IS NOT NULL AS stored FROM crm_files WHERE job_id = ? ORDER BY created_at DESC, id DESC", id),
+    job.customer_id ? env.CRM_DB.prepare("SELECT id, name, email, phone, mobile, billing_address FROM crm_customers WHERE id = ?").bind(job.customer_id).first() : null,
+  ]);
+
+  // Permit Progress: linked permit, else one that names this ServiceM8 job / job number.
+  let permit = null;
+  try {
+    permit = await env.DB.prepare(
+      `SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits
+       WHERE id = ? OR (sm8_job_uuid IS NOT NULL AND sm8_job_uuid = ?) OR (job_no IS NOT NULL AND trim(replace(job_no,'#','')) = ?)
+       ORDER BY id = ? DESC, archived ASC LIMIT 1`
+    ).bind(job.permit_id || -1, job.sm8_uuid || "-", String(job.job_no || "-"), job.permit_id || -1).first();
+    if (permit) permit.inspections = (await env.DB.prepare("SELECT kind, status, scheduled_date, result_date FROM inspections WHERE permit_id = ? ORDER BY id DESC LIMIT 6").bind(permit.id).all()).results;
+  } catch (e) { console.log("crm permit lookup", String(e)); }
+
+  // Inventory: material lists and pulls for this job.
+  let materials = null;
+  if (env.INV_DB && job.sm8_uuid) {
+    try {
+      const lists = (await env.INV_DB.prepare("SELECT id, title, status, created_at FROM inv_lists WHERE job_uuid = ? AND status <> 'Deleted' ORDER BY id DESC").bind(job.sm8_uuid).all()).results;
+      const pulls = (await env.INV_DB.prepare(
+        `SELECT m.created_at, -m.delta AS qty, i.name, i.unit, m.user_name FROM inv_moves m JOIN inv_items i ON i.id = m.item_id
+         WHERE m.job_uuid = ? ORDER BY m.id DESC LIMIT 40`).bind(job.sm8_uuid).all()).results;
+      materials = { lists, pulls };
+    } catch (e) { console.log("crm inventory lookup", String(e)); materials = { lists: [], pulls: [] }; }
+  }
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, permit, materials, can_edit: isOffice(user) });
+}
+
+const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
+
+function jobValues(b) {
+  const v = {};
+  if ("status" in b) { if (!STATUSES.includes(b.status)) throw new Error("bad status"); v.status = b.status; }
+  for (const k of ["category_id", "queue_id", "queue_staff_id", "customer_id", "permit_id"]) if (k in b) v[k] = intOrNull(b[k]);
+  for (const [k, n] of [["site_address", 400], ["billing_address", 400], ["po_number", 80]]) if (k in b) v[k] = nn(oneLine(b[k], n), n);
+  for (const k of ["description", "work_done"]) if (k in b) v[k] = nn(b[k], 8000);
+  if ("queue_until" in b) v.queue_until = okDate(b.queue_until) ? b.queue_until : null;
+  if ("total" in b) v.total = numOrNull(b.total);
+  for (const k of ["quote_sent", "invoice_sent", "paid"]) if (k in b) v[k] = b[k] ? 1 : 0;
+  return v;
+}
+
+async function idToUuid(env, table, id) {
+  if (!id) return "";
+  const r = await env.CRM_DB.prepare(`SELECT sm8_uuid FROM ${table} WHERE id = ?`).bind(id).first();
+  return (r && r.sm8_uuid) || "";
+}
+
+async function sm8JobBody(env, v) {
+  const out = {};
+  if ("status" in v) out.status = v.status;
+  if ("site_address" in v) out.job_address = v.site_address || "";
+  if ("billing_address" in v) out.billing_address = v.billing_address || "";
+  if ("description" in v) out.job_description = v.description || "";
+  if ("work_done" in v) out.work_done_description = v.work_done || "";
+  if ("po_number" in v) out.purchase_order_number = v.po_number || "";
+  if ("category_id" in v) out.category_uuid = await idToUuid(env, "crm_categories", v.category_id);
+  if ("queue_id" in v) out.queue_uuid = await idToUuid(env, "crm_queues", v.queue_id);
+  if ("queue_staff_id" in v) out.queue_assigned_staff_uuid = await idToUuid(env, "crm_staff", v.queue_staff_id);
+  if ("queue_until" in v) out.queue_expiry_date = v.queue_until ? v.queue_until + " 00:00:00" : "";
+  if ("customer_id" in v) out.company_uuid = await idToUuid(env, "crm_customers", v.customer_id);
+  return out;
+}
+
+async function updateJob(request, env, user, id) {
+  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(id).first();
+  if (!job) return bad("Job not found.", 404);
+  const b = await readJson(request);
+  let v;
+  try { v = jobValues(b); } catch { return bad("That status isn't allowed."); }
+  if (v.status && v.status !== job.status) {
+    const today = nyNowString().slice(0, 10);
+    if (v.status === "Work Order" && !job.work_order_date) v.work_order_date = today;
+    if (v.status === "Completed" && !job.completion_date) v.completion_date = today;
+  }
+  // Moving into a queue: set its default "due back" date if none was given.
+  if (v.queue_id && v.queue_id !== job.queue_id && !("queue_until" in b)) {
+    const qd = await env.CRM_DB.prepare("SELECT default_days FROM crm_queues WHERE id = ?").bind(v.queue_id).first();
+    if (qd && qd.default_days) {
+      const d = new Date(nyNowString().slice(0, 10) + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + qd.default_days);
+      v.queue_until = d.toISOString().slice(0, 10);
+    }
+  }
+  if (v.queue_id === null) { v.queue_staff_id = null; v.queue_until = null; }
+  const keys = Object.keys(v).filter((k) => JOB_FIELDS.includes(k) || k === "work_order_date" || k === "completion_date");
+  const warnings = [];
+  if (keys.length) {
+    await env.CRM_DB.prepare(`UPDATE crm_jobs SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`)
+      .bind(...keys.map((k) => v[k]), id).run();
+    const changes = [];
+    if (v.status && v.status !== job.status) changes.push(`Status: ${job.status} → ${v.status}`);
+    if ("queue_id" in v && v.queue_id !== job.queue_id) {
+      const qn = v.queue_id ? (await env.CRM_DB.prepare("SELECT name FROM crm_queues WHERE id = ?").bind(v.queue_id).first() || {}).name : null;
+      changes.push(qn ? `Moved to queue: ${qn}` : "Removed from queue");
+    }
+    if (changes.length) await systemNote(env, id, user, changes.join(" · "));
+    if (job.sm8_uuid) {
+      const body = await sm8JobBody(env, v);
+      if (Object.keys(body).length) {
+        const r = await pushSM8(env, "POST", `job/${job.sm8_uuid}.json`, body);
+        if (r.warning) warnings.push(r.warning);
+      }
+    }
+  }
+  if (Array.isArray(b.badge_ids)) {
+    const ids = [...new Set(b.badge_ids.map(intOrNull).filter(Boolean))];
+    await env.CRM_DB.batch([
+      env.CRM_DB.prepare("DELETE FROM crm_job_badges WHERE job_id = ?").bind(id),
+      ...ids.map((bid) => env.CRM_DB.prepare("INSERT OR IGNORE INTO crm_job_badges (job_id, badge_id) VALUES (?, ?)").bind(id, bid)),
+    ]);
+    if (job.sm8_uuid) {
+      const uu = [];
+      for (const bid of ids) { const u = await idToUuid(env, "crm_badges", bid); if (u) uu.push(u); }
+      const r = await pushSM8(env, "POST", `job/${job.sm8_uuid}.json`, { badges: JSON.stringify(uu) });
+      if (r.warning) warnings.push(r.warning);
+    }
+  }
+  return json({ ok: true, warnings });
+}
+
+async function createJob(request, env, user) {
+  const b = await readJson(request);
+  let customerId = intOrNull(b.customer_id);
+  const warnings = [];
+  if (!customerId && b.new_customer && clean(b.new_customer.name, 160)) {
+    const r = await insertCustomer(env, b.new_customer, user);
+    customerId = r.id; if (r.warning) warnings.push(r.warning);
+  }
+  let v;
+  try { v = jobValues({ status: "Quote", ...b, customer_id: customerId }); } catch { return bad("That status isn't allowed."); }
+  if (!v.site_address && !customerId) return bad("Add a customer or a job address.");
+  const tpl = intOrNull(b.template_id) ? await env.CRM_DB.prepare("SELECT * FROM crm_templates WHERE id = ?").bind(+b.template_id).first() : null;
+  if (tpl) {
+    if (!v.description) v.description = tpl.description || tpl.name;
+    if (!v.category_id && tpl.category_id) v.category_id = tpl.category_id;
+  }
+  const today = nyNowString().slice(0, 10);
+  let jobNo = null, sm8Uuid = null;
+  if (await syncOn(env)) {
+    // Create it in ServiceM8 first so both systems share the job number.
+    const body = { status: v.status, job_address: v.site_address || "", billing_address: v.billing_address || "", job_description: v.description || "",
+      purchase_order_number: v.po_number || "", category_uuid: await idToUuid(env, "crm_categories", v.category_id),
+      company_uuid: await idToUuid(env, "crm_customers", customerId), date: today + " 00:00:00" };
+    try {
+      const res = await sm8(env, "POST", "job.json", body);
+      sm8Uuid = res.headers.get("x-record-uuid");
+      if (sm8Uuid) {
+        const j = await (await sm8(env, "GET", `job/${sm8Uuid}.json`)).json();
+        jobNo = intOrNull(j.generated_job_id);
+      }
+    } catch (e) {
+      warnings.push("Created here, but ServiceM8 didn't take the new job: " + String(e.message || e).slice(0, 160));
+    }
+  }
+  if (!jobNo) jobNo = await nextJobNo(env);
+  const r = await env.CRM_DB.prepare(
+    `INSERT INTO crm_jobs (job_no, sm8_uuid, customer_id, status, category_id, site_address, billing_address, description, po_number, queue_id, job_date, quote_date, work_order_date)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(jobNo, sm8Uuid, customerId, v.status, v.category_id || null, v.site_address || null, v.billing_address || null, v.description || null, v.po_number || null,
+    v.queue_id || null, today, v.status === "Quote" ? today : null, v.status === "Work Order" ? today : null).run();
+  const id = r.meta.last_row_id;
+  // Job contact = the customer's main contact (or the inline new customer).
+  const c = b.contact || (b.new_customer ? b.new_customer : null);
+  let contact = c && (c.first || c.name || c.email || c.mobile) ? c : null;
+  if (!contact && customerId) {
+    const cc = await env.CRM_DB.prepare("SELECT first, last, email, phone, mobile FROM crm_customer_contacts WHERE customer_id = ? AND active = 1 ORDER BY is_primary DESC, id LIMIT 1").bind(customerId).first();
+    const cu = await env.CRM_DB.prepare("SELECT name, email, phone, mobile FROM crm_customers WHERE id = ?").bind(customerId).first();
+    contact = cc || (cu ? { name: cu.name, email: cu.email, phone: cu.phone, mobile: cu.mobile } : null);
+  }
+  if (contact) {
+    for (const type of ["JOB", "BILLING"]) {
+      const fake = new Request("https://x", { method: "POST", body: JSON.stringify({ ...contact, type }) });
+      const res = await saveJobContact(fake, env, id, null);
+      const d = await res.json(); if (d.warnings) warnings.push(...d.warnings);
+    }
+  }
+  await systemNote(env, id, user, `Job created${tpl ? ` from template "${tpl.name}"` : ""}`);
+  return json({ ok: true, id, job_no: jobNo, warnings: [...new Set(warnings)] });
+}
+
+async function saveJobContact(request, env, jobId, contactId) {
+  const b = await readJson(request);
+  let first = clean(b.first, 80), last = clean(b.last, 80);
+  if (!first && !last && b.name) { const parts = clean(b.name, 160).split(/\s+/); first = parts.shift() || ""; last = parts.join(" "); }
+  const email = clean(b.email, 160);
+  if (email && !validEmail(email)) return bad("That email address doesn't look right.");
+  const vals = { type: clean(b.type || "JOB", 40).toUpperCase(), first: nn(first, 80), last: nn(last, 80), email: nn(email, 160), phone: nn(b.phone, 40), mobile: nn(b.mobile, 40) };
+  let row;
+  if (contactId) {
+    row = await env.CRM_DB.prepare("SELECT * FROM crm_job_contacts WHERE id = ?").bind(contactId).first();
+    if (!row) return bad("Contact not found.", 404);
+    await env.CRM_DB.prepare("UPDATE crm_job_contacts SET type=?, first=?, last=?, email=?, phone=?, mobile=? WHERE id = ?")
+      .bind(vals.type, vals.first, vals.last, vals.email, vals.phone, vals.mobile, contactId).run();
+    jobId = row.job_id;
+  } else {
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_job_contacts (job_id, type, first, last, email, phone, mobile) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, vals.type, vals.first, vals.last, vals.email, vals.phone, vals.mobile).run();
+    contactId = r.meta.last_row_id;
+  }
+  const job = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const warnings = [];
+  if (job && job.sm8_uuid) {
+    const body = { job_uuid: job.sm8_uuid, type: vals.type, first: vals.first || "", last: vals.last || "", email: vals.email || "", phone: vals.phone || "", mobile: vals.mobile || "" };
+    const r = row && row.sm8_uuid ? await pushSM8(env, "POST", `jobcontact/${row.sm8_uuid}.json`, body) : await pushSM8(env, "POST", "jobcontact.json", body);
+    if (r.uuid && !(row && row.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_job_contacts SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, contactId).run();
+    if (r.warning) warnings.push(r.warning);
+  }
+  return json({ ok: true, id: contactId, warnings });
+}
+
+async function systemNote(env, jobId, user, body) {
+  await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(jobId, body, user ? user.name : "System").run();
+}
+
+async function addNote(request, env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const b = await readJson(request);
+  const body = clean(b.body, 8000);
+  if (!body) return bad("Write a note first.");
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author) VALUES (?, ?, ?)").bind(jobId, body, user.name).run();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+  const job = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const warnings = [];
+  if (job && job.sm8_uuid) {
+    const p = await pushSM8(env, "POST", "note.json", { related_object: "job", related_object_uuid: job.sm8_uuid, note: `${body}\n— ${user.name} (CRM)` });
+    if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_notes SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, r.meta.last_row_id).run();
+    if (p.warning) warnings.push(p.warning);
+  }
+  return json({ ok: true, id: r.meta.last_row_id, warnings });
+}
+
+/* ------------------------------------------------------------------ files */
+
+const safeName = (n) => clean(String(n || "file").replace(/[\\/:*?"<>|]+/g, "-"), 140) || "file";
+const MIME = { pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", gif: "image/gif", webp: "image/webp", heic: "image/heic",
+  doc: "application/msword", docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document", xls: "application/vnd.ms-excel",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", txt: "text/plain", csv: "text/csv", mp4: "video/mp4", mov: "video/quicktime" };
+
+async function uploadFiles(request, env, user, jobId) {
+  if (!env.CRM_FILES) return bad("File storage isn't connected (CRM_FILES binding missing).", 503);
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  let form;
+  try { form = await request.formData(); } catch { return bad("Upload failed. Please try again."); }
+  const files = form.getAll("file").filter((f) => f && typeof f === "object" && f.size);
+  if (!files.length) return bad("Pick a file or take a photo.");
+  const saved = [];
+  for (const f of files.slice(0, 20)) {
+    if (f.size > MAX_FILE) return bad(`${f.name} is over 50 MB.`);
+    const name = safeName(f.name);
+    const key = `job-${jobId}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+    const mime = f.type || MIME[(name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
+    await env.CRM_FILES.put(key, f.stream(), { httpMetadata: { contentType: mime } });
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(jobId, name, key, mime, f.size, user.name).run();
+    saved.push({ id: r.meta.last_row_id, name });
+  }
+  await systemNote(env, jobId, user, `Added ${saved.length === 1 ? "file" : saved.length + " files"}: ${saved.map((s) => s.name).join(", ")}`);
+  return json({ ok: true, saved });
+}
+
+async function getFile(env, user, id, url) {
+  const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ?").bind(id).first();
+  if (!f) return bad("File not found.", 404);
+  if (f.job_id && !(await canSeeJob(env, user, f.job_id))) return bad("Not allowed.", 403);
+  if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
+  // ServiceM8 attachment not copied yet: pull it in now and keep it.
+  if (!f.r2_key && f.sm8_uuid) {
+    if (!env.SERVICEM8_API_KEY) return bad("This file is still in ServiceM8, which isn't connected.", 503);
+    const res = await sm8(env, "GET", `Attachment/${f.sm8_uuid}.file`);
+    const buf = await res.arrayBuffer();
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    const mime = MIME[ext] || (res.headers.get("Content-Type") || "application/octet-stream").split(";")[0];
+    const key = `job-${f.job_id}/sm8-${f.sm8_uuid}-${safeName(f.name)}`;
+    await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: mime } });
+    await env.CRM_DB.prepare("UPDATE crm_files SET r2_key = ?, mime = ?, size = ? WHERE id = ?").bind(key, mime, buf.byteLength, id).run();
+    f.r2_key = key; f.mime = mime;
+  }
+  const obj = await env.CRM_FILES.get(f.r2_key);
+  if (!obj) return bad("File is missing from storage.", 404);
+  const dl = url.searchParams.get("dl") === "1";
+  return new Response(obj.body, {
+    headers: {
+      "Content-Type": f.mime || "application/octet-stream",
+      "Content-Disposition": `${dl ? "attachment" : "inline"}; filename="${f.name.replace(/"/g, "")}"`,
+      "Cache-Control": "private, max-age=3600",
+    },
+  });
+}
+
+/* ------------------------------------------------------------------ permits link */
+
+async function linkPermit(request, env, user, jobId) {
+  const b = await readJson(request);
+  const job = await env.CRM_DB.prepare("SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  let permitId = intOrNull(b.permit_id);
+  if (b.create) {
+    const contact = await env.CRM_DB.prepare("SELECT first, last, email, phone, mobile FROM crm_job_contacts WHERE job_id = ? AND active = 1 ORDER BY type = 'JOB' DESC LIMIT 1").bind(jobId).first() || {};
+    const r = await env.DB.prepare(
+      `INSERT INTO permits (address, job_no, status, customer_name, customer_phone, customer_email, sm8_job_uuid) VALUES (?, ?, 'Application', ?, ?, ?, ?)`
+    ).bind(job.site_address, String(job.job_no || ""), job.customer || fullName(contact) || null, contact.mobile || contact.phone || null, contact.email || null, job.sm8_uuid || null).run();
+    permitId = r.meta.last_row_id;
+    await env.DB.prepare("INSERT INTO notes (permit_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(permitId, `Permit started from CRM job #${job.job_no}`, user.name).run();
+  }
+  if (permitId) {
+    const p = await env.DB.prepare("SELECT id FROM permits WHERE id = ?").bind(permitId).first();
+    if (!p) return bad("Permit not found.", 404);
+  }
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET permit_id = ?, updated_at = datetime('now') WHERE id = ?").bind(permitId, jobId).run();
+  if (permitId) await systemNote(env, jobId, user, b.create ? "Permit record started in Permit Progress" : "Linked to a Permit Progress permit");
+  return json({ ok: true, permit_id: permitId });
+}
+
+/* ------------------------------------------------------------------ pipeline & schedule */
+
+async function pipeline(env, url) {
+  const where = ["j.active = 1", "j.status IN ('Quote','Work Order')", "j.queue_id IS NOT NULL"], bind = [];
+  if (intOrNull(url.searchParams.get("category"))) { where.push("j.category_id = ?"); bind.push(+url.searchParams.get("category")); }
+  const rows = await env.CRM_DB.prepare(`${JOB_SELECT} WHERE ${where.join(" AND ")} ORDER BY j.queue_until IS NULL, j.queue_until, j.updated_at DESC LIMIT 1500`).bind(...bind).all();
+  return json({ jobs: rows.results });
+}
+
+async function visitsBetween(env, from, to, staffId) {
+  const rows = await env.CRM_DB.prepare(
+    `SELECT v.id, v.job_id, v.staff_id, v.start_at, v.end_at, v.note, v.checked_in_at, v.checked_out_at,
+       j.job_no, j.status, j.site_address, j.description, j.category_id, c.name AS customer
+     FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+     WHERE v.active = 1 AND v.start_at <= ? AND v.end_at >= ? ${staffId ? "AND v.staff_id = ?" : ""}
+     ORDER BY v.start_at`
+  ).bind(to, from, ...(staffId ? [staffId] : [])).all();
+  return rows.results;
+}
+
+async function schedule(env, url) {
+  const from = url.searchParams.get("from"), to = url.searchParams.get("to");
+  if (!okDate(from) || !okDate(to)) return bad("Pick dates.");
+  return json({ visits: await visitsBetween(env, from + " 00:00:00", to + " 23:59:59") });
+}
+
+async function unscheduled(env, url) {
+  const today = nyNowString().slice(0, 10);
+  const rows = await env.CRM_DB.prepare(
+    `${JOB_SELECT} WHERE j.active = 1 AND j.status = 'Work Order'
+     AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)
+     ORDER BY j.queue_id IS NOT NULL, j.updated_at DESC LIMIT 200`
+  ).bind(today).all();
+  return json({ jobs: rows.results });
+}
+
+async function mySchedule(env, user, url) {
+  const me = await myStaff(env, user);
+  if (!me) return json({ me: null, visits: [], note: "Your login isn't matched to a staff member yet. Ask the office to link it under More → Staff." });
+  const day = okDate(url.searchParams.get("day")) ? url.searchParams.get("day") : nyNowString().slice(0, 10);
+  const days = Math.min(14, intOrNull(url.searchParams.get("days")) || 1);
+  const end = new Date(day + "T12:00:00Z"); end.setUTCDate(end.getUTCDate() + days - 1);
+  return json({ me: { id: me.id, name: me.name }, day, visits: await visitsBetween(env, day + " 00:00:00", end.toISOString().slice(0, 10) + " 23:59:59", me.id) });
+}
+
+async function saveVisit(request, env, user, visitId, jobId) {
+  const b = await readJson(request);
+  let old = null;
+  if (visitId) {
+    old = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(visitId).first();
+    if (!old) return bad("That booking is gone.", 404);
+    jobId = old.job_id;
+  }
+  const start = b.start_at ?? old?.start_at, end = b.end_at ?? old?.end_at;
+  if (!okDateTime(start) || !okDateTime(end)) return bad("Pick a start and end time.");
+  const s = start.length === 16 ? start + ":00" : start, e = end.length === 16 ? end + ":00" : end;
+  if (e <= s) return bad("The end time has to be after the start.");
+  const staffId = "staff_id" in b ? intOrNull(b.staff_id) : old?.staff_id;
+  if (!staffId) return bad("Pick who's doing it.");
+  const note = "note" in b ? nn(b.note, 1000) : old?.note ?? null;
+  const job = await env.CRM_DB.prepare("SELECT id, job_no, sm8_uuid, status FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  // Clash check (warn, don't block: two-person jobs are normal).
+  const clash = await env.CRM_DB.prepare(
+    `SELECT v.start_at, v.end_at, j.job_no FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id
+     WHERE v.active = 1 AND v.staff_id = ? AND v.start_at < ? AND v.end_at > ? AND v.id <> ? LIMIT 1`
+  ).bind(staffId, e, s, visitId || -1).first();
+  let id = visitId;
+  if (visitId) {
+    await env.CRM_DB.prepare("UPDATE crm_visits SET staff_id = ?, start_at = ?, end_at = ?, note = ? WHERE id = ?").bind(staffId, s, e, note, visitId).run();
+  } else {
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(jobId, staffId, s, e, note, user.name).run();
+    id = r.meta.last_row_id;
+    // Booking a quote turns it into a work order, like ServiceM8 does.
+    if (job.status === "Quote" && b.make_work_order !== false) {
+      await env.CRM_DB.prepare("UPDATE crm_jobs SET status = 'Work Order', work_order_date = ifnull(work_order_date, ?) WHERE id = ?").bind(s.slice(0, 10), jobId).run();
+      if (job.sm8_uuid) await pushSM8(env, "POST", `job/${job.sm8_uuid}.json`, { status: "Work Order" });
+    }
+  }
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+  const staff = await env.CRM_DB.prepare("SELECT name, sm8_uuid FROM crm_staff WHERE id = ?").bind(staffId).first();
+  await systemNote(env, jobId, user, `${visitId ? "Rescheduled" : "Scheduled"}: ${staff ? staff.name : "staff"}, ${s.slice(0, 16)} – ${e.slice(11, 16)}`);
+  const warnings = [];
+  if (job.sm8_uuid) {
+    const body = { job_uuid: job.sm8_uuid, staff_uuid: staff?.sm8_uuid || "", start_date: s, end_date: e, activity_was_scheduled: 1 };
+    const vrow = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_visits WHERE id = ?").bind(id).first();
+    const r = vrow && vrow.sm8_uuid ? await pushSM8(env, "POST", `jobactivity/${vrow.sm8_uuid}.json`, body) : await pushSM8(env, "POST", "jobactivity.json", body);
+    if (r.uuid && !(vrow && vrow.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_visits SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, id).run();
+    if (r.warning) warnings.push(r.warning);
+  }
+  if (clash) warnings.push(`Heads up: ${staff ? staff.name : "they"} already has job #${clash.job_no} from ${clash.start_at.slice(11, 16)} to ${clash.end_at.slice(11, 16)}.`);
+  return json({ ok: true, id, warnings });
+}
+
+async function deleteVisit(env, user, id) {
+  const v = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(id).first();
+  if (!v) return bad("That booking is gone.", 404);
+  await env.CRM_DB.prepare("UPDATE crm_visits SET active = 0 WHERE id = ?").bind(id).run();
+  await systemNote(env, v.job_id, user, `Removed booking ${v.start_at.slice(0, 16)}`);
+  const warnings = [];
+  if (v.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobactivity/${v.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  return json({ ok: true, warnings });
+}
+
+async function checkInOut(env, user, id, which) {
+  const v = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(id).first();
+  if (!v) return bad("That booking is gone.", 404);
+  if (!isOffice(user)) {
+    const me = await myStaff(env, user);
+    if (!me || me.id !== v.staff_id) return bad("That isn't your booking.", 403);
+  }
+  const now = nyNowString();
+  if (which === "checkin") await env.CRM_DB.prepare("UPDATE crm_visits SET checked_in_at = ? WHERE id = ?").bind(now, id).run();
+  else await env.CRM_DB.prepare("UPDATE crm_visits SET checked_out_at = ?, checked_in_at = ifnull(checked_in_at, ?) WHERE id = ?").bind(now, now, id).run();
+  await systemNote(env, v.job_id, user, which === "checkin" ? `Checked in (${now.slice(11, 16)})` : `Checked out (${now.slice(11, 16)})`);
+  return json({ ok: true, at: now });
+}
+
+/* ------------------------------------------------------------------ customers */
+
+async function listCustomers(env, url) {
+  const q = clean(url.searchParams.get("q"), 100);
+  const where = ["c.active = 1"], bind = [];
+  if (q) {
+    where.push(`(c.name LIKE ? OR c.email LIKE ? OR c.phone LIKE ? OR c.mobile LIKE ? OR c.address LIKE ?
+      OR EXISTS (SELECT 1 FROM crm_customer_contacts x WHERE x.customer_id = c.id AND (x.first || ' ' || ifnull(x.last,'') LIKE ? OR x.email LIKE ? OR x.mobile LIKE ? OR x.phone LIKE ?)))`);
+    for (let i = 0; i < 9; i++) bind.push(`%${q}%`);
+  }
+  const rows = await env.CRM_DB.prepare(
+    `SELECT c.id, c.name, c.email, c.phone, c.mobile, c.address,
+       (SELECT COUNT(*) FROM crm_jobs j WHERE j.customer_id = c.id AND j.active = 1) AS jobs,
+       (SELECT MAX(j.updated_at) FROM crm_jobs j WHERE j.customer_id = c.id) AS last_job
+     FROM crm_customers c WHERE ${where.join(" AND ")} ORDER BY ${q ? "c.name" : "last_job DESC"} LIMIT 150`
+  ).bind(...bind).all();
+  return json({ customers: rows.results });
+}
+
+async function getCustomer(env, id) {
+  const c = await env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(id).first();
+  if (!c) return bad("Customer not found.", 404);
+  delete c.raw;
+  const [contacts, jobs] = await Promise.all([
+    env.CRM_DB.prepare("SELECT * FROM crm_customer_contacts WHERE customer_id = ? AND active = 1 ORDER BY is_primary DESC, id").bind(id).all(),
+    env.CRM_DB.prepare(`${JOB_SELECT} WHERE j.customer_id = ? AND j.active = 1 ORDER BY j.job_no DESC LIMIT 200`).bind(id).all(),
+  ]);
+  return json({ customer: c, contacts: contacts.results, jobs: jobs.results });
+}
+
+async function insertCustomer(env, b, user) {
+  const name = clean(b.name, 160);
+  const email = clean(b.email, 160);
+  if (email && !validEmail(email)) throw new Error("bad email");
+  const r = await env.CRM_DB.prepare(
+    "INSERT INTO crm_customers (name, is_individual, email, phone, mobile, address, billing_address, notes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+  ).bind(name, b.is_individual === false || b.is_individual === 0 ? 0 : 1, nn(email, 160), nn(b.phone, 40), nn(b.mobile, 40), nn(oneLine(b.address, 400), 400),
+    nn(oneLine(b.billing_address || b.address, 400), 400), nn(b.notes, 4000)).run();
+  const id = r.meta.last_row_id;
+  const parts = name.split(/\s+/);
+  const ccr = await env.CRM_DB.prepare("INSERT INTO crm_customer_contacts (customer_id, first, last, email, phone, mobile, type, is_primary) VALUES (?, ?, ?, ?, ?, ?, 'BILLING', 1)")
+    .bind(id, clean(b.first, 80) || parts[0] || null, clean(b.last, 80) || parts.slice(1).join(" ") || null, nn(email, 160), nn(b.phone, 40), nn(b.mobile, 40)).run();
+  let warning = null;
+  if (await syncOn(env)) {
+    const p = await pushSM8(env, "POST", "company.json", { name, address: oneLine(b.address, 400) || "", billing_address: oneLine(b.billing_address || b.address, 400) || "", is_individual: b.is_individual === false ? 0 : 1 });
+    if (p.uuid) {
+      await env.CRM_DB.prepare("UPDATE crm_customers SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, id).run();
+      const pc = await pushSM8(env, "POST", "companycontact.json", { company_uuid: p.uuid, first: clean(b.first, 80) || parts[0] || "", last: clean(b.last, 80) || parts.slice(1).join(" "), email: email || "", phone: clean(b.phone, 40), mobile: clean(b.mobile, 40), type: "BILLING", is_primary_contact: 1 });
+      if (pc.uuid) await env.CRM_DB.prepare("UPDATE crm_customer_contacts SET sm8_uuid = ? WHERE id = ?").bind(pc.uuid, ccr.meta.last_row_id).run();
+    }
+    warning = p.warning || null;
+  }
+  return { id, warning };
+}
+
+async function saveCustomer(request, env, user, id) {
+  const b = await readJson(request);
+  if (!id) {
+    if (!clean(b.name, 160)) return bad("Enter the customer's name.");
+    try { const r = await insertCustomer(env, b, user); return json({ ok: true, id: r.id, warnings: r.warning ? [r.warning] : [] }); }
+    catch { return bad("That email address doesn't look right."); }
+  }
+  const c = await env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(id).first();
+  if (!c) return bad("Customer not found.", 404);
+  const v = {};
+  if ("name" in b) { v.name = clean(b.name, 160); if (!v.name) return bad("Enter the customer's name."); }
+  if ("email" in b) { const e = clean(b.email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); v.email = e || null; }
+  for (const k of ["phone", "mobile"]) if (k in b) v[k] = nn(b[k], 40);
+  for (const k of ["address", "billing_address"]) if (k in b) v[k] = nn(oneLine(b[k], 400), 400);
+  if ("notes" in b) v.notes = nn(b.notes, 4000);
+  const keys = Object.keys(v);
+  if (keys.length) await env.CRM_DB.prepare(`UPDATE crm_customers SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...keys.map((k) => v[k]), id).run();
+  const warnings = [];
+  if (c.sm8_uuid) {
+    const body = {};
+    if ("name" in v) body.name = v.name;
+    if ("address" in v) body.address = v.address || "";
+    if ("billing_address" in v) body.billing_address = v.billing_address || "";
+    if (Object.keys(body).length) { const r = await pushSM8(env, "POST", `company/${c.sm8_uuid}.json`, body); if (r.warning) warnings.push(r.warning); }
+  }
+  return json({ ok: true, warnings });
+}
+
+/* ------------------------------------------------------------------ staff & settings */
+
+async function saveStaff(request, env, id) {
+  const b = await readJson(request);
+  const v = {};
+  if ("name" in b) { v.name = clean(b.name, 120); if (!v.name) return bad("Enter a name."); }
+  if ("email" in b) v.email = nn(b.email, 160);
+  if ("mobile" in b) v.mobile = nn(b.mobile, 40);
+  if ("job_title" in b) v.job_title = nn(b.job_title, 80);
+  if ("color" in b) v.color = /^#[0-9a-f]{6}$/i.test(b.color || "") ? b.color : null;
+  if ("user_id" in b) v.user_id = intOrNull(b.user_id);
+  if ("on_schedule" in b) v.on_schedule = b.on_schedule ? 1 : 0;
+  if ("active" in b) v.active = b.active ? 1 : 0;
+  if (!id) {
+    if (!v.name) return bad("Enter a name.");
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_staff (name, email, mobile, job_title, color, user_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(v.name, v.email || null, v.mobile || null, v.job_title || null, v.color || PALETTE[Math.floor(Math.random() * PALETTE.length)], v.user_id || null).run();
+    return json({ ok: true, id: r.meta.last_row_id });
+  }
+  const keys = Object.keys(v);
+  if (keys.length) await env.CRM_DB.prepare(`UPDATE crm_staff SET ${keys.map((k) => `${k} = ?`).join(", ")} WHERE id = ?`).bind(...keys.map((k) => v[k]), id).run();
+  return json({ ok: true });
+}
+
+async function saveSettings(request, env) {
+  const b = await readJson(request);
+  if (b.mode === "sync" || b.mode === "standalone") await setSetting(env, "mode", b.mode);
+  return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ import from ServiceM8 */
+
+async function importStatus(env) {
+  const counts = {};
+  for (const [k, t] of [["staff", "crm_staff"], ["customers", "crm_customers"], ["jobs", "crm_jobs"], ["visits", "crm_visits"], ["notes", "crm_notes"], ["files", "crm_files"]])
+    counts[k] = (await env.CRM_DB.prepare(`SELECT COUNT(*) n FROM ${t}`).first()).n;
+  const s = Object.fromEntries((await env.CRM_DB.prepare("SELECT key, value FROM crm_settings").all()).results.map((r) => [r.key, r.value]));
+  return json({ resources: RESOURCES.map((r) => ({ id: r, label: RES_LABEL[r] })), counts, mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null, sm8_connected: !!env.SERVICEM8_API_KEY });
+}
+
+// One page (up to 1,000 records) of one ServiceM8 resource. The app calls this repeatedly,
+// following next_cursor, then moves on to the next resource. Upserts by ServiceM8 uuid.
+async function importStep(request, env) {
+  if (!env.SERVICEM8_API_KEY) return bad("ServiceM8 isn't connected (SERVICEM8_API_KEY missing).", 503);
+  const b = await readJson(request);
+  if (!RESOURCES.includes(b.resource)) return bad("Unknown resource.");
+  const cursor = /^[0-9a-f-]{8,40}$|^-1$/i.test(String(b.cursor || "-1")) ? String(b.cursor || "-1") : "-1";
+  const since = b.since && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(b.since) ? b.since : null;
+  const r = await importPage(env, b.resource, cursor, since);
+  if (b.resource === RESOURCES[RESOURCES.length - 1] && !r.next_cursor) {
+    await setSetting(env, "imported_at", nyNowString());
+    await setSetting(env, "last_sync", nyNowString());
+    await setSetting(env, "sync_since", r.max_edit || (await getSetting(env, "sync_since")) || null);
+  }
+  return json(r);
+}
+
+async function importPage(env, resource, cursor, since) {
+  const filters = [];
+  if (resource === "note" || resource === "attachment") filters.push("related_object eq 'job'");
+  if (resource === "jobactivity") filters.push("activity_was_scheduled eq 1");
+  if (since) filters.push(`edit_date gt '${since}'`);
+  const qs = `cursor=${encodeURIComponent(cursor)}${filters.length ? "&%24filter=" + encodeURIComponent(filters.join(" and ")) : ""}`;
+  const res = await sm8(env, "GET", `${resource}.json?${qs}`);
+  const next = res.headers.get("x-next-cursor");
+  const rows = await res.json();
+  const list = Array.isArray(rows) ? rows : [];
+  const stmts = [];
+  const D = env.CRM_DB;
+  const sub = (table) => `(SELECT id FROM ${table} WHERE sm8_uuid = ?)`;
+  let maxEdit = null;
+  const takeEdit = (x) => { if (x.edit_date && (!maxEdit || x.edit_date > maxEdit)) maxEdit = x.edit_date; };
+  let i = 0;
+  for (const x of list) {
+    if (!x || !x.uuid) continue;
+    takeEdit(x);
+    const active = x.active === 0 || x.active === "0" ? 0 : 1;
+    switch (resource) {
+      case "staff": {
+        const name = fullName(x) || x.email || "Staff";
+        stmts.push(D.prepare(`INSERT INTO crm_staff (sm8_uuid, name, email, mobile, job_title, color, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, email=excluded.email, mobile=excluded.mobile, job_title=excluded.job_title, active=excluded.active, raw=excluded.raw`)
+          .bind(x.uuid, name, x.email || null, x.mobile || null, x.job_title || null, PALETTE[(i++) % PALETTE.length], active, JSON.stringify(x)));
+        break;
+      }
+      case "category":
+        stmts.push(D.prepare(`INSERT INTO crm_categories (sm8_uuid, name, color, active) VALUES (?, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active`).bind(x.uuid, x.name || "Category", x.colour || x.color || null, active));
+        break;
+      case "badge":
+        stmts.push(D.prepare(`INSERT INTO crm_badges (sm8_uuid, name, active) VALUES (?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active`).bind(x.uuid, x.name || "Badge", active));
+        break;
+      case "queue":
+        stmts.push(D.prepare(`INSERT INTO crm_queues (sm8_uuid, name, requires_assignment, default_days, active) VALUES (?, ?, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, requires_assignment=excluded.requires_assignment, default_days=excluded.default_days, active=excluded.active`)
+          .bind(x.uuid, x.name || "Queue", x.requires_assignment == 1 ? 1 : 0, intOrNull(x.default_timeframe), active));
+        break;
+      case "jobtemplate":
+        stmts.push(D.prepare(`INSERT INTO crm_templates (sm8_uuid, name, category_id, description, active, raw) VALUES (?, ?, ${sub("crm_categories")}, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, category_id=excluded.category_id, description=excluded.description, active=excluded.active, raw=excluded.raw`)
+          .bind(x.uuid, x.name || "Template", x.category_uuid || "", x.job_description || x.description || null, active, JSON.stringify(x)));
+        break;
+      case "company":
+        stmts.push(D.prepare(`INSERT INTO crm_customers (sm8_uuid, name, is_individual, email, phone, address, billing_address, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, is_individual=excluded.is_individual, email=ifnull(excluded.email, crm_customers.email),
+            phone=ifnull(excluded.phone, crm_customers.phone), address=excluded.address, billing_address=excluded.billing_address, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')`)
+          .bind(x.uuid, x.name || "Customer", x.is_individual == 0 ? 0 : 1, x.email || null, x.phone || null, oneLine(x.address, 400) || null, oneLine(x.billing_address, 400) || null, active, JSON.stringify(x)));
+        break;
+      case "companycontact":
+        stmts.push(D.prepare(`INSERT INTO crm_customer_contacts (sm8_uuid, customer_id, first, last, email, phone, mobile, type, is_primary, active)
+          SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ? FROM crm_customers WHERE sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET customer_id=excluded.customer_id, first=excluded.first, last=excluded.last, email=excluded.email, phone=excluded.phone,
+            mobile=excluded.mobile, type=excluded.type, is_primary=excluded.is_primary, active=excluded.active`)
+          .bind(x.uuid, x.first || null, x.last || null, x.email || null, x.phone || null, x.mobile || null, x.type || null, x.is_primary_contact == 1 ? 1 : 0, active, x.company_uuid || ""));
+        if (active && (x.email || x.mobile || x.phone))
+          stmts.push(D.prepare(`UPDATE crm_customers SET email = ifnull(email, ?), phone = ifnull(phone, ?), mobile = ifnull(mobile, ?) WHERE sm8_uuid = ?`)
+            .bind(x.email || null, x.phone || null, x.mobile || null, x.company_uuid || ""));
+        break;
+      case "job": {
+        let badges = [];
+        try { badges = JSON.parse(x.badges || "[]"); } catch {}
+        const raw = { ...x }; // keep everything ServiceM8 had
+        stmts.push(D.prepare(`INSERT INTO crm_jobs (sm8_uuid, job_no, customer_id, status, category_id, site_address, billing_address, lat, lng, description, work_done, po_number,
+            queue_id, queue_staff_id, queue_until, job_date, quote_date, work_order_date, completion_date, total, quote_sent, invoice_sent, paid, active, sm8_edit_date, raw, updated_at)
+          VALUES (?, ?, ${sub("crm_customers")}, ?, ${sub("crm_categories")}, ?, ?, ?, ?, ?, ?, ?, ${sub("crm_queues")}, ${sub("crm_staff")}, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ifnull(?, datetime('now')))
+          ON CONFLICT(sm8_uuid) DO UPDATE SET job_no=excluded.job_no, customer_id=excluded.customer_id, status=excluded.status, category_id=excluded.category_id,
+            site_address=excluded.site_address, billing_address=excluded.billing_address, lat=excluded.lat, lng=excluded.lng, description=excluded.description,
+            work_done=excluded.work_done, po_number=excluded.po_number, queue_id=excluded.queue_id, queue_staff_id=excluded.queue_staff_id, queue_until=excluded.queue_until,
+            job_date=excluded.job_date, quote_date=excluded.quote_date, work_order_date=excluded.work_order_date, completion_date=excluded.completion_date,
+            total=excluded.total, quote_sent=excluded.quote_sent, invoice_sent=excluded.invoice_sent, paid=excluded.paid, active=excluded.active,
+            sm8_edit_date=excluded.sm8_edit_date, raw=excluded.raw, updated_at=excluded.updated_at`)
+          .bind(x.uuid, intOrNull(x.generated_job_id), x.company_uuid || "", STATUSES.includes(x.status) ? x.status : (x.status || "Quote"), x.category_uuid || "",
+            oneLine(x.job_address, 400) || null, oneLine(x.billing_address, 400) || null, numOrNull(x.lat), numOrNull(x.lng), x.job_description || null, x.work_done_description || null,
+            x.purchase_order_number || null, x.queue_uuid || "", x.queue_assigned_staff_uuid || "", sm8Date(x.queue_expiry_date) ? String(x.queue_expiry_date).slice(0, 10) : null,
+            sm8Date(x.date) ? String(x.date).slice(0, 10) : null, sm8Date(x.quote_date) ? String(x.quote_date).slice(0, 10) : null,
+            sm8Date(x.work_order_date) ? String(x.work_order_date).slice(0, 10) : null, sm8Date(x.completion_date) ? String(x.completion_date).slice(0, 10) : null,
+            numOrNull(x.total_invoice_amount), x.quote_sent == 1 || x.quote_sent === true ? 1 : 0, x.invoice_sent == 1 || x.invoice_sent === true ? 1 : 0,
+            x.payment_processed == 1 || x.payment_processed === true ? 1 : 0, active, x.edit_date || null, JSON.stringify(raw), sm8Date(x.edit_date)));
+        stmts.push(D.prepare(`DELETE FROM crm_job_badges WHERE job_id = ${sub("crm_jobs")}`).bind(x.uuid));
+        for (const bu of Array.isArray(badges) ? badges : [])
+          stmts.push(D.prepare(`INSERT OR IGNORE INTO crm_job_badges (job_id, badge_id) SELECT j.id, b.id FROM crm_jobs j, crm_badges b WHERE j.sm8_uuid = ? AND b.sm8_uuid = ?`).bind(x.uuid, String(bu)));
+        break;
+      }
+      case "jobcontact":
+        stmts.push(D.prepare(`INSERT INTO crm_job_contacts (sm8_uuid, job_id, type, first, last, email, phone, mobile, active)
+          SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM crm_jobs WHERE sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, type=excluded.type, first=excluded.first, last=excluded.last, email=excluded.email,
+            phone=excluded.phone, mobile=excluded.mobile, active=excluded.active`)
+          .bind(x.uuid, (x.type || "JOB").toUpperCase(), x.first || null, x.last || null, x.email || null, x.phone || null, x.mobile || null, active, x.job_uuid || ""));
+        break;
+      case "jobactivity":
+        if (!(x.activity_was_scheduled == 1) || !sm8Date(x.start_date) || !sm8Date(x.end_date)) break;
+        stmts.push(D.prepare(`INSERT INTO crm_visits (sm8_uuid, job_id, staff_id, start_at, end_at, active, created_by)
+          SELECT ?, j.id, ${sub("crm_staff")}, ?, ?, ?, 'ServiceM8' FROM crm_jobs j WHERE j.sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, staff_id=excluded.staff_id, start_at=excluded.start_at, end_at=excluded.end_at, active=excluded.active`)
+          .bind(x.uuid, x.staff_uuid || "", String(x.start_date).slice(0, 19), String(x.end_date).slice(0, 19), active, x.job_uuid || ""));
+        break;
+      case "note":
+        if (!active || !x.note) break;
+        stmts.push(D.prepare(`INSERT INTO crm_notes (sm8_uuid, job_id, body, author, kind, created_at)
+          SELECT ?, id, ?, 'ServiceM8', 'sm8', ? FROM crm_jobs WHERE sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET body=excluded.body`)
+          .bind(x.uuid, String(x.note).slice(0, 20000), sm8Date(x.create_date) || sm8Date(x.edit_date) || nyNowString(), x.related_object_uuid || ""));
+        break;
+      case "attachment": {
+        if (!active) break;
+        const nm = x.attachment_name || "attachment";
+        const ext = String(x.file_type || "").replace(/^\./, "").toLowerCase();
+        const name = ext && !nm.toLowerCase().endsWith("." + ext) ? `${nm}.${ext}` : nm;
+        stmts.push(D.prepare(`INSERT INTO crm_files (sm8_uuid, job_id, name, mime, uploaded_by, created_at)
+          SELECT ?, id, ?, ?, 'ServiceM8', ? FROM crm_jobs WHERE sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name`)
+          .bind(x.uuid, safeName(name), MIME[ext] || null, sm8Date(x.timestamp) || nyNowString(), x.related_object_uuid || ""));
+        break;
+      }
+    }
+  }
+  await runBatches(env, stmts);
+  return { resource, count: list.length, next_cursor: next || null, max_edit: maxEdit };
+}
+
+// Pull in everything changed in ServiceM8 since the last sync (cron, hourly, while mode = sync).
+export async function syncChanges(env) {
+  if (!env.CRM_DB || !(await syncOn(env))) return { skipped: true };
+  if (!(await getSetting(env, "imported_at"))) return { skipped: true, reason: "not imported yet" };
+  const since = await getSetting(env, "sync_since");
+  if (!since) return { skipped: true, reason: "no sync point" };
+  const started = Date.now();
+  let newest = since;
+  const out = {};
+  for (const res of RESOURCES) {
+    let cursor = "-1", n = 0, pages = 0;
+    do {
+      const r = await importPage(env, res, cursor, since);
+      n += r.count; cursor = r.next_cursor; pages++;
+      if (r.max_edit && r.max_edit > newest) newest = r.max_edit;
+    } while (cursor && pages < 20 && Date.now() - started < 25000);
+    out[res] = n;
+  }
+  await setSetting(env, "sync_since", newest);
+  await setSetting(env, "last_sync", nyNowString());
+  return { ok: true, since, changed: out };
+}

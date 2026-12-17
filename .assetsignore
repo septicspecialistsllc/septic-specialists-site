@@ -12,3 +12,5 @@ SETUP.md
 .gitignore
 .dev.vars
 permits-db
+crm-db
+inventory-db

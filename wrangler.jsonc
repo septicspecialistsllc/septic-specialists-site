@@ -10,18 +10,23 @@
   },
   "observability": { "enabled": true },
   // Appointment reminders: 6pm and 6:30am Jacksonville time (both EST and EDT hours listed; the code checks the local hour).
-  "triggers": { "crons": ["0 22,23 * * *", "30 10,11 * * *"] },
+  // Plus hourly at :15, the CRM pulls in ServiceM8 changes while both run side by side.
+  "triggers": { "crons": ["0 22,23 * * *", "30 10,11 * * *", "15 * * * *"] },
   // Permit Progress app (/permits): permit records. Schema in permits-db/schema.sql.
   "d1_databases": [
     { "binding": "DB", "database_name": "septic-permits", "database_id": "07e7799a-0078-45ba-b9ff-543798b4c7d9" },
     // Inventory app (/inventory). Schema in inventory-db/schema.sql.
-    { "binding": "INV_DB", "database_name": "septic-inventory", "database_id": "b9607686-b3a1-4e62-a428-9ead547e430e" }
+    { "binding": "INV_DB", "database_name": "septic-inventory", "database_id": "b9607686-b3a1-4e62-a428-9ead547e430e" },
+    // CRM (/crm) that replaces ServiceM8. Schema in crm-db/schema.sql.
+    { "binding": "CRM_DB", "database_name": "septic-crm", "database_id": "6eec144b-da52-44ee-881c-2405e3f6c79a" }
   ],
   // Uploaded permit documents (Permit Progress app).
   "r2_buckets": [
     { "binding": "DOCS", "bucket_name": "permits" },
     // Inventory item photos.
-    { "binding": "INV_PHOTOS", "bucket_name": "inventory-photos" }
+    { "binding": "INV_PHOTOS", "bucket_name": "inventory-photos" },
+    // CRM job files and photos.
+    { "binding": "CRM_FILES", "bucket_name": "crm-files" }
   ],
   // keep variables set in the Cloudflare dashboard when deploying
   "keep_vars": true

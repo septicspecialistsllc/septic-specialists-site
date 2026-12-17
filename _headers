@@ -16,3 +16,6 @@
 /permits/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-cache
+/crm/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache
