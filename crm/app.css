@@ -289,3 +289,20 @@ main.wide{width:min(1500px,100%)}
 .iconbtn svg{width:20px;height:20px}
 .lane{background-size:calc(100%/11) 100%}
 .drow .who{align-items:flex-start;padding-top:18px}
+.stsel{display:flex;align-items:center;gap:10px;margin-bottom:14px}
+.stsel label.f{margin:0}
+.stsel select{max-width:260px;font-weight:800}
+.stsel select.st-quote{background:var(--water-soft);color:var(--water)}
+.stsel select.st-work-order{background:var(--amber-soft);color:var(--amber)}
+.stsel select.st-completed{background:var(--lime-soft);color:var(--forest-2)}
+.stsel select.st-unsuccessful{background:#F1F1F1;color:#666}
+table.t .n,table.t th.n{text-align:right;white-space:nowrap}
+table.t tr.click{cursor:pointer}
+table.t tr.click:hover td{background:var(--lime-soft)}
+.card.inv h3 .pill{font-family:Archivo;font-size:.72rem}
+table.tots{margin-top:6px;margin-left:auto;max-width:360px}
+table.tots td{border-top:0;padding:4px 6px}
+table.tots tr.big td{font-weight:800;font-size:1.05rem;color:var(--forest);border-top:2px solid var(--line);padding-top:8px}
+table.tots tr.owe td{color:var(--red)}
+.invbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+a.chip{text-decoration:none}

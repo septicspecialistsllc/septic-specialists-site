@@ -45,6 +45,7 @@
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
     jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
     board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>',
+    money: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/><path d="M10 9h2"/></svg>',
     cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
     people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3.5 5.5"/></svg>',
     more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
@@ -112,9 +113,9 @@
   function shell(active, inner, { wide } = {}) {
     const office = isOffice();
     const nav = office
-      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/pipeline", "pipeline", "Pipeline", I.board], ["#/schedule", "schedule", "Schedule", I.cal], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
+      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
       : [["#/", "home", "My jobs", I.jobs], ["#/more", "more", "More", I.more]];
-    const tabs = office ? nav.filter((n) => n[1] !== "customers") : nav;
+    const tabs = office ? nav.filter((n) => n[1] !== "customers").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
       <div class="apps"><a href="/portal/">All apps</a><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
@@ -173,37 +174,35 @@
     if (!isOffice()) return showMy();
     $app.innerHTML = shell("home", loading());
     const d = await api("/home");
-    const sc = d.status_counts || {};
-    const qc = (d.queue_counts || []).map((r) => ({ ...r, q: queueOf(r.queue_id) })).filter((r) => r.q);
-    const importNote = !S.meta.imported_at && isAdmin()
+    const inv = d.invoicing || { ready: 0, unpaid: 0, owed: 0, quotes_to_send: 0 };
+        const importNote = !S.meta.imported_at && isAdmin()
       ? `<div class="note-info" style="margin-bottom:14px"><b>Start here:</b> bring your ServiceM8 customers, jobs and schedule in. <a href="#/import">Import from ServiceM8 →</a></div>` : "";
     $app.innerHTML = shell("home", `${importNote}
       <div class="pagehead"><h1>Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, ${esc(S.me.name.split(" ")[0])}</h1><div class="grow"></div>
         <button class="btn primary" data-new>${I.plus} New job</button></div>
       <div class="kpis">
-        <a class="kpi" href="#/jobs?status=Quote"><b>${sc.Quote || 0}</b><span>Quotes</span></a>
-        <a class="kpi" href="#/jobs?status=Work%20Order"><b>${sc["Work Order"] || 0}</b><span>Work orders</span></a>
-        <a class="kpi ${d.unscheduled_work_orders ? "warn" : ""}" href="#/schedule"><b>${d.unscheduled_work_orders}</b><span>To schedule</span></a>
-        <a class="kpi" href="#/schedule"><b>${d.today_visits.length}</b><span>Visits today</span></a>
+        <a class="kpi ${d.unscheduled_work_orders ? "warn" : ""}" href="#/dispatch"><b>${d.unscheduled_work_orders}</b><span>To schedule</span></a>
+        <a class="kpi" href="#/dispatch"><b>${d.today_visits.length}</b><span>Visits today</span></a>
+        <a class="kpi ${inv.ready ? "warn" : ""}" href="#/invoicing?view=ready"><b>${inv.ready}</b><span>Ready to invoice</span></a>
+        <a class="kpi" href="#/invoicing?view=unpaid"><b>${money(inv.owed).replace(/\.00$/, "")}</b><span>Owed (${inv.unpaid} unpaid)</span></a>
       </div>
       <div class="cols"><div>
-        <div class="card"><h3>Today's schedule <span class="count">${d.today_visits.length}</span><a class="btn small ghost act" href="#/schedule">Open schedule</a></h3>
+        <div class="card"><h3>Today's schedule <span class="count">${d.today_visits.length}</span><a class="btn small ghost act" href="#/dispatch">Dispatch board</a></h3>
           ${d.today_visits.length ? d.today_visits.slice(0, 12).map((v) => `<a class="visit" href="#/job/${v.job_id}" style="text-decoration:none;color:inherit">
             <i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
             <div class="when">${hm(v.start_at)}–${hm(v.end_at)} · ${esc(staffName(v.staff_id))}<small>#${esc(v.job_no)} ${esc(v.customer || "")} · ${esc(v.site_address || "")}</small></div>
-            ${v.checked_out_at ? `<span class="pill st-completed">Done</span>` : v.checked_in_at ? `<span class="pill st-work-order">On site</span>` : ""}</a>`).join("") + (d.today_visits.length > 12 ? `<a class="mini" href="#/schedule">+ ${d.today_visits.length - 12} more on the schedule →</a>` : "") : `<div class="none">Nothing booked today.</div>`}
+            ${v.checked_out_at ? `<span class="pill st-completed">Done</span>` : v.checked_in_at ? `<span class="pill st-work-order">On site</span>` : ""}</a>`).join("") + (d.today_visits.length > 12 ? `<a class="mini" href="#/dispatch">+ ${d.today_visits.length - 12} more on the dispatch board →</a>` : "") : `<div class="none">Nothing booked today.</div>`}
         </div>
         <div class="card"><h3>Recently updated</h3><div class="jlist">${(d.recent || []).map(jobRow).join("") || `<div class="none">No jobs yet.</div>`}</div></div>
       </div><div>
-        <div class="card"><h3>Pipeline<a class="btn small ghost act" href="#/pipeline">Open board</a></h3>
-          ${qc.length ? `<table class="t"><tr><th>Queue</th><th>Jobs</th><th>Past due</th></tr>${qc.sort((a, b) => (a.q.sort - b.q.sort) || a.q.name.localeCompare(b.q.name)).map((r) =>
-            `<tr><td><a href="#/jobs?queue=${r.queue_id}">${esc(r.q.name)}</a></td><td><b>${r.n}</b></td><td class="${r.overdue ? "overdue" : ""}">${r.overdue || ""}</td></tr>`).join("")}</table>` : `<div class="none">No jobs in queues.</div>`}
-        </div>
+        <div class="card"><h3>Invoicing<a class="btn small ghost act" href="#/invoicing">Open</a></h3><div class="more">
+          <a class="row" href="#/invoicing?view=ready"><span>Ready to invoice<br><small>Completed jobs not invoiced yet</small></span><b>${inv.ready}</b></a>
+          <a class="row" href="#/invoicing?view=unpaid"><span>Sent, not paid<br><small>${money(inv.owed)} owed</small></span><b>${inv.unpaid}</b></a>
+          <a class="row" href="#/invoicing?view=quotes"><span>Quotes to send</span><b>${inv.quotes_to_send}</b></a>
+        </div></div>
         <div class="card"><h3>Also here</h3><div class="more">
           <a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections, PPI & finals</small></span>›</a>
           <a class="row" href="/inventory/"><span>Inventory<br><small>Materials, job lists, reorders</small></span>›</a>
-          <a class="row" href="#/jobs?unpaid=1"><span>Completed, not paid<br><small>Payment follow-up</small></span>›</a>
-          <a class="row" href="#/jobs?quote_sent=0"><span>Quotes not sent yet</span>›</a>
         </div></div>
       </div></div>
       <button class="btn primary fab" data-new>${I.plus} New job</button>`);
@@ -243,12 +242,11 @@
     if (params.get("quote_sent")) extra.set("quote_sent", "0");
     if (params.get("customer")) extra.set("customer", params.get("customer"));
     try { localStorage.setItem("crmJobsFilter", JSON.stringify(F)); } catch {}
-    const chips = [["open", "Open"], ["Quote", "Quotes"], ["Work Order", "Work orders"], ["Completed", "Completed"], ["Unsuccessful", "Unsuccessful"], ["", "All"]];
+    const chips = [["open", "Open jobs (quote + work order)"], ["Quote", "Quote"], ["Work Order", "Work Order"], ["Completed", "Completed"], ["Unsuccessful", "Unsuccessful"], ["", "All statuses"]];
     $app.innerHTML = shell("jobs", `<div class="pagehead"><h1>Jobs</h1><div class="search"><span>${I.search}</span><input class="i" id="q" placeholder="Job #, name, address, phone, email" value="${esc(F.q)}"></div>
         <button class="btn primary" data-new>${I.plus} New job</button></div>
       ${extra.toString() ? `<div class="note-info">Showing: ${extra.get("unpaid") ? "completed, not paid" : extra.get("quote_sent") ? "quotes not sent yet" : "one customer's jobs"} · <a href="#/jobs">show all</a></div>` : ""}
-      <div class="chips">${chips.map(([v, l]) => `<button class="chip ${F.status === v ? "on" : ""}" data-st="${esc(v)}">${l}</button>`).join("")}</div>
-      <div class="filters"><select class="i" id="fcat">${opts(S.meta.categories.filter((c) => c.active), F.category, "All categories")}</select>
+      <div class="filters"><select class="i" id="fst">${opts(chips.map(([v, l]) => ({ value: v, label: l })), F.status)}</select><select class="i" id="fcat">${opts(S.meta.categories.filter((c) => c.active), F.category, "All categories")}</select>
         <select class="i" id="fq">${opts([{ id: "none", name: "Not in a queue" }, ...S.meta.queues.filter((q) => q.active)], F.queue, "Any queue")}</select>
         <select class="i" id="fb">${opts(S.meta.badges.filter((b) => b.active), F.badge, "Any badge")}</select></div>
       <div id="list">${loading()}</div>
@@ -267,9 +265,8 @@
     };
     let t;
     document.getElementById("q").addEventListener("input", (e) => { F.q = e.target.value; clearTimeout(t); t = setTimeout(load, 250); });
-    $app.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", () => { F.status = b.dataset.st; $app.querySelectorAll("[data-st]").forEach((x) => x.classList.toggle("on", x === b)); load(); save(); }));
     const save = () => { try { localStorage.setItem("crmJobsFilter", JSON.stringify(F)); } catch {} };
-    [["fcat", "category"], ["fq", "queue"], ["fb", "badge"]].forEach(([id, k]) => document.getElementById(id).addEventListener("change", (e) => { F[k] = e.target.value; save(); load(); }));
+    [["fst", "status"], ["fcat", "category"], ["fq", "queue"], ["fb", "badge"]].forEach(([id, k]) => document.getElementById(id).addEventListener("change", (e) => { F[k] = e.target.value; save(); load(); }));
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
     load();
   }
@@ -366,19 +363,20 @@
     $app.innerHTML = shell(isOffice() ? "jobs" : "home", `<a class="back" href="${isOffice() ? "#/jobs" : "#/"}">${I.left} ${isOffice() ? "Jobs" : "My jobs"}</a>
       <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener">${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
         ${edit ? `<button class="btn ghost" data-edit>${I.edit} Edit</button><button class="btn primary" data-book>${I.plus} Schedule</button>` : ""}</div>
-      ${edit ? `<div class="stbar">${S.meta.statuses.map((s) => `<button data-status="${esc(s)}" class="${j.status === s ? "on" : ""}">${esc(s)}</button>`).join("")}</div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(j.status)}</span></p>`}
+      ${edit ? `<div class="stsel"><label class="f" for="status">Status</label><select class="i ${stClass(j.status)}" id="status">${opts(S.meta.statuses, j.status)}</select></div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(j.status)}</span></p>`}
       <div class="cols"><div>
         <div class="card"><h3>Job</h3>
           <div class="body" style="white-space:pre-wrap">${esc(j.description || "No description.")}</div>
           ${j.work_done ? `<label class="f">Work done</label><div style="white-space:pre-wrap">${esc(j.work_done)}</div>` : ""}
-          <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}${j.total ? `<dt>Total</dt><dd>${money(j.total)} ${j.paid ? `<span class="pill st-completed">Paid</span>` : j.invoice_sent ? `<span class="pill st-work-order">Invoiced</span>` : ""}</dd>` : ""}
+          <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
+        ${d.billing ? invoiceCard(j, d.billing) : ""}
         <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}</div>
         <div class="card"><h3>Notes & diary</h3>
           <div class="addnote"><textarea class="i" id="note" placeholder="Add a note"></textarea><button class="btn dark" data-note>Add</button></div>${notesHtml}</div>
       </div><div>
-        ${edit ? `<div class="card"><h3>Pipeline</h3>
+        ${edit ? `<div class="card"><h3>Queue & badges</h3>
           <label class="f" style="margin-top:0">Queue</label><select class="i" id="queue">${opts(S.meta.queues.filter((x) => x.active || x.id === j.queue_id), j.queue_id || "", "Not in a queue")}</select>
           <div class="grid2"><div><label class="f">Assigned to</label><select class="i" id="qstaff">${opts(S.meta.staff.filter((s) => s.active), j.queue_staff_id || "", "Nobody")}</select></div>
             <div><label class="f">Due back</label><input class="i ${over ? "overdue" : ""}" id="quntil" type="date" value="${esc(j.queue_until || "")}"></div></div>
@@ -393,7 +391,8 @@
 
     const reload = () => showJob(id);
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
-    $app.querySelectorAll("[data-status]").forEach((b) => b.addEventListener("click", () => { if (b.dataset.status !== j.status) patch({ status: b.dataset.status }, `Now ${b.dataset.status}`); }));
+    const stSel = document.getElementById("status");
+    if (stSel) stSel.addEventListener("change", () => { if (stSel.value !== j.status) patch({ status: stSel.value }, `Now ${stSel.value}`); });
     const qs = document.getElementById("queue");
     if (qs) {
       qs.addEventListener("change", () => patch({ queue_id: qs.value || null }, qs.value ? "Moved to " + queueOf(qs.value).name : "Removed from queue"));
@@ -421,6 +420,7 @@
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); reload(); } catch (e) { toast(e.message); }
     }));
+    if (d.billing) wireInvoice(j, d, reload);
     const ed = $app.querySelector("[data-edit]");
     if (ed) ed.addEventListener("click", () => editJob(j, reload));
     $app.querySelectorAll("[data-contact]").forEach((b) => b.addEventListener("click", () => contactSheet(id, d.contacts.find((c) => c.id === +b.dataset.contact), reload)));
@@ -440,13 +440,11 @@
         <div><label class="f">PO #</label><input class="i" name="po_number" value="${esc(j.po_number || "")}"></div></div>
       <label class="f">Job description</label><textarea class="i" name="description" rows="5">${esc(j.description || "")}</textarea>
       <label class="f">Work done</label><textarea class="i" name="work_done" rows="4">${esc(j.work_done || "")}</textarea>
-      <div class="grid2"><div><label class="f">Total</label><input class="i" name="total" inputmode="decimal" value="${esc(j.total ?? "")}"></div><div></div></div>
       <label class="check"><input type="checkbox" name="quote_sent" ${j.quote_sent ? "checked" : ""}> Quote sent</label>
-      <label class="check"><input type="checkbox" name="invoice_sent" ${j.invoice_sent ? "checked" : ""}> Invoice sent</label>
-      <label class="check"><input type="checkbox" name="paid" ${j.paid ? "checked" : ""}> Paid</label>`, {
+      <label class="check"><input type="checkbox" name="invoice_sent" ${j.invoice_sent ? "checked" : ""}> Invoice sent</label>`, {
       wide: true,
       submit: async (f) => {
-        await api(`/jobs/${j.id}`, { method: "PATCH", body: { ...f, category_id: f.category_id || null, quote_sent: !!f.quote_sent, invoice_sent: !!f.invoice_sent, paid: !!f.paid } });
+        await api(`/jobs/${j.id}`, { method: "PATCH", body: { ...f, category_id: f.category_id || null, quote_sent: !!f.quote_sent, invoice_sent: !!f.invoice_sent } });
         toast("Saved"); done();
       },
     });
@@ -464,6 +462,163 @@
         else await api(`/jobs/${jobId}/contacts`, { method: "POST", body: f });
         done();
       },
+    });
+  }
+
+  /* ---------- invoice card on the job page ---------- */
+  const taxName = (id) => { const t = byId(S.meta.tax_rates, id); return t ? `${t.rate}%` : "—"; };
+  function invoiceCard(j, b) {
+    const t = b.totals;
+    const state = j.paid ? `<span class="pill st-completed">Paid</span>` : j.invoice_sent ? `<span class="pill st-work-order">Invoiced ${esc(j.invoice_date || "")}</span>` : j.quote_sent ? `<span class="pill st-quote">Quote sent</span>` : "";
+    return `<div class="card inv"><h3>Quote & invoice ${state}<span class="act" style="display:flex;gap:6px"><button class="btn small ghost" data-item-add>${I.plus} Line</button></span></h3>
+      ${b.items.length ? `<table class="t lines"><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr>
+        ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
+        : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
+      <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
+        <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
+        ${b.payments.map((p) => `<tr data-pay="${p.id}" class="click"><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.note ? " · " + esc(p.note) : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
+        ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
+      <div class="invbtns">
+        <button class="btn small ghost" data-send="quote">Email quote</button>
+        <button class="btn small primary" data-send="invoice">Email invoice</button>
+        <button class="btn small ghost" data-pay-add>Record payment</button>
+        <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
+      </div></div>`;
+  }
+  function itemSheet(j, item, done) {
+    const it = item || { qty: 1 };
+    sheet(item ? "Edit line" : "Add a line", `
+      ${item ? "" : `<label class="f">From your materials</label><div class="search"><span>${I.search}</span><input class="i" data-mat-q placeholder="Search materials (or type your own below)" autocomplete="off"></div><div data-mat-res style="margin-top:6px"></div><input type="hidden" name="material_id">`}
+      <label class="f">Description</label><input class="i" name="name" value="${esc(it.name || "")}" required>
+      <div class="grid2"><div><label class="f">Qty</label><input class="i" name="qty" inputmode="decimal" value="${esc(it.qty ?? 1)}"></div>
+        <div><label class="f">Price each</label><input class="i" name="price" inputmode="decimal" value="${esc(it.price ?? "")}" placeholder="0.00"></div></div>
+      <label class="f">Tax</label><select class="i" name="tax_rate_id">${opts(S.meta.tax_rates.filter((t) => t.active || t.id === it.tax_rate_id).map((t) => ({ id: t.id, name: `${t.name} (${t.rate}%)` })), it.tax_rate_id || "", "No tax")}</select>`, {
+      submitLabel: item ? "Save" : "Add line",
+      extraFoot: item ? `<button type="button" class="btn danger" data-del>${I.trash}</button>` : "",
+      onOpen: (form, close) => {
+        const del = form.querySelector("[data-del]");
+        if (del) del.addEventListener("click", async () => { try { await api(`/items/${item.id}`, { method: "DELETE" }); close(); done(); } catch (e) { toast(e.message); } });
+        const q = form.querySelector("[data-mat-q]"); if (!q) return;
+        const res = form.querySelector("[data-mat-res]"); let t;
+        q.addEventListener("input", () => {
+          clearTimeout(t); if (q.value.trim().length < 2) { res.innerHTML = ""; return; }
+          t = setTimeout(async () => {
+            const d = await api(`/materials?q=${encodeURIComponent(q.value.trim())}`);
+            res.innerHTML = d.materials.slice(0, 8).map((m) => `<button type="button" class="chip" data-m="${m.id}" style="margin:0 6px 6px 0">${esc(m.name)} · ${money(m.price)}</button>`).join("") || `<span class="mini">No match — type it below.</span>`;
+            res.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
+              const m = d.materials.find((x) => x.id === +b.dataset.m);
+              form.querySelector("[name=material_id]").value = m.id; form.querySelector("[name=name]").value = m.name;
+              form.querySelector("[name=price]").value = m.price ?? ""; form.querySelector("[name=tax_rate_id]").value = m.tax_rate_id || "";
+              res.innerHTML = `<span class="pill st-completed">✓ ${esc(m.name)}</span>`; form.querySelector("[name=qty]").focus();
+            }));
+          }, 200);
+        });
+      },
+      submit: async (f) => {
+        const body = { name: f.name, qty: f.qty, price: f.price, tax_rate_id: f.tax_rate_id || null };
+        if (f.material_id) body.material_id = f.material_id;
+        if (item) await api(`/items/${item.id}`, { method: "PATCH", body }); else await api(`/jobs/${j.id}/items`, { method: "POST", body });
+        done();
+      },
+    });
+  }
+  function wireInvoice(j, d, reload) {
+    const b = d.billing;
+    const card = $app.querySelector(".card.inv"); if (!card) return;
+    card.querySelector("[data-item-add]").addEventListener("click", () => itemSheet(j, null, reload));
+    card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload)));
+    card.querySelectorAll("[data-pay]").forEach((r) => r.addEventListener("click", () => {
+      const p = b.payments.find((x) => x.id === +r.dataset.pay);
+      sheet("Remove payment?", `<p>${money(p.amount)} · ${esc(p.method || "")} · ${esc(p.paid_at)}${p.recorded_by ? ` · recorded by ${esc(p.recorded_by)}` : ""}</p>`, {
+        submitLabel: "Remove payment", danger: true, submit: async () => { await api(`/payments/${p.id}`, { method: "DELETE" }); reload(); } });
+    }));
+    card.querySelector("[data-pay-add]").addEventListener("click", () => sheet("Record payment", `
+      <div class="grid2"><div><label class="f">Amount</label><input class="i" name="amount" inputmode="decimal" value="${b.totals.balance > 0 ? b.totals.balance.toFixed(2) : ""}" required></div>
+        <div><label class="f">Date</label><input class="i" type="date" name="paid_at" value="${esc(today())}"></div></div>
+      <label class="f">Method</label><select class="i" name="method">${opts(S.meta.pay_methods, "Check")}</select>
+      <label class="f">Note</label><input class="i" name="note" placeholder="Check #, last 4 of card, etc.">`, {
+      submitLabel: "Save payment", submit: async (f) => { const r = await api(`/jobs/${j.id}/payments`, { method: "POST", body: f }); toast(r.totals.balance <= 0.005 ? "Paid in full" : `Saved · ${money(r.totals.balance)} still owed`); reload(); } }));
+    card.querySelectorAll("[data-send]").forEach((btn) => btn.addEventListener("click", () => {
+      const type = btn.dataset.send;
+      const billing = d.contacts.find((c) => c.type === "BILLING") || d.contacts[0] || {};
+      const to = billing.email || (d.customer && d.customer.email) || "";
+      sheet(type === "quote" ? `Email quote #${j.job_no}` : `Email invoice #${j.job_no}`, `
+        <label class="f">To</label><input class="i" name="to" type="email" value="${esc(to)}" required>
+        <label class="f">Message (optional)</label><textarea class="i" name="message" placeholder="${type === "quote" ? "Thanks for choosing Septic Specialists. Here's your quote for the work we discussed." : "Thank you for your business. Here's your invoice for the work we completed."}"></textarea>
+        <label class="check"><input type="checkbox" name="copy_me" checked> Send me a copy</label>
+        <p class="mini">They get an email with a button to view the ${type} (they can print it or save it as a PDF). Total: <b>${money(b.totals.total)}</b>.
+          <a href="/api/crm/jobs/${j.id}/doc?type=${type}" target="_blank" rel="noopener">Preview</a></p>`, {
+        submitLabel: "Send", submit: async (f) => { await api(`/jobs/${j.id}/send`, { method: "POST", body: { type, to: f.to, message: f.message, copy_me: !!f.copy_me } }); toast(`${type === "quote" ? "Quote" : "Invoice"} sent`); reload(); } });
+    }));
+  }
+
+  /* ---------- invoicing ---------- */
+  async function showInvoicing(params) {
+    const views = [["ready", "Ready to invoice"], ["unpaid", "Sent, not paid"], ["paid", "Paid"], ["quotes", "Quotes to send"]];
+    const view = params.get("view") || S.invView || "ready"; S.invView = view;
+    $app.innerHTML = shell("invoicing", `<div class="pagehead"><h1>Invoicing</h1><div class="search"><span>${I.search}</span><input class="i" id="q" placeholder="Job #, customer or address"></div></div>
+      <div class="chips">${views.map(([v, l]) => `<a class="chip ${view === v ? "on" : ""}" href="#/invoicing?view=${v}">${l}</a>`).join("")}</div>
+      <div id="list">${loading()}</div>`);
+    const load = async (q = "") => {
+      const d = await api(`/invoicing?view=${view}${q ? "&q=" + encodeURIComponent(q) : ""}`);
+      const box = document.getElementById("list"); if (!box) return;
+      const label = { ready: "to invoice", unpaid: "owed", paid: "collected (shown)", quotes: "quoted" }[view];
+      box.innerHTML = d.jobs.length ? `<p class="mini" style="margin-bottom:8px"><b>${d.jobs.length}</b> job${d.jobs.length === 1 ? "" : "s"} · <b>${money(d.sum)}</b> ${label}</p>
+        <div class="jlist two">${d.jobs.map((j) => `<a class="jr" href="#/job/${j.id}"><div class="no">#${esc(j.job_no ?? "")}</div><div class="bd"><div class="nm">${esc(j.customer || "No customer")}</div>
+          <div class="sub">${esc(j.site_address || "")}</div>
+          <div class="sub">${view === "unpaid" ? `Invoiced ${esc(j.invoice_date || "")}` : view === "ready" ? `Completed ${esc(j.completion_date || "")}` : view === "quotes" ? `Quote ${esc(j.quote_date || "")}` : ""}${j.items ? ` · ${j.items} line${j.items === 1 ? "" : "s"}` : " · no line items"}</div></div>
+          <div class="rt"><b style="font-size:1rem;color:var(--forest)">${money(view === "unpaid" ? (j.total || 0) - (j.amount_paid || 0) : j.total || 0)}</b>${view === "unpaid" && j.amount_paid ? `<span>of ${money(j.total)}</span>` : ""}</div></a>`).join("")}</div>`
+        : `<div class="empty">${{ ready: "Nothing waiting to be invoiced.", unpaid: "Nothing outstanding. 🎉", paid: "No paid jobs yet.", quotes: "No quotes waiting to be sent." }[view]}</div>`;
+    };
+    let t; document.getElementById("q").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => load(e.target.value.trim()), 250); });
+    load();
+  }
+
+  /* ---------- materials (price list) ---------- */
+  async function showMaterials() {
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Materials</h1><div class="search"><span>${I.search}</span><input class="i" id="q" placeholder="Name or item #"></div>
+      <button class="btn primary" data-new>${I.plus} Add</button></div>
+      <p class="mini" style="margin:-6px 0 10px">Your price list. Pick from it when adding lines to a quote or invoice.${isAdmin() ? ` To bring in your ServiceM8 price list, use <a href="#/import">Import from ServiceM8</a>.` : ""}</p>
+      <div class="card" id="list">${loading()}</div>`);
+    let rows = [];
+    const load = async (q = "") => {
+      rows = (await api(`/materials?all=1${q ? "&q=" + encodeURIComponent(q) : ""}`)).materials;
+      document.getElementById("list").innerHTML = rows.length ? `<table class="t"><tr><th>Name</th><th>Item #</th><th class="n">Price</th><th class="n">Cost</th><th>Tax</th></tr>
+        ${rows.map((m) => `<tr class="click" data-m="${m.id}" style="${m.active ? "" : "opacity:.5"}"><td><b>${esc(m.name)}</b>${m.description ? `<div class="mini">${esc(m.description.slice(0, 90))}</div>` : ""}</td>
+          <td class="mini">${esc(m.item_number || "")}</td><td class="n">${money(m.price)}</td><td class="n mini">${m.cost !== null ? money(m.cost) : ""}</td><td class="mini">${m.tax_rate !== null && m.tax_rate !== undefined ? esc(m.tax_rate) + "%" : "—"}</td></tr>`).join("")}</table>`
+        : `<div class="empty">No materials yet.</div>`;
+      document.querySelectorAll("[data-m]").forEach((r) => r.addEventListener("click", () => edit(rows.find((x) => x.id === +r.dataset.m))));
+    };
+    const edit = (m) => {
+      m = m || { active: 1 };
+      sheet(m.id ? "Edit material" : "Add material", `
+        <label class="f">Name</label><input class="i" name="name" value="${esc(m.name || "")}" required>
+        <div class="grid2"><div><label class="f">Item #</label><input class="i" name="item_number" value="${esc(m.item_number || "")}"></div>
+          <div><label class="f">Tax</label><select class="i" name="tax_rate_id">${opts(S.meta.tax_rates.filter((t) => t.active || t.id === m.tax_rate_id).map((t) => ({ id: t.id, name: `${t.name} (${t.rate}%)` })), m.tax_rate_id || "", "No tax")}</select></div></div>
+        <div class="grid2"><div><label class="f">Sell price</label><input class="i" name="price" inputmode="decimal" value="${esc(m.price ?? "")}"></div>
+          <div><label class="f">Cost</label><input class="i" name="cost" inputmode="decimal" value="${esc(m.cost ?? "")}"></div></div>
+        <label class="f">Description</label><textarea class="i" name="description">${esc(m.description || "")}</textarea>
+        <label class="check"><input type="checkbox" name="active" ${m.active ? "checked" : ""}> Active</label>`, {
+        submit: async (f) => {
+          const body = { ...f, active: !!f.active, tax_rate_id: f.tax_rate_id || null };
+          if (m.id) await api(`/materials/${m.id}`, { method: "PATCH", body }); else await api("/materials", { method: "POST", body });
+          load(document.getElementById("q").value.trim());
+        },
+      });
+    };
+    let t; document.getElementById("q").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => load(e.target.value.trim()), 250); });
+    $app.querySelector("[data-new]").addEventListener("click", () => edit(null));
+    load();
+  }
+
+  function showWording() {
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Quote & invoice wording</h1></div>
+      <form class="card" id="wf"><label class="f" style="margin-top:0">Printed at the bottom of every invoice</label><textarea class="i" name="invoice_terms" rows="4">${esc(S.meta.invoice_terms)}</textarea>
+        <label class="f">Printed at the bottom of every quote</label><textarea class="i" name="quote_terms" rows="4">${esc(S.meta.quote_terms)}</textarea>
+        <div style="margin-top:14px"><button class="btn primary">Save</button></div></form>`);
+    document.getElementById("wf").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); }
     });
   }
 
@@ -504,50 +659,6 @@
     });
   }
 
-  /* ---------- pipeline board ---------- */
-  async function showPipeline(params) {
-    $app.innerHTML = shell("pipeline", loading(), { wide: true });
-    const cat = params.get("category") || "";
-    const d = await api(`/pipeline${cat ? "?category=" + cat : ""}`);
-    const queues = S.meta.queues.filter((q) => q.active);
-    const cols = queues.map((q) => ({ q, jobs: d.jobs.filter((j) => j.queue_id === q.id) }));
-    const card = (j) => {
-      const over = j.queue_until && j.queue_until < today();
-      const c = catOf(j.category_id);
-      return `<a class="kc" draggable="true" data-job="${j.id}" href="#/job/${j.id}"><div class="t">#${esc(j.job_no)} ${esc(j.customer || "")}</div>
-        <div class="s">${esc(j.site_address || "")}</div>
-        <div class="f">${c ? `<i class="catdot" style="background:${esc(c.color || "#8DC63F")}"></i>${esc(c.name)}` : ""}
-          ${j.queue_staff_id ? `· ${esc(staffName(j.queue_staff_id).split(" ")[0])}` : ""}
-          <span class="due ${over ? "overdue" : ""}">${j.queue_until ? esc(dayLabel(j.queue_until, { month: "short", day: "numeric" })) : ""}</span></div></a>`;
-    };
-    $app.innerHTML = shell("pipeline", `<div class="pagehead"><h1>Pipeline</h1><div class="grow"></div>
-        <select class="i" id="pcat" style="max-width:240px">${opts(S.meta.categories.filter((c) => c.active), cat, "All categories")}</select></div>
-      <p class="mini" style="margin:-6px 0 10px">Drag a job to another column to move it${matchMedia("(pointer:coarse)").matches ? " (or open it and change the queue)" : ""}. Red dates are past due.</p>
-      <div class="board">${cols.map(({ q, jobs }) => `<div class="col" data-q="${q.id}"><h4>${esc(q.name)}<span class="count">${jobs.length}</span></h4><div class="cards">${jobs.map(card).join("")}</div></div>`).join("")}
-        <div class="col" data-q=""><h4>Take out of queue</h4><div class="cards"><div class="none" style="padding:6px">Drop here to remove a job from its queue.</div></div></div></div>`, { wide: true });
-    document.getElementById("pcat").addEventListener("change", (e) => { location.hash = `#/pipeline${e.target.value ? "?category=" + e.target.value : ""}`; });
-    let dragId = null;
-    $app.querySelectorAll(".kc").forEach((k) => {
-      k.addEventListener("dragstart", (e) => { dragId = k.dataset.job; k.classList.add("dragging"); e.dataTransfer.setData("text/plain", dragId); });
-      k.addEventListener("dragend", () => k.classList.remove("dragging"));
-    });
-    $app.querySelectorAll(".col").forEach((c) => {
-      c.addEventListener("dragover", (e) => { e.preventDefault(); c.classList.add("drop"); });
-      c.addEventListener("dragleave", () => c.classList.remove("drop"));
-      c.addEventListener("drop", async (e) => {
-        e.preventDefault(); c.classList.remove("drop");
-        const id = e.dataTransfer.getData("text/plain") || dragId; if (!id) return;
-        const el = $app.querySelector(`.kc[data-job="${id}"]`);
-        if (el && el.closest(".col") === c) return;
-        try {
-          await api(`/jobs/${id}`, { method: "PATCH", body: { queue_id: c.dataset.q || null } });
-          toast(c.dataset.q ? `Moved to ${queueOf(c.dataset.q).name}` : "Removed from queue");
-          showPipeline(params);
-        } catch (err) { toast(err.message); }
-      });
-    });
-  }
-
   /* ---------- schedule / dispatch ---------- */
   const DAY_START = 7, DAY_HOURS = 11; // 7am – 6pm
   const pct = (s) => { const h = +s.slice(11, 13) + +s.slice(14, 16) / 60; return Math.max(0, Math.min(100, ((h - DAY_START) / DAY_HOURS) * 100)); };
@@ -558,7 +669,7 @@
     const view = S.sched.view;
     const from = view === "week" ? addDays(day, -((parseDay(day).getDay() + 6) % 7)) : day;
     const to = view === "week" ? addDays(from, 6) : day;
-    $app.innerHTML = shell("schedule", loading(), { wide: true });
+    $app.innerHTML = shell("dispatch", loading(), { wide: true });
     const [d, u] = await Promise.all([api(`/schedule?from=${from}&to=${to}`), api("/unscheduled")]);
     const staff = S.meta.staff.filter((s) => s.active && s.on_schedule);
     const title = view === "week" ? `${dayLabel(from, { month: "short", day: "numeric" })} – ${dayLabel(to, { month: "short", day: "numeric", year: "numeric" })}` : dayLabel(day, { weekday: "long", month: "long", day: "numeric" });
@@ -583,9 +694,9 @@
         ${lane(d.visits.filter((v) => v.staff_id === s.id), `data-staff="${s.id}"`)}</div>`).join("")}
       ${d.visits.some((v) => !staff.find((s) => s.id === v.staff_id)) ? `<div class="drow"><div class="who">Other / unassigned</div>${lane(d.visits.filter((v) => !staff.find((s) => s.id === v.staff_id)))}</div>` : ""}</div>`;
     const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
-    const weekGrid = `<div class="week">${days.map((dd) => `<div class="day ${dd === today() ? "today" : ""}"><h5><a href="#/schedule?day=${dd}" data-dayview>${esc(dayLabel(dd))}</a></h5>
+    const weekGrid = `<div class="week">${days.map((dd) => `<div class="day ${dd === today() ? "today" : ""}"><h5><a href="#/dispatch?day=${dd}" data-dayview>${esc(dayLabel(dd))}</a></h5>
       ${d.visits.filter((v) => v.start_at.slice(0, 10) === dd).map((v) => `<a class="ev" data-v="${v.id}" style="border-color:${esc(staffColor(v.staff_id))}"><b>${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || "")}<br><span class="mini">${esc(staffName(v.staff_id))}</span></a>`).join("")}</div>`).join("")}</div>`;
-    $app.innerHTML = shell("schedule", `<div class="dhead"><h1>${esc(title)}</h1>
+    $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch board</small>${esc(title)}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
         <div class="seg"><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button></div>
@@ -689,7 +800,9 @@
     $app.innerHTML = shell("more", `<div class="pagehead"><h1>More</h1></div>
       <div class="card more">
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
-        ${isAdmin() ? `<a class="row" href="#/import"><span>ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/wording"><span>Quote & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         <a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>
         <a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
@@ -735,12 +848,12 @@
     $app.innerHTML = shell("more", loading());
     const st = await api("/import/status");
     const c = st.counts;
-    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>ServiceM8</h1></div>
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Import from ServiceM8</h1></div>
       <div class="card"><h3>What's here now</h3>
         <dl class="kv"><dt>Customers</dt><dd>${c.customers}</dd><dt>Jobs</dt><dd>${c.jobs}</dd><dt>Bookings</dt><dd>${c.visits}</dd><dt>Notes</dt><dd>${c.notes}</dd><dt>Files</dt><dd>${c.files}</dd><dt>Staff</dt><dd>${c.staff}</dd></dl>
         <p class="mini" style="margin-top:8px">${st.imported_at ? `Imported ${esc(st.imported_at.slice(0, 16))}. ` : "Nothing imported yet. "}${st.last_sync ? `Last sync ${esc(st.last_sync.slice(0, 16))}.` : ""}</p></div>
       <div class="card"><h3>Import from ServiceM8</h3>
-        ${st.sm8_connected ? `<p>Copies staff, categories, badges, queues, job templates, customers, contacts, every job, the schedule, notes and the list of job files. Running it again updates what's here instead of making duplicates. Files are copied the first time someone opens them.</p>
+        ${st.sm8_connected ? `<p>Copies staff, categories, badges, queues, job templates, tax rates, materials, customers, contacts, every job with its line items and payments, the schedule, notes and the list of job files. Running it again updates what's here instead of making duplicates. Files are copied the first time someone opens them.</p>
           <button class="btn primary" data-run style="margin-top:12px">${st.imported_at ? "Run full import again" : "Start import"}</button>
           ${st.imported_at ? `<button class="btn ghost" data-changes style="margin-top:12px">Pull recent changes now</button>` : ""}
           <div class="imp hidden" id="imp">${st.resources.map((r) => `<div class="r" data-r="${r.id}"><span>${esc(r.label)}</span><b>–</b></div>`).join("")}<div class="progress"><i id="bar"></i></div></div>`
@@ -768,7 +881,7 @@
           } while (cursor);
           row.classList.remove("on"); row.classList.add("done");
           bar.style.width = `${Math.round(((i + 1) / st.resources.length) * 100)}%`;
-          if (["staff", "category", "badge", "queue", "jobtemplate"].includes(r.id)) await loadMeta();
+          if (["staff", "category", "badge", "queue", "jobtemplate", "taxrate"].includes(r.id)) await loadMeta();
         }
         await loadMeta();
         toast("Import finished");
@@ -800,8 +913,10 @@
       if ((m = p.match(/^\/job\/(\d+)$/))) return await showJob(+m[1]);
       if (!isOffice()) { location.hash = "#/"; return; }
       if (p === "/jobs") return await showJobs(params);
-      if (p === "/pipeline") return await showPipeline(params);
-      if (p === "/schedule") return await showSchedule(params);
+      if (p === "/dispatch" || p === "/schedule") return await showSchedule(params);
+      if (p === "/invoicing") return await showInvoicing(params);
+      if (p === "/materials") return await showMaterials();
+      if (p === "/wording") return showWording();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
       if (p === "/staff") return showStaff();

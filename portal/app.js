@@ -51,12 +51,12 @@
     const role = d.user.role, office = role === "admin" || role === "staff";
     const c = d.crm || {}, p = d.permits || {}, v = d.inventory || {};
     const tiles = [];
-    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>CRM</h2><div class="d">${office ? "Jobs, pipeline, schedule and customers" : "Your jobs, check in and out, notes and photos"}</div></div></a>
+    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>CRM</h2><div class="d">${office ? "Jobs, dispatch board, invoicing and customers" : "Your jobs, check in and out, notes and photos"}</div></div></a>
       ${office && d.crm && !c.imported && role === "admin" ? `<div class="next">ServiceM8 data isn't in yet. Open the CRM → More → ServiceM8 → Start import.</div>` : ""}
       ${!office && c.next ? `<div class="next">Next: <b>${hm(c.next.start_at)}</b> · #${esc(c.next.job_no)} ${esc(c.next.customer || "")}<br>${esc(c.next.site_address || "")}</div>` : ""}
       ${!office && d.crm && c.linked === false ? `<div class="next">Your login isn't linked to your name on the schedule yet. Ask the office.</div>` : ""}
-      ${office ? `<div class="quick"><a href="/crm/#/schedule">Schedule</a><a href="/crm/#/pipeline">Pipeline</a><a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a></div>` : ""}
-      ${office ? stats(stat(c.to_schedule, "To schedule", "warn"), stat(c.visits_today, "Visits today"), stat(c.past_due, "Past due", "bad")) : stats(stat(c.my_today, "My jobs today"))}
+      ${office ? `<div class="quick"><a href="/crm/#/dispatch">Dispatch board</a><a href="/crm/#/invoicing">Invoicing</a><a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a></div>` : ""}
+      ${office ? stats(stat(c.to_schedule, "To schedule", "warn"), stat(c.to_invoice, "To invoice", "warn"), stat(c.unpaid, "Unpaid", "bad")) : stats(stat(c.my_today, "My jobs today"))}
       <a class="open" href="/crm/">Open CRM <span>›</span></a></div>`);
     if (d.apps.permits) tiles.push(`<div class="tile permits"><a class="hd" href="/permits/"><div class="ico">${I.permits}</div><div><h2>Permits</h2><div class="d">${office ? "Permits, inspections, PPI and finals" : "Inspections requested from you"}</div></div></a>
       ${office ? `<div class="quick"><a href="/permits/#/">All permits</a><a href="/permits/#/inspections">Inspections</a></div>` : ""}

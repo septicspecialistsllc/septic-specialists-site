@@ -109,7 +109,7 @@ get a low-stock alarm, and email restock orders to each distributor.
 ## Team portal (/portal) – everything in one place
 
 **septicspecialistsllc.com/portal** (also **/team** and **/login**) is the one page the team opens: log in once, then tap CRM, Permits or Inventory.
-Each app shows what needs attention right now (to schedule, visits today, past-due queues; open permits, inspections requested, waiting final;
+Each app shows what needs attention right now (to schedule, to invoice, unpaid invoices; open permits, inspections requested, waiting final;
 low stock and open job lists). Add it to a phone's home screen to get one icon for everything. The logo at the top of every app goes back to it.
 
 - Office (admin / staff): all three apps.
@@ -123,16 +123,20 @@ A login-only app at **/crm/** that does what ServiceM8 does, with Permit Progres
 Code: `worker/crm.js` (API at `/api/crm/*`) and the `crm/` folder (the app). Data: D1 database `septic-crm` (binding `CRM_DB`, schema `crm-db/schema.sql`);
 files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
 
-- **Home**: quotes, work orders, jobs still to schedule, today's visits, queue counts with past-due, recent jobs.
+- **Home**: jobs still to schedule, today's visits, ready to invoice, money owed, recent jobs.
 - **Jobs**: search by job #, name, address, phone or email; filter by status, category, queue, badge. New job from a template, for an existing or new customer.
-- **Job page**: status bar (Quote / Work Order / Completed / Unsuccessful), queue + assigned + due-back date, badges, contacts, schedule, notes & diary,
+- **Job page**: status dropdown (Quote / Work Order / Completed / Unsuccessful), quote & invoice (line items, tax, payments, email), queue + assigned + due-back date, badges, contacts, schedule, notes & diary,
   files & photos, and the job's **permit** (from Permit Progress, or "Start permit") and **materials** (Inventory lists and pulls).
-- **Pipeline**: one column per queue (Waiting on permit, Waiting PPI, Waiting Final, …). Drag a job between columns. Red dates are past due.
-- **Schedule**: dispatch board, one row per person, 7am–6pm, plus a week view. Click an empty spot or drag a job from "To schedule" to book it.
+- **Dispatch board**: one row per person, 7am–6pm, plus a week view. Click an empty spot or drag a job from "To schedule" to book it.
   Booking a quote turns it into a work order. Staff colours and who shows on the board: More → Staff.
 - **Customers**: search, customer page with all their jobs and contacts.
 - **Installers / techs** (login role `crew`, linked to their staff row under More → Staff, or matched by email/name): see "My jobs" for the next 7 days,
   open those jobs, get directions, check in / check out, add notes and photos. They can't see other jobs or change status.
+
+- **Invoicing**: Ready to invoice (completed, not invoiced), Sent not paid (with balance owed), Paid, Quotes to send.
+  On a job: add line items from **More → Materials** (your price list) or type your own, pick the tax rate, **Email quote** / **Email invoice**
+  (the customer gets a link to a printable page; sent from info@ through Resend), **Record payment**, **View / print**.
+  The wording at the bottom of quotes and invoices: **More → Quote & invoice wording**. Tables: `crm-db/002-invoicing.sql`.
 
 ### Running side by side with ServiceM8
 
@@ -150,5 +154,5 @@ files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
 3. Deploy, open `/crm/`, log in as an admin, More → ServiceM8 → Start import.
 
 ### Still to come
-Quotes & invoices with line items, card payments, the field forms (ATU report, closeout, install checklist), text/email templates and automatic
+Online card payments, the field forms (ATU report, closeout, install checklist), text/email templates and automatic
 follow-ups, then the Google Play / App Store builds.

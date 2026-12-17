@@ -22,18 +22,21 @@
  *   inspector      no access
  */
 import {
-  currentUser, json, bad, clean, nn, oneLine, validEmail, sameOrigin, readJson, randomToken,
+  currentUser, json, bad, clean, nn, oneLine, validEmail, sameOrigin, readJson, randomToken, sendMail, mailHtml, mailText, esc,
 } from "./permits.js";
 
 const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
 const MAX_FILE = 50 * 1024 * 1024;
+const PAY_METHODS = ["Card", "Check", "Cash", "ACH / Bank transfer", "Financing", "Other"];
+const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 980-0493", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
 const PALETTE = ["#2E5A12", "#2F7FA8", "#A86A00", "#B4382B", "#6B4FA0", "#0E8A7A", "#C2551E", "#5A6652", "#8A6A3F", "#3D6FD1", "#9A3D7A", "#4D8B1F", "#1F6E5A", "#7A5C00", "#B0476A"];
 // Import order matters: later resources look up earlier ones by ServiceM8 uuid.
-const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "company", "companycontact", "job", "jobcontact", "jobactivity", "note", "attachment"];
+const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "taxrate", "material", "company", "companycontact", "job", "jobcontact", "jobactivity", "jobmaterial", "jobpayment", "note", "attachment"];
 const RES_LABEL = {
   staff: "Staff", category: "Categories", badge: "Badges", queue: "Queues", jobtemplate: "Job templates", company: "Customers",
   companycontact: "Customer contacts", job: "Jobs", jobcontact: "Job contacts", jobactivity: "Schedule", note: "Notes", attachment: "File list",
+  taxrate: "Tax rates", material: "Materials (price list)", jobmaterial: "Job line items", jobpayment: "Payments",
 };
 
 const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
@@ -102,6 +105,10 @@ export async function handleCrm(request, env, ctx) {
   if (method !== "GET" && method !== "HEAD" && !sameOrigin(request)) return bad("Forbidden", 403);
 
   try {
+    // Customer-facing quote / invoice link (no login; the token is random per job).
+    let pm;
+    if ((pm = path.match(/^\/public\/doc\/([0-9a-f]{64})$/)) && method === "GET") return publicDoc(env, pm[1], url);
+
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
     if (path === "/hub" && method === "GET") return hub(env, user);
@@ -132,7 +139,19 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/contacts\/(\d+)$/)) && method === "PATCH") return office() || saveJobContact(request, env, null, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/permit$/)) && method === "POST") return office() || linkPermit(request, env, user, +m[1]);
 
-    if (path === "/pipeline" && method === "GET") return office() || pipeline(env, url);
+    if (path === "/invoicing" && method === "GET") return office() || invoicing(env, url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1]);
+    if ((m = path.match(/^\/items\/(\d+)$/))) {
+      if (method === "PATCH") return office() || saveItem(request, env, user, +m[1], null);
+      if (method === "DELETE") return office() || deleteItem(env, user, +m[1]);
+    }
+    if ((m = path.match(/^\/jobs\/(\d+)\/payments$/)) && method === "POST") return office() || addPayment(request, env, user, +m[1]);
+    if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url);
+    if (path === "/materials" && method === "GET") return office() || listMaterials(env, url);
+    if (path === "/materials" && method === "POST") return office() || saveMaterial(request, env, null);
+    if ((m = path.match(/^\/materials\/(\d+)$/)) && method === "PATCH") return office() || saveMaterial(request, env, +m[1]);
     if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
     if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
     if ((m = path.match(/^\/visits\/(\d+)$/))) {
@@ -152,7 +171,7 @@ export async function handleCrm(request, env, ctx) {
 
     if ((m = path.match(/^\/staff\/(\d+)$/)) && method === "PATCH") return admin() || saveStaff(request, env, +m[1]);
     if (path === "/staff" && method === "POST") return admin() || saveStaff(request, env, null);
-    if (path === "/settings" && method === "PATCH") return admin() || saveSettings(request, env);
+    if (path === "/settings" && method === "PATCH") return office() || saveSettings(request, env, user);
     if (path === "/import/status" && method === "GET") return office() || importStatus(env);
     if (path === "/import/step" && method === "POST") return admin() || importStep(request, env);
     if (path === "/import/changes" && method === "POST") return admin() || json(await syncChanges(env));
@@ -180,13 +199,15 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms')"),
   ]);
+  const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
   const s = Object.fromEntries(settings.map((r) => [r.key, r.value]));
   const logins = isAdmin(user) ? (await env.DB.prepare("SELECT id, name, email, role FROM users WHERE active = 1 ORDER BY name").all()).results : [];
   return json({
-    statuses: STATUSES, staff, categories, badges, queues, templates, logins,
+    statuses: STATUSES, staff, categories, badges, queues, templates, logins, tax_rates: taxRates, pay_methods: PAY_METHODS,
+    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote,
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
   });
@@ -204,12 +225,19 @@ async function home(env, user) {
          AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)`, today),
     env.CRM_DB.prepare(`${JOB_SELECT} WHERE j.active = 1 ORDER BY j.updated_at DESC LIMIT 8`).all(),
   ]);
+  const inv = await env.CRM_DB.prepare(
+    `SELECT SUM(CASE WHEN status = 'Completed' AND invoice_sent = 0 THEN 1 ELSE 0 END) ready,
+            SUM(CASE WHEN invoice_sent = 1 AND paid = 0 AND ifnull(total,0) > 0 THEN 1 ELSE 0 END) unpaid,
+            SUM(CASE WHEN invoice_sent = 1 AND paid = 0 AND ifnull(total,0) > 0 THEN total - amount_paid ELSE 0 END) owed,
+            SUM(CASE WHEN status = 'Quote' AND quote_sent = 0 THEN 1 ELSE 0 END) quotes_to_send
+     FROM crm_jobs WHERE active = 1`).first();
   return json({
     today,
     status_counts: Object.fromEntries(counts.results.map((r) => [r.status, r.n])),
     queue_counts: queueCounts.results,
     today_visits: todayVisits,
     unscheduled_work_orders: unsched ? unsched.n : 0,
+    invoicing: { ready: inv.ready || 0, unpaid: inv.unpaid || 0, owed: Math.round((inv.owed || 0) * 100) / 100, quotes_to_send: inv.quotes_to_send || 0 },
     recent: recent.results,
   });
 }
@@ -232,7 +260,8 @@ async function hub(env, user) {
         to_schedule: await one(`SELECT COUNT(*) n FROM crm_jobs j WHERE j.active = 1 AND j.status = 'Work Order'
           AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)`, today),
         visits_today: await one("SELECT COUNT(*) n FROM crm_visits WHERE active = 1 AND start_at BETWEEN ? AND ?", today + " 00:00:00", today + " 23:59:59"),
-        past_due: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND status IN ('Quote','Work Order') AND queue_id IS NOT NULL AND queue_until < ?", today),
+        unpaid: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND invoice_sent = 1 AND paid = 0 AND ifnull(total,0) > 0"),
+        to_invoice: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND status = 'Completed' AND invoice_sent = 0"),
         imported: !!(await getSetting(env, "imported_at")),
       };
     });
@@ -357,7 +386,18 @@ async function getJob(env, user, id) {
       materials = { lists, pulls };
     } catch (e) { console.log("crm inventory lookup", String(e)); materials = { lists: [], pulls: [] }; }
   }
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, permit, materials, can_edit: isOffice(user) });
+  let billing = null;
+  if (isOffice(user)) {
+    const [items, payments] = await Promise.all([
+      q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, i.cost, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
+         FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
+      q("SELECT id, amount, method, note, paid_at, recorded_by FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
+    ]);
+    billing = { items, payments, totals: totalsOf(items, payments, job) };
+  } else {
+    for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token"]) delete job[k];
+  }
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, permit, materials, billing, can_edit: isOffice(user) });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -647,13 +687,6 @@ async function linkPermit(request, env, user, jobId) {
 
 /* ------------------------------------------------------------------ pipeline & schedule */
 
-async function pipeline(env, url) {
-  const where = ["j.active = 1", "j.status IN ('Quote','Work Order')", "j.queue_id IS NOT NULL"], bind = [];
-  if (intOrNull(url.searchParams.get("category"))) { where.push("j.category_id = ?"); bind.push(+url.searchParams.get("category")); }
-  const rows = await env.CRM_DB.prepare(`${JOB_SELECT} WHERE ${where.join(" AND ")} ORDER BY j.queue_until IS NULL, j.queue_until, j.updated_at DESC LIMIT 1500`).bind(...bind).all();
-  return json({ jobs: rows.results });
-}
-
 async function visitsBetween(env, from, to, staffId) {
   const rows = await env.CRM_DB.prepare(
     `SELECT v.id, v.job_id, v.staff_id, v.start_at, v.end_at, v.note, v.checked_in_at, v.checked_out_at,
@@ -871,9 +904,12 @@ async function saveStaff(request, env, id) {
   return json({ ok: true });
 }
 
-async function saveSettings(request, env) {
+async function saveSettings(request, env, user) {
   const b = await readJson(request);
+  if ("mode" in b && !isAdmin(user)) return bad("Only an admin can do that.", 403);
   if (b.mode === "sync" || b.mode === "standalone") await setSetting(env, "mode", b.mode);
+  if ("invoice_terms" in b) await setSetting(env, "invoice_terms", clean(b.invoice_terms, 2000));
+  if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
   return json({ ok: true });
 }
 
@@ -895,11 +931,17 @@ async function importStep(request, env) {
   if (!RESOURCES.includes(b.resource)) return bad("Unknown resource.");
   const cursor = /^[0-9a-f-]{8,40}$|^-1$/i.test(String(b.cursor || "-1")) ? String(b.cursor || "-1") : "-1";
   const since = b.since && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(b.since) ? b.since : null;
+  if (b.resource === RESOURCES[0] && cursor === "-1") await setSetting(env, "import_max_edit", null);
   const r = await importPage(env, b.resource, cursor, since);
+  // Newest ServiceM8 change seen anywhere in this import = where the hourly sync picks up.
+  const seen = await getSetting(env, "import_max_edit");
+  if (r.max_edit && (!seen || r.max_edit > seen)) await setSetting(env, "import_max_edit", r.max_edit);
   if (b.resource === RESOURCES[RESOURCES.length - 1] && !r.next_cursor) {
     await setSetting(env, "imported_at", nyNowString());
     await setSetting(env, "last_sync", nyNowString());
-    await setSetting(env, "sync_since", r.max_edit || (await getSetting(env, "sync_since")) || null);
+    const newest = (await getSetting(env, "import_max_edit")) || r.max_edit;
+    const prev = await getSetting(env, "sync_since");
+    if (newest && (!prev || newest > prev)) await setSetting(env, "sync_since", newest);
   }
   return json(r);
 }
@@ -950,6 +992,32 @@ async function importPage(env, resource, cursor, since) {
           ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, category_id=excluded.category_id, description=excluded.description, active=excluded.active, raw=excluded.raw`)
           .bind(x.uuid, x.name || "Template", x.category_uuid || "", x.job_description || x.description || null, active, JSON.stringify(x)));
         break;
+      case "taxrate":
+        stmts.push(D.prepare(`INSERT INTO crm_tax_rates (sm8_uuid, name, rate, active) VALUES (?, ?, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, rate=excluded.rate, active=excluded.active`)
+          .bind(x.uuid, x.name || "Tax", numOrNull(x.rate) || 0, active));
+        break;
+      case "material":
+        stmts.push(D.prepare(`INSERT INTO crm_materials (sm8_uuid, name, item_number, description, price, cost, tax_rate_id, active, raw)
+          VALUES (?, ?, ?, ?, ?, ?, ${sub("crm_tax_rates")}, ?, ?)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, item_number=excluded.item_number, description=excluded.description, price=excluded.price,
+            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')`)
+          .bind(x.uuid, x.name || "Item", x.item_number || null, x.item_description || null, numOrNull(x.price) || 0, numOrNull(x.cost), x.tax_rate_uuid || "", active, JSON.stringify(x)));
+        break;
+      case "jobmaterial":
+        stmts.push(D.prepare(`INSERT INTO crm_job_items (sm8_uuid, job_id, material_id, name, qty, price, cost, tax_rate_id, sort, active)
+          SELECT ?, j.id, ${sub("crm_materials")}, ?, ?, ?, ?, ${sub("crm_tax_rates")}, ?, ? FROM crm_jobs j WHERE j.sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, material_id=excluded.material_id, name=excluded.name, qty=excluded.qty, price=excluded.price,
+            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, sort=excluded.sort, active=excluded.active`)
+          .bind(x.uuid, x.material_uuid || "", x.name || "Item", numOrNull(x.quantity) ?? 1, numOrNull(x.price) || 0, numOrNull(x.cost), x.tax_rate_uuid || "",
+            intOrNull(x.sort_order) || 0, active, x.job_uuid || ""));
+        break;
+      case "jobpayment":
+        stmts.push(D.prepare(`INSERT INTO crm_payments (sm8_uuid, job_id, amount, method, note, paid_at, recorded_by, active)
+          SELECT ?, id, ?, ?, ?, ?, 'ServiceM8', ? FROM crm_jobs WHERE sm8_uuid = ?
+          ON CONFLICT(sm8_uuid) DO UPDATE SET amount=excluded.amount, method=excluded.method, note=excluded.note, paid_at=excluded.paid_at, active=excluded.active`)
+          .bind(x.uuid, numOrNull(x.amount) || 0, x.method || null, x.note || null, (sm8Date(x.timestamp) || nyNowString()).slice(0, 10), active, x.job_uuid || ""));
+        break;
       case "company":
         stmts.push(D.prepare(`INSERT INTO crm_customers (sm8_uuid, name, is_individual, email, phone, address, billing_address, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, is_individual=excluded.is_individual, email=ifnull(excluded.email, crm_customers.email),
@@ -977,7 +1045,7 @@ async function importPage(env, resource, cursor, since) {
             site_address=excluded.site_address, billing_address=excluded.billing_address, lat=excluded.lat, lng=excluded.lng, description=excluded.description,
             work_done=excluded.work_done, po_number=excluded.po_number, queue_id=excluded.queue_id, queue_staff_id=excluded.queue_staff_id, queue_until=excluded.queue_until,
             job_date=excluded.job_date, quote_date=excluded.quote_date, work_order_date=excluded.work_order_date, completion_date=excluded.completion_date,
-            total=excluded.total, quote_sent=excluded.quote_sent, invoice_sent=excluded.invoice_sent, paid=excluded.paid, active=excluded.active,
+            total=excluded.total, quote_sent=MAX(crm_jobs.quote_sent, excluded.quote_sent), invoice_sent=MAX(crm_jobs.invoice_sent, excluded.invoice_sent), paid=MAX(crm_jobs.paid, excluded.paid), active=excluded.active,
             sm8_edit_date=excluded.sm8_edit_date, raw=excluded.raw, updated_at=excluded.updated_at`)
           .bind(x.uuid, intOrNull(x.generated_job_id), x.company_uuid || "", STATUSES.includes(x.status) ? x.status : (x.status || "Quote"), x.category_uuid || "",
             oneLine(x.job_address, 400) || null, oneLine(x.billing_address, 400) || null, numOrNull(x.lat), numOrNull(x.lng), x.job_description || null, x.work_done_description || null,
@@ -1026,6 +1094,10 @@ async function importPage(env, resource, cursor, since) {
     }
   }
   await runBatches(env, stmts);
+  if (!next) {
+    await setSetting(env, "done_" + resource, nyNowString());
+    if (resource === "jobpayment") await refreshPaid(env);
+  }
   return { resource, count: list.length, next_cursor: next || null, max_edit: maxEdit };
 }
 
@@ -1040,8 +1112,9 @@ export async function syncChanges(env) {
   const out = {};
   for (const res of RESOURCES) {
     let cursor = "-1", n = 0, pages = 0;
+    const full = !(await getSetting(env, "done_" + res)); // added after the first import: bring it all in once
     do {
-      const r = await importPage(env, res, cursor, since);
+      const r = await importPage(env, res, cursor, full ? null : since);
       n += r.count; cursor = r.next_cursor; pages++;
       if (r.max_edit && r.max_edit > newest) newest = r.max_edit;
     } while (cursor && pages < 20 && Date.now() - started < 25000);
@@ -1049,5 +1122,340 @@ export async function syncChanges(env) {
   }
   await setSetting(env, "sync_since", newest);
   await setSetting(env, "last_sync", nyNowString());
+  await refreshPaid(env);
   return { ok: true, since, changed: out };
+}
+
+/* ------------------------------------------------------------------ invoicing */
+
+const DEFAULT_TERMS = {
+  invoice: "Payment is due on receipt. Checks payable to Septic Specialists LLC. Thank you for your business!",
+  quote: "This quote is good for 30 days. To accept, reply to this email or call us at (904) 980-0493.",
+};
+const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+function totalsOf(items, payments, job) {
+  let subtotal = 0, tax = 0;
+  for (const i of items) { const line = Number(i.qty) * Number(i.price); subtotal += line; tax += line * (Number(i.tax_rate) || 0) / 100; }
+  const paid = payments.reduce((a, p) => a + Number(p.amount || 0), 0);
+  // No line items (e.g. an older ServiceM8 job): fall back to the job's total.
+  const total = items.length ? r2(subtotal + tax) : r2(job.total || 0);
+  return { subtotal: r2(items.length ? subtotal : total), tax: r2(tax), total, paid: r2(paid), balance: r2(total - paid), from_items: items.length > 0 };
+}
+
+async function jobTotals(env, jobId) {
+  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const items = (await env.CRM_DB.prepare(
+    `SELECT i.*, ifnull(t.rate, 0) AS tax_rate, t.name AS tax_name, m.item_number FROM crm_job_items i
+     LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id LEFT JOIN crm_materials m ON m.id = i.material_id
+     WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`).bind(jobId).all()).results;
+  const payments = (await env.CRM_DB.prepare("SELECT * FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id").bind(jobId).all()).results;
+  return { job, items, payments, totals: totalsOf(items, payments, job || {}) };
+}
+
+// Keep crm_jobs.total / amount_paid / paid in step after line items or payments change.
+async function recalc(env, jobId) {
+  const { totals } = await jobTotals(env, jobId);
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET total = ?, amount_paid = ?, paid = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(totals.total, totals.paid, totals.total > 0 && totals.balance <= 0.005 ? 1 : 0, jobId).run();
+  return totals;
+}
+async function refreshPaid(env) {
+  await env.CRM_DB.prepare(
+    `UPDATE crm_jobs SET amount_paid = (SELECT ifnull(SUM(amount), 0) FROM crm_payments p WHERE p.job_id = crm_jobs.id AND p.active = 1)
+     WHERE id IN (SELECT DISTINCT job_id FROM crm_payments)`).run();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET paid = 1 WHERE ifnull(total, 0) > 0 AND amount_paid >= total - 0.005 AND paid = 0").run();
+}
+
+async function invoicing(env, url) {
+  const view = url.searchParams.get("view") || "ready";
+  const where = {
+    ready: "j.status = 'Completed' AND j.invoice_sent = 0",
+    unpaid: "j.invoice_sent = 1 AND j.paid = 0 AND ifnull(j.total, 0) > 0",
+    paid: "j.paid = 1",
+    quotes: "j.status = 'Quote' AND j.quote_sent = 0",
+  }[view];
+  if (!where) return bad("Unknown view.");
+  const q = clean(url.searchParams.get("q"), 80);
+  const bind = [];
+  let extra = "";
+  if (q) { const n = q.replace(/^#/, ""); extra = /^\d+$/.test(n) ? " AND j.job_no = ?" : " AND (c.name LIKE ? OR j.site_address LIKE ?)"; if (/^\d+$/.test(n)) bind.push(+n); else bind.push(`%${q}%`, `%${q}%`); }
+  const order = view === "paid" ? "j.updated_at DESC" : view === "unpaid" ? "j.invoice_date, j.job_no" : "j.updated_at DESC";
+  const rows = await env.CRM_DB.prepare(
+    `SELECT j.id, j.job_no, j.status, j.site_address, j.total, j.amount_paid, j.invoice_date, j.completion_date, j.quote_date, j.updated_at, c.name AS customer,
+       (SELECT COUNT(*) FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1) AS items
+     FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+     WHERE j.active = 1 AND ${where}${extra} ORDER BY ${order} LIMIT 300`).bind(...bind).all();
+  const sum = rows.results.reduce((a, r) => a + (view === "unpaid" ? (r.total || 0) - (r.amount_paid || 0) : r.total || 0), 0);
+  return json({ view, jobs: rows.results, sum: r2(sum) });
+}
+
+async function itemSm8Body(env, job, v) {
+  return {
+    job_uuid: job.sm8_uuid, name: v.name, quantity: String(v.qty), price: String(v.price), cost: v.cost === null || v.cost === undefined ? "" : String(v.cost),
+    material_uuid: await idToUuid(env, "crm_materials", v.material_id), tax_rate_uuid: await idToUuid(env, "crm_tax_rates", v.tax_rate_id),
+  };
+}
+
+async function saveItem(request, env, user, itemId, jobId) {
+  const b = await readJson(request);
+  let old = null;
+  if (itemId) {
+    old = await env.CRM_DB.prepare("SELECT * FROM crm_job_items WHERE id = ? AND active = 1").bind(itemId).first();
+    if (!old) return bad("That line is gone.", 404);
+    jobId = old.job_id;
+  }
+  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  const v = {
+    material_id: "material_id" in b ? intOrNull(b.material_id) : old?.material_id ?? null,
+    name: "name" in b ? clean(b.name, 300) : old?.name,
+    qty: "qty" in b ? numOrNull(b.qty) : old?.qty,
+    price: "price" in b ? numOrNull(b.price) : old?.price,
+    cost: "cost" in b ? numOrNull(b.cost) : old?.cost ?? null,
+    tax_rate_id: "tax_rate_id" in b ? intOrNull(b.tax_rate_id) : old?.tax_rate_id ?? null,
+  };
+  // Picked from the price list: fill in what wasn't given.
+  if (v.material_id && !old) {
+    const mat = await env.CRM_DB.prepare("SELECT * FROM crm_materials WHERE id = ?").bind(v.material_id).first();
+    if (mat) {
+      if (!v.name) v.name = mat.name;
+      if (v.price === null || v.price === undefined) v.price = mat.price;
+      if (v.cost === null || v.cost === undefined) v.cost = mat.cost;
+      if (!("tax_rate_id" in b)) v.tax_rate_id = mat.tax_rate_id;
+    }
+  }
+  if (!v.name) return bad("Enter what the line is for.");
+  if (v.qty === null || v.qty === undefined) v.qty = 1;
+  if (v.price === null || v.price === undefined) return bad("Enter a price.");
+  let id = itemId;
+  if (itemId) {
+    await env.CRM_DB.prepare("UPDATE crm_job_items SET material_id=?, name=?, qty=?, price=?, cost=?, tax_rate_id=? WHERE id = ?")
+      .bind(v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, itemId).run();
+  } else {
+    const sort = ((await env.CRM_DB.prepare("SELECT MAX(sort) n FROM crm_job_items WHERE job_id = ?").bind(jobId).first()) || {}).n || 0;
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_job_items (job_id, material_id, name, qty, price, cost, tax_rate_id, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, sort + 1).run();
+    id = r.meta.last_row_id;
+  }
+  const totals = await recalc(env, jobId);
+  const warnings = [];
+  if (job.sm8_uuid) {
+    const body = await itemSm8Body(env, job, v);
+    const r = old && old.sm8_uuid ? await pushSM8(env, "POST", `jobmaterial/${old.sm8_uuid}.json`, body) : await pushSM8(env, "POST", "jobmaterial.json", body);
+    if (r.uuid && !(old && old.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_job_items SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, id).run();
+    if (r.warning) warnings.push(r.warning);
+  }
+  return json({ ok: true, id, totals, warnings });
+}
+
+async function deleteItem(env, user, id) {
+  const it = await env.CRM_DB.prepare("SELECT * FROM crm_job_items WHERE id = ? AND active = 1").bind(id).first();
+  if (!it) return bad("That line is gone.", 404);
+  await env.CRM_DB.prepare("UPDATE crm_job_items SET active = 0 WHERE id = ?").bind(id).run();
+  const totals = await recalc(env, it.job_id);
+  const warnings = [];
+  if (it.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobmaterial/${it.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  return json({ ok: true, totals, warnings });
+}
+
+async function addPayment(request, env, user, jobId) {
+  const b = await readJson(request);
+  const amount = numOrNull(b.amount);
+  if (!amount || amount <= 0) return bad("Enter the amount paid.");
+  const method = PAY_METHODS.includes(b.method) ? b.method : "Other";
+  const paidAt = okDate(b.paid_at) ? b.paid_at : nyNowString().slice(0, 10);
+  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_payments (job_id, amount, method, note, paid_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(jobId, r2(amount), method, nn(b.note, 300), paidAt, user.name).run();
+  const totals = await recalc(env, jobId);
+  await systemNote(env, jobId, user, `Payment recorded: $${r2(amount).toFixed(2)} (${method})${totals.balance <= 0.005 ? " · paid in full" : ` · $${totals.balance.toFixed(2)} still owed`}`);
+  const warnings = [];
+  if (job.sm8_uuid) {
+    const p = await pushSM8(env, "POST", "jobpayment.json", { job_uuid: job.sm8_uuid, amount: String(r2(amount)), method, note: clean(b.note, 300), timestamp: paidAt + " 12:00:00" });
+    if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_payments SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, r.meta.last_row_id).run();
+    if (p.warning) warnings.push(p.warning);
+  }
+  return json({ ok: true, totals, warnings });
+}
+
+async function deletePayment(env, user, id) {
+  const p = await env.CRM_DB.prepare("SELECT * FROM crm_payments WHERE id = ? AND active = 1").bind(id).first();
+  if (!p) return bad("That payment is gone.", 404);
+  await env.CRM_DB.prepare("UPDATE crm_payments SET active = 0 WHERE id = ?").bind(id).run();
+  const totals = await recalc(env, p.job_id);
+  await systemNote(env, p.job_id, user, `Payment removed: $${Number(p.amount).toFixed(2)} (${p.method || ""})`);
+  const warnings = [];
+  if (p.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobpayment/${p.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  return json({ ok: true, totals, warnings });
+}
+
+/* materials (price list) */
+
+async function listMaterials(env, url) {
+  const q = clean(url.searchParams.get("q"), 80);
+  const all = url.searchParams.get("all") === "1";
+  const where = [all ? "1=1" : "m.active = 1"], bind = [];
+  if (q) { where.push("(m.name LIKE ? OR m.item_number LIKE ? OR m.description LIKE ?)"); bind.push(`%${q}%`, `%${q}%`, `%${q}%`); }
+  const rows = await env.CRM_DB.prepare(
+    `SELECT m.id, m.name, m.item_number, m.description, m.price, m.cost, m.tax_rate_id, m.active, t.name AS tax_name, t.rate AS tax_rate
+     FROM crm_materials m LEFT JOIN crm_tax_rates t ON t.id = m.tax_rate_id WHERE ${where.join(" AND ")} ORDER BY m.active DESC, m.name LIMIT ${q ? 60 : 1000}`).bind(...bind).all();
+  return json({ materials: rows.results });
+}
+
+async function saveMaterial(request, env, id) {
+  const b = await readJson(request);
+  const old = id ? await env.CRM_DB.prepare("SELECT * FROM crm_materials WHERE id = ?").bind(id).first() : null;
+  if (id && !old) return bad("Not found.", 404);
+  const v = {
+    name: "name" in b ? clean(b.name, 200) : old.name,
+    item_number: "item_number" in b ? nn(b.item_number, 80) : old.item_number,
+    description: "description" in b ? nn(b.description, 2000) : old.description,
+    price: "price" in b ? numOrNull(b.price) : old.price,
+    cost: "cost" in b ? numOrNull(b.cost) : old.cost,
+    tax_rate_id: "tax_rate_id" in b ? intOrNull(b.tax_rate_id) : old.tax_rate_id,
+    active: "active" in b ? (b.active ? 1 : 0) : old ? old.active : 1,
+  };
+  if (!v.name) return bad("Enter a name.");
+  if (v.price === null || v.price === undefined) v.price = 0;
+  if (id) {
+    await env.CRM_DB.prepare("UPDATE crm_materials SET name=?, item_number=?, description=?, price=?, cost=?, tax_rate_id=?, active=?, updated_at=datetime('now') WHERE id = ?")
+      .bind(v.name, v.item_number, v.description, v.price, v.cost, v.tax_rate_id, v.active, id).run();
+  } else {
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_materials (name, item_number, description, price, cost, tax_rate_id, active) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(v.name, v.item_number, v.description, v.price, v.cost, v.tax_rate_id, v.active).run();
+    id = r.meta.last_row_id;
+  }
+  const warnings = [];
+  if (await syncOn(env)) {
+    const body = { name: v.name, item_number: v.item_number || "", item_description: v.description || "", price: String(v.price), cost: v.cost === null ? "" : String(v.cost),
+      tax_rate_uuid: await idToUuid(env, "crm_tax_rates", v.tax_rate_id), active: v.active };
+    const r = old && old.sm8_uuid ? await pushSM8(env, "POST", `material/${old.sm8_uuid}.json`, body) : await pushSM8(env, "POST", "material.json", body);
+    if (r.uuid && !(old && old.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_materials SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, id).run();
+    if (r.warning) warnings.push(r.warning);
+  }
+  return json({ ok: true, id, warnings });
+}
+
+/* quote / invoice document */
+
+const money = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const prettyDate = (s) => (s ? new Date(s.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }) : "");
+
+async function docData(env, jobId) {
+  const d = await jobTotals(env, jobId);
+  if (!d.job) return null;
+  const [customer, contacts] = await Promise.all([
+    d.job.customer_id ? env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(d.job.customer_id).first() : null,
+    env.CRM_DB.prepare("SELECT * FROM crm_job_contacts WHERE job_id = ? AND active = 1 ORDER BY type = 'BILLING' DESC, type = 'JOB' DESC, id").bind(jobId).all().then((r) => r.results),
+  ]);
+  const billing = contacts.find((c) => c.type === "BILLING") || contacts[0] || {};
+  const terms = {
+    invoice: (await getSetting(env, "invoice_terms")) || DEFAULT_TERMS.invoice,
+    quote: (await getSetting(env, "quote_terms")) || DEFAULT_TERMS.quote,
+  };
+  return { ...d, customer, billing, terms };
+}
+
+function docHtml(d, type, origin, { forCustomer } = {}) {
+  const j = d.job, t = d.totals;
+  const isQuote = type === "quote";
+  const title = isQuote ? "Quote" : "Invoice";
+  const billName = (d.customer && d.customer.name) || [d.billing.first, d.billing.last].filter(Boolean).join(" ") || "";
+  const billAddr = j.billing_address || (d.customer && (d.customer.billing_address || d.customer.address)) || j.site_address || "";
+  const dateStr = isQuote ? (j.quote_date || j.job_date || nyNowString().slice(0, 10)) : (j.invoice_date || j.completion_date || nyNowString().slice(0, 10));
+  const lines = d.items.length ? d.items.map((i) => `<tr><td>${esc(i.name)}${i.item_number ? `<div class="sm">${esc(i.item_number)}</div>` : ""}</td>
+      <td class="n">${esc(+Number(i.qty).toFixed(3))}</td><td class="n">${money(i.price)}</td><td class="n">${Number(i.tax_rate) ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")
+    : `<tr><td colspan="4">${esc(j.description || j.work_done || "Services")}</td><td class="n">${money(t.total)}</td></tr>`;
+  const pays = !isQuote && d.payments.length ? d.payments.map((p) => `<tr><td>Payment ${esc(prettyDate(p.paid_at))}${p.method ? " · " + esc(p.method) : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("") : "";
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${title} #${esc(j.job_no)} · ${esc(COMPANY.name)}</title><meta name="robots" content="noindex">
+<style>
+*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#1B2416;margin:0;background:#EEF2E8;font-size:14px;line-height:1.45}
+.page{max-width:820px;margin:24px auto;background:#fff;padding:40px 44px;border-radius:12px;box-shadow:0 10px 30px -18px rgba(31,61,12,.5)}
+.top{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;border-bottom:4px solid #8DC63F;padding-bottom:18px}
+.top img{height:70px}.co{text-align:right;color:#5A6652;font-size:13px}.co b{color:#1F3D0C;font-size:15px}
+h1{font-size:30px;color:#1F3D0C;margin:22px 0 4px;letter-spacing:.02em}
+.meta{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin:16px 0 22px}.meta div{font-size:13px}.meta .l{color:#5A6652;font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:3px}
+table{width:100%;border-collapse:collapse}th{text-align:left;font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:#5A6652;border-bottom:2px solid #DDE5D3;padding:8px 6px}
+td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-align:right;white-space:nowrap}.sm{color:#5A6652;font-size:12px}
+.tot{margin-left:auto;width:320px;margin-top:14px}.tot td{border:0;padding:5px 6px}.tot .big td{font-size:18px;font-weight:700;color:#1F3D0C;border-top:2px solid #1F3D0C;padding-top:9px}
+.due td{font-size:18px;font-weight:700;color:${t.balance > 0.005 ? "#B4382B" : "#2E5A12"}}
+.terms{margin-top:28px;padding:14px 16px;background:#F6F8F2;border-radius:10px;color:#3d4a35;font-size:13px;white-space:pre-wrap}
+.desc{margin:0 0 16px;white-space:pre-wrap;color:#3d4a35}
+.bar{max-width:820px;margin:16px auto 0;display:flex;gap:10px;justify-content:flex-end;padding:0 4px}
+.bar button,.bar a{background:#1F3D0C;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;text-decoration:none;font-size:14px}
+.paidstamp{display:inline-block;border:3px solid #2E5A12;color:#2E5A12;font-weight:800;padding:4px 12px;border-radius:8px;transform:rotate(-4deg);margin-left:12px;font-size:16px;vertical-align:middle}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;padding:0;max-width:none}.bar{display:none}}
+@media (max-width:600px){.page{padding:22px 18px;margin:0;border-radius:0}.meta{grid-template-columns:1fr 1fr}.tot{width:100%}.top img{height:52px}}
+</style></head><body>
+<div class="bar"><button onclick="window.print()">Print / Save as PDF</button></div>
+<div class="page">
+<div class="top"><img src="${esc(origin)}/logo-300.png" alt="${esc(COMPANY.name)}"><div class="co"><b>${esc(COMPANY.name)}</b><br>${esc(COMPANY.phone)}<br>${esc(COMPANY.email)}<br>${esc(COMPANY.web)}</div></div>
+<h1>${title} #${esc(j.job_no)}${!isQuote && t.total > 0 && t.balance <= 0.005 ? '<span class="paidstamp">PAID</span>' : ""}</h1>
+<div class="meta"><div><div class="l">${isQuote ? "Prepared for" : "Bill to"}</div><b>${esc(billName)}</b><br>${esc(billAddr)}${d.billing.email ? `<br>${esc(d.billing.email)}` : ""}</div>
+<div><div class="l">Job address</div>${esc(j.site_address || "—")}</div>
+<div><div class="l">Date</div>${esc(prettyDate(dateStr))}${j.po_number ? `<div class="l" style="margin-top:8px">PO #</div>${esc(j.po_number)}` : ""}</div></div>
+${isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQuote && j.work_done ? `<p class="desc">${esc(j.work_done)}</p>` : ""}
+<table><thead><tr><th>Description</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr></thead><tbody>${lines}</tbody></table>
+<table class="tot"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
+<tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
+<div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
+</div></body></html>`;
+}
+
+async function ensureToken(env, job) {
+  if (job.doc_token) return job.doc_token;
+  const t = randomToken();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET doc_token = ? WHERE id = ?").bind(t, job.id).run();
+  return t;
+}
+
+async function jobDoc(env, jobId, url) {
+  const d = await docData(env, jobId);
+  if (!d) return bad("Job not found.", 404);
+  const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
+  return new Response(docHtml(d, type, url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+async function publicDoc(env, token, url) {
+  const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
+  if (!j) return new Response("This link has expired. Please call (904) 980-0493.", { status: 404, headers: { "Content-Type": "text/plain" } });
+  const d = await docData(env, j.id);
+  const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
+  return new Response(docHtml(d, type, url.origin, { forCustomer: true }), {
+    headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" },
+  });
+}
+
+async function sendDoc(request, env, user, jobId, url) {
+  const b = await readJson(request);
+  const type = b.type === "quote" ? "quote" : "invoice";
+  const d = await docData(env, jobId);
+  if (!d) return bad("Job not found.", 404);
+  const to = String(b.to || d.billing.email || (d.customer && d.customer.email) || "").split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+  if (!to.length || !to.every(validEmail)) return bad("Enter the customer's email address.");
+  if (d.totals.total <= 0 && type === "invoice") return bad("Add line items (or a total) before sending the invoice.");
+  const token = await ensureToken(env, d.job);
+  const link = `${url.origin}/api/crm/public/doc/${token}?type=${type}`;
+  const name = [d.billing.first].filter(Boolean).join(" ") || (d.customer && d.customer.name ? d.customer.name.split(" ")[0] : "");
+  const title = type === "quote" ? `Quote #${d.job.job_no}` : `Invoice #${d.job.job_no}`;
+  const rows = [["Job", `#${d.job.job_no}`], ["Address", d.job.site_address || ""], ["Total", money(d.totals.total)],
+    ...(type === "invoice" && d.totals.paid ? [["Paid", money(d.totals.paid)], ["Balance due", money(Math.max(0, d.totals.balance))]] : [])];
+  const msg = clean(b.message, 3000) || (type === "quote"
+    ? `Thanks for choosing Septic Specialists. Here's your quote for the work we discussed.`
+    : `Thank you for your business. Here's your invoice for the work we completed.`);
+  const paras = [`Hi${name ? " " + name : ""},`, msg];
+  const btn = { href: link, label: type === "quote" ? "View your quote" : "View your invoice" };
+  const r = await sendMail(env, {
+    to, cc: b.copy_me && validEmail(user.email) ? [user.email] : undefined, replyTo: COMPANY.email,
+    subject: `${title} from Septic Specialists`, html: mailHtml(title, rows, paras, btn), text: mailText(title, rows, paras, btn),
+  });
+  if (!r.ok) return bad("The email didn't go out: " + r.error, 502);
+  const today = nyNowString().slice(0, 10);
+  if (type === "invoice") await env.CRM_DB.prepare("UPDATE crm_jobs SET invoice_sent = 1, invoice_date = ifnull(invoice_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
+  else await env.CRM_DB.prepare("UPDATE crm_jobs SET quote_sent = 1, quote_date = ifnull(quote_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
+  await systemNote(env, jobId, user, `${title} emailed to ${to.join(", ")} (${money(d.totals.total)})`);
+  return json({ ok: true, link });
 }
