@@ -106,6 +106,17 @@ get a low-stock alarm, and email restock orders to each distributor.
 - List templates (More → List templates): saved sets of common materials; tap one inside a job's material list to add them all. Tables: `inventory-db/003-templates.sql` (already run).
 - Labels print on Avery 5160/8160 (small) or 5163/8163 (large, with photo). Item labels hold a link, so a phone's normal camera opens the item too.
 
+## Team portal (/portal) – everything in one place
+
+**septicspecialistsllc.com/portal** (also **/team** and **/login**) is the one page the team opens: log in once, then tap CRM, Permits or Inventory.
+Each app shows what needs attention right now (to schedule, visits today, past-due queues; open permits, inspections requested, waiting final;
+low stock and open job lists). Add it to a phone's home screen to get one icon for everything. The logo at the top of every app goes back to it.
+
+- Office (admin / staff): all three apps.
+- Installers / techs (`crew`): CRM (their jobs today, next stop) and Inventory.
+- Inspectors: Permits only.
+- Code: `portal/` (page) and `/api/crm/hub` in `worker/crm.js` (counts).
+
 ## CRM (/crm) – replacing ServiceM8
 
 A login-only app at **/crm/** that does what ServiceM8 does, with Permit Progress and Inventory built in. Same logins as Permits and Inventory.

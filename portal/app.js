@@ -1,0 +1,89 @@
+/* Septic Specialists team portal: one login, then the CRM, Permit Progress and Inventory.
+   Logins are the shared Permit Progress logins (/api/permits/auth/*); counts come from /api/crm/hub. */
+(() => {
+  "use strict";
+  const $app = document.getElementById("app");
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const I = {
+    crm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
+    permits: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h6v3H9zM7 5H5v16h14V5h-2M9 12l2 2 4-4M9 17h6"/></svg>',
+    inventory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>',
+  };
+  async function api(path, { method = "GET", body } = {}) {
+    const res = await fetch(path, { method, credentials: "same-origin", headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+    let data = {}; try { data = await res.json(); } catch {}
+    if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status}).`);
+    return data;
+  }
+  const hm = (s) => { if (!s) return ""; const [h, m] = s.slice(11, 16).split(":").map(Number); return `${((h + 11) % 12) + 1}${m ? ":" + String(m).padStart(2, "0") : ""}${h < 12 ? "am" : "pm"}`; };
+  const stat = (n, label, cls = "") => (n === null || n === undefined ? "" : `<div><b class="${n ? cls : ""}">${n}</b><span>${esc(label)}</span></div>`);
+  const stats = (...cells) => { const c = cells.filter(Boolean); return c.length ? `<div class="stats" style="grid-template-columns:repeat(${c.length},1fr)">${c.join("")}</div>` : ""; };
+
+  function login(kind = "login") {
+    const forms = {
+      login: `<h1>Team login</h1><p class="c">CRM · Permits · Inventory</p>
+        <label class="f">Email</label><input class="i" name="email" type="email" autocomplete="username" required>
+        <label class="f">Password</label><input class="i" name="password" type="password" autocomplete="current-password" required>
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Log in</button>
+        <div style="text-align:center"><button type="button" class="linkbtn" data-go="forgot">Forgot password?</button></div>`,
+      forgot: `<h1>Reset password</h1><p class="c">We'll email you a reset link.</p>
+        <label class="f">Email</label><input class="i" name="email" type="email" required>
+        <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Email me a link</button>
+        <div style="text-align:center"><button type="button" class="linkbtn" data-go="login">Back to log in</button></div>`,
+    };
+    $app.innerHTML = `<div class="auth"><form class="card" novalidate><img class="logo" src="/logo-300.webp" alt="Septic Specialists">${forms[kind]}</form></div>`;
+    const form = $app.querySelector("form");
+    form.addEventListener("click", (e) => { const g = e.target.closest("[data-go]"); if (g) login(g.dataset.go); });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const box = form.querySelector(".errbox"), btn = form.querySelector("button.primary");
+      box.innerHTML = ""; btn.disabled = true;
+      const f = Object.fromEntries(new FormData(form));
+      try {
+        if (kind === "login") { await api("/api/permits/auth/login", { method: "POST", body: f }); await boot(); }
+        else { await api("/api/permits/auth/forgot", { method: "POST", body: f }); box.innerHTML = `<div class="note-info">If that email has a login, a reset link is on its way.</div>`; }
+      } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+      finally { btn.disabled = false; }
+    });
+  }
+
+  function render(d) {
+    const role = d.user.role, office = role === "admin" || role === "staff";
+    const c = d.crm || {}, p = d.permits || {}, v = d.inventory || {};
+    const tiles = [];
+    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>CRM</h2><div class="d">${office ? "Jobs, pipeline, schedule and customers" : "Your jobs, check in and out, notes and photos"}</div></div></a>
+      ${office && d.crm && !c.imported && role === "admin" ? `<div class="next">ServiceM8 data isn't in yet. Open the CRM → More → ServiceM8 → Start import.</div>` : ""}
+      ${!office && c.next ? `<div class="next">Next: <b>${hm(c.next.start_at)}</b> · #${esc(c.next.job_no)} ${esc(c.next.customer || "")}<br>${esc(c.next.site_address || "")}</div>` : ""}
+      ${!office && d.crm && c.linked === false ? `<div class="next">Your login isn't linked to your name on the schedule yet. Ask the office.</div>` : ""}
+      ${office ? `<div class="quick"><a href="/crm/#/schedule">Schedule</a><a href="/crm/#/pipeline">Pipeline</a><a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a></div>` : ""}
+      ${office ? stats(stat(c.to_schedule, "To schedule", "warn"), stat(c.visits_today, "Visits today"), stat(c.past_due, "Past due", "bad")) : stats(stat(c.my_today, "My jobs today"))}
+      <a class="open" href="/crm/">Open CRM <span>›</span></a></div>`);
+    if (d.apps.permits) tiles.push(`<div class="tile permits"><a class="hd" href="/permits/"><div class="ico">${I.permits}</div><div><h2>Permits</h2><div class="d">${office ? "Permits, inspections, PPI and finals" : "Inspections requested from you"}</div></div></a>
+      ${office ? `<div class="quick"><a href="/permits/#/">All permits</a><a href="/permits/#/inspections">Inspections</a></div>` : ""}
+      ${office ? stats(stat(p.open, "Open permits"), stat(p.requested, "Insp. requested", "warn"), stat(p.waiting_final, "Waiting final")) : stats(stat(p.requested, "Requested", "warn"), stat(p.scheduled, "Scheduled"))}
+      <a class="open" href="/permits/">Open Permits <span>›</span></a></div>`);
+    if (d.apps.inventory) tiles.push(`<div class="tile inventory"><a class="hd" href="/inventory/"><div class="ico">${I.inventory}</div><div><h2>Inventory</h2><div class="d">${office ? "Materials, job lists and reorders" : "Pull materials for your jobs"}</div></div></a>
+      ${office ? `<div class="quick"><a href="/inventory/#/">Scan</a><a href="/inventory/#/lists">Job lists</a><a href="/inventory/#/reorder">Reorder</a></div>` : ""}
+      ${office ? stats(stat(v.low, "Low stock", "bad"), stat(v.open_lists, "Open job lists"), stat(v.items, "Items")) : stats(stat(v.open_lists, "Open job lists"))}
+      <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
+    const hr = new Date().getHours();
+    $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
+      <div class="hub"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>
+        <p class="lead">Everything in one place. Tap an app to open it.</p>
+        <div class="tiles">${tiles.join("") || `<div class="empty">Your login doesn't have access to any apps yet. Ask the office.</div>`}</div>
+        <div class="foot"><span>Add this page to your phone's home screen to open everything from one icon.</span><button class="btn ghost small" id="lo">Log out</button></div></div>`;
+    document.getElementById("lo").addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
+  }
+
+  async function boot() {
+    try {
+      const st = await api("/api/permits/auth/status");
+      if (!st.user) return login();
+      render(await api("/api/crm/hub"));
+    } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  }
+  // Refresh the counts when the page comes back into view (e.g. after using one of the apps).
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && document.querySelector(".tiles")) boot(); });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/portal/sw.js").catch(() => {});
+  boot();
+})();

@@ -115,9 +115,9 @@
       ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/pipeline", "pipeline", "Pipeline", I.board], ["#/schedule", "schedule", "Schedule", I.cal], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
       : [["#/", "home", "My jobs", I.jobs], ["#/more", "more", "More", I.more]];
     const tabs = office ? nav.filter((n) => n[1] !== "customers") : nav;
-    return `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>CRM</small></div>
+    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
-      <div class="apps"><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
+      <div class="apps"><a href="/portal/">All apps</a><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
       <div class="spacer"></div><div class="who">${esc(S.me.name)}</div></header>
       <main class="${wide ? "wide" : ""}">${inner}</main>
       <nav class="tabs">${tabs.map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}</nav>`;

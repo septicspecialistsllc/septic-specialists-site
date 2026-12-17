@@ -19,3 +19,6 @@
 /crm/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-cache
+/portal/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache

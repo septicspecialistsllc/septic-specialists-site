@@ -103,7 +103,7 @@
   /* ---------- shell ---------- */
   function shell(active, content, mainClass = "") {
     const tab = (href, key, icon, label) => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}</a>`;
-    return `<header class="top"><img src="/permits/icon-192.png" alt=""><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
+    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/permits/icon-192.png" alt=""></a><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
       <nav><a href="#/" class="${active === "list" ? "on" : ""}">Permits</a><a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
       <span class="who">${esc(S.me.name)}</span></header>
       <main class="${mainClass}">${content}</main>

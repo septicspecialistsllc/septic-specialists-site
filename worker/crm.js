@@ -104,6 +104,7 @@ export async function handleCrm(request, env, ctx) {
   try {
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
+    if (path === "/hub" && method === "GET") return hub(env, user);
     if (!canUse(user)) return bad("Your login doesn't have CRM access. Ask the office.", 403);
     const office = () => (isOffice(user) ? null : bad("Only office staff can do that.", 403));
     const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
@@ -211,6 +212,62 @@ async function home(env, user) {
     unscheduled_work_orders: unsched ? unsched.n : 0,
     recent: recent.results,
   });
+}
+
+/* ------------------------------------------------------------------ portal (/portal) */
+
+// One summary for the home page that opens the CRM, Permits and Inventory. Each part is
+// filled only for the apps this login can open, and a part that fails is left out.
+async function hub(env, user) {
+  const office = isOffice(user), crew = user.role === "crew", inspector = user.role === "inspector";
+  const today = nyNowString().slice(0, 10);
+  const out = { user: { name: user.name, role: user.role }, today, apps: { crm: office || crew, permits: office || inspector, inventory: office || crew } };
+  const safe = async (fn) => { try { return await fn(); } catch (e) { console.log("hub", String(e)); return null; } };
+  if (office) {
+    out.crm = await safe(async () => {
+      const one = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).first().then((r) => (r ? r.n : 0));
+      return {
+        quotes: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND status = 'Quote'"),
+        work_orders: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND status = 'Work Order'"),
+        to_schedule: await one(`SELECT COUNT(*) n FROM crm_jobs j WHERE j.active = 1 AND j.status = 'Work Order'
+          AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)`, today),
+        visits_today: await one("SELECT COUNT(*) n FROM crm_visits WHERE active = 1 AND start_at BETWEEN ? AND ?", today + " 00:00:00", today + " 23:59:59"),
+        past_due: await one("SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND status IN ('Quote','Work Order') AND queue_id IS NOT NULL AND queue_until < ?", today),
+        imported: !!(await getSetting(env, "imported_at")),
+      };
+    });
+  } else if (crew) {
+    out.crm = await safe(async () => {
+      const me = await myStaff(env, user);
+      if (!me) return { my_today: 0, linked: false };
+      const visits = await visitsBetween(env, today + " 00:00:00", today + " 23:59:59", me.id);
+      return { my_today: visits.length, next: visits.find((v) => !v.checked_out_at) || null, linked: true };
+    });
+  }
+  if (office || inspector) {
+    out.permits = await safe(async () => {
+      const mine = inspector ? " AND i.inspector_id = ?" : "";
+      const b = inspector ? [user.inspector_id || -1] : [];
+      const one = (sql, ...x) => env.DB.prepare(sql).bind(...x).first().then((r) => (r ? r.n : 0));
+      return {
+        open: office ? await one("SELECT COUNT(*) n FROM permits WHERE archived = 0 AND ifnull(status,'') NOT IN ('Finalized','Cancelled')") : null,
+        waiting_final: office ? await one("SELECT COUNT(*) n FROM permits WHERE archived = 0 AND status = 'Waiting on Final'") : null,
+        requested: await one(`SELECT COUNT(*) n FROM inspections i JOIN permits p ON p.id = i.permit_id WHERE p.archived = 0 AND i.status = 'Requested'${mine}`, ...b),
+        scheduled: await one(`SELECT COUNT(*) n FROM inspections i JOIN permits p ON p.id = i.permit_id WHERE p.archived = 0 AND i.status = 'Scheduled'${mine}`, ...b),
+      };
+    });
+  }
+  if ((office || crew) && env.INV_DB) {
+    out.inventory = await safe(async () => {
+      const one = (sql) => env.INV_DB.prepare(sql).first().then((r) => (r ? r.n : 0));
+      return {
+        low: office ? await one("SELECT COUNT(*) n FROM inv_items WHERE active = 1 AND min_qty IS NOT NULL AND qty <= min_qty") : null,
+        open_lists: await one("SELECT COUNT(*) n FROM inv_lists WHERE status = 'Open'"),
+        items: await one("SELECT COUNT(*) n FROM inv_items WHERE active = 1"),
+      };
+    });
+  }
+  return json(out);
 }
 
 /* ------------------------------------------------------------------ jobs */
