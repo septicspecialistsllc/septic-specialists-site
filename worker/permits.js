@@ -336,12 +336,14 @@ async function changePassword(request, env, user) {
 
 /* ------------------------------------------------------------------ permits */
 
-// Inspectors only see permits with an inspection assigned to them.
+// Inspectors see permits assigned to them (the permit's usual inspector) and
+// permits with an inspection requested from them.
 async function canSee(env, user, permitId) {
   if (isStaff(user)) return true;
   if (user.role !== "inspector" || !user.inspector_id) return false;
-  const r = await env.DB.prepare("SELECT 1 FROM inspections WHERE permit_id = ? AND inspector_id = ? LIMIT 1")
-    .bind(permitId, user.inspector_id).first();
+  const r = await env.DB.prepare(
+    "SELECT 1 FROM permits WHERE id = ? AND inspector_id = ? UNION ALL SELECT 1 FROM inspections WHERE permit_id = ? AND inspector_id = ? LIMIT 1"
+  ).bind(permitId, user.inspector_id, permitId, user.inspector_id).first();
   return !!r;
 }
 
@@ -358,10 +360,11 @@ async function listPermits(env, user, url) {
   const where = ["1 = 1"];
   const binds = [];
   if (!isStaff(user)) {
-    where.push("p.id IN (SELECT permit_id FROM inspections WHERE inspector_id = ?)");
-    binds.push(user.inspector_id || -1);
+    where.push("(p.inspector_id = ? OR p.id IN (SELECT permit_id FROM inspections WHERE inspector_id = ?))");
+    binds.push(user.inspector_id || -1, user.inspector_id || -1);
   }
-  const archivedCol = isStaff(user) ? "p.archived" : `EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id})`;
+  // Inspectors: archived if they archived it themselves or the office archived it.
+  const archivedCol = isStaff(user) ? "p.archived" : `(p.archived = 1 OR EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id}))`;
   const sql = `SELECT p.*, ${archivedCol} AS my_archived,
       (SELECT COUNT(*) FROM documents d WHERE d.permit_id = p.id) AS doc_count,
       (SELECT group_concat(DISTINCT d.category) FROM documents d WHERE d.permit_id = p.id) AS doc_cats,
@@ -412,7 +415,9 @@ async function getPermit(env, user, id) {
   if (!permit) return bad("Not found", 404);
   if (!isStaff(user)) {
     delete permit.customer_phone; delete permit.customer_email;
-    permit.archived = (await env.DB.prepare("SELECT 1 FROM user_archived WHERE user_id = ? AND permit_id = ?").bind(user.id, id).first()) ? 1 : 0;
+    const mineArchived = !!(await env.DB.prepare("SELECT 1 FROM user_archived WHERE user_id = ? AND permit_id = ?").bind(user.id, id).first());
+    permit.office_archived = permit.archived ? 1 : 0;
+    permit.archived = mineArchived || permit.archived ? 1 : 0;
   }
   const [notes, docs, inspections] = await Promise.all([
     env.DB.prepare("SELECT * FROM notes WHERE permit_id = ? ORDER BY id DESC").bind(id).all(),
@@ -438,6 +443,10 @@ async function updatePermit(request, env, user, id) {
   if (!changed.length) return json({ ok: true });
   await env.DB.prepare(`UPDATE permits SET ${changed.map((c) => c + " = ?").join(", ")}, updated_at = datetime('now') WHERE id = ?`)
     .bind(...changed.map((c) => v[c]), id).run();
+  if (changed.includes("inspector_id")) {
+    const name = v.inspector_id ? (await env.DB.prepare("SELECT name FROM inspectors WHERE id = ?").bind(v.inspector_id).first())?.name : null;
+    await systemNote(env, id, user, name ? `Assigned to ${name} (shows in their portal)` : "Inspector unassigned");
+  }
   const shown = changed.filter((c) => !c.startsWith("customer_") && c !== "inspector_id");
   if (shown.length) await systemNote(env, id, user, shown.map((c) => `${LABELS[c]}: ${before[c] || "—"} → ${v[c] || "—"}`).join("\n"));
   return json({ ok: true });
@@ -651,7 +660,7 @@ async function listInspections(env, user) {
   if (!isStaff(user)) { where.push("i.inspector_id = ?"); binds.push(user.inspector_id || -1); }
   const rows = (await env.DB.prepare(
     `SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, p.address, p.permit_no, p.county, p.system_type, p.status AS permit_status,
-       ${isStaff(user) ? "p.archived" : `EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id})`} AS archived
+       ${isStaff(user) ? "p.archived" : `(p.archived = 1 OR EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id}))`} AS archived
      FROM inspections i JOIN permits p ON p.id = i.permit_id LEFT JOIN inspectors ins ON ins.id = i.inspector_id
      ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY CASE WHEN i.status IN ('Requested','Scheduled') THEN 0 ELSE 1 END, COALESCE(i.scheduled_date, i.preferred_date, i.created_at) ASC, i.id DESC

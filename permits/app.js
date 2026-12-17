@@ -104,10 +104,10 @@
   function shell(active, content, mainClass = "") {
     const tab = (href, key, icon, label) => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}</a>`;
     return `<header class="top"><img src="/permits/icon-192.png" alt=""><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
-      <nav>${isStaff() ? `<a href="#/" class="${active === "list" ? "on" : ""}">Permits</a>` : ""}<a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
+      <nav><a href="#/" class="${active === "list" ? "on" : ""}">Permits</a><a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
       <span class="who">${esc(S.me.name)}</span></header>
       <main class="${mainClass}">${content}</main>
-      <nav class="tabs">${isStaff() ? tab("#/", "list", I.list, "Permits") : ""}${tab("#/inspections", "insp", I.check, "Inspections")}${tab("#/more", "more", I.more, "More")}</nav>`;
+      <nav class="tabs">${tab("#/", "list", I.list, "Permits")}${tab("#/inspections", "insp", I.check, "Inspections")}${tab("#/more", "more", I.more, "More")}</nav>`;
   }
   const loading = () => `<div class="loading"><div class="spin"></div></div>`;
 
@@ -205,7 +205,7 @@
     const counties = [...new Set(all.map((p) => p.county).filter(Boolean))].sort();
     const systems = [...new Set(all.map((p) => p.system_type).filter(Boolean))].sort();
     $app.innerHTML = shell("list", `
-      <div class="pagehead"><h1>Permits</h1><div class="search"><span>${I.search}</span><input class="i" id="q" type="search" placeholder="Search address, permit #, notes…" value="${esc(f.q)}"></div></div>
+      <div class="pagehead"><h1>${isStaff() ? "Permits" : "My permits"}</h1><div class="search"><span>${I.search}</span><input class="i" id="q" type="search" placeholder="Search address, permit #, notes…" value="${esc(f.q)}"></div></div>
       <div class="chips" id="chips">${chips.map(([s, n]) => `<button class="chip ${f.status === s ? "on" : ""}" data-status="${esc(s)}">${esc(s === "Inspections" ? "Open inspections" : s)}<b>${n}</b></button>`).join("")}</div>
       <div class="filters">
         <select class="i" id="fCounty">${opts(counties, f.county, "All counties")}</select>
@@ -231,7 +231,6 @@
     }));
   }
   async function showList() {
-    if (!isStaff()) { location.hash = "#/inspections"; return; }
     if (!S.permits) $app.innerHTML = shell("list", loading());
     else renderList();
     const { permits } = await api("/list");
@@ -251,7 +250,7 @@
       <div><label class="f">County</label><select class="i" name="county">${opts(withCurrent(o.counties, p.county), p.county, "—")}</select></div>
       <div><label class="f">Type of system</label><select class="i" name="system_type">${opts(withCurrent(o.systems, p.system_type), p.system_type, "—")}</select></div>
       <div><label class="f">Inspector type</label><select class="i" name="inspector_type">${opts(withCurrent(o.inspectorTypes, p.inspector_type), p.inspector_type, "—")}</select></div>
-      <div><label class="f">Usual inspector</label><select class="i" name="inspector_id">${opts(ins, p.inspector_id, "—")}</select></div>
+      <div><label class="f">Assigned inspector</label><select class="i" name="inspector_id">${opts(ins, p.inspector_id, "—")}</select></div>
       <div><label class="f">Job #</label><input class="i" name="job_no" value="${esc(p.job_no)}" inputmode="numeric"></div>
       <div><label class="f">Permit date</label><input class="i" name="permit_date" type="date" value="${esc(p.permit_date)}"></div>
       <div><label class="f">Customer name</label><input class="i" name="customer_name" value="${esc(p.customer_name)}"></div>
@@ -261,7 +260,7 @@
   }
   const FIELDS = ["address", "permit_no", "status", "inspection_stage", "county", "system_type", "inspector_type", "inspector_id", "job_no", "permit_date", "customer_name", "customer_phone", "customer_email"];
   function permitForm(p) {
-    sheet("Edit permit", permitFields(p), {
+    sheet("Edit permit", permitFields(p) + `<p style="font-size:.85rem;color:var(--muted);margin-top:10px">The assigned inspector sees this permit in their portal (if they have a login) and is picked by default when you request an inspection.</p>`, {
       submitLabel: "Save",
       submit: async (form) => {
         const body = Object.fromEntries(FIELDS.map((k) => [k, val(form, k)]));
@@ -447,7 +446,7 @@
 
   /* ---------- permit detail ---------- */
   async function showPermit(id) {
-    if (!$app.querySelector("main.detail")) $app.innerHTML = shell(isStaff() ? "list" : "insp", loading(), "detail");
+    if (!$app.querySelector("main.detail")) $app.innerHTML = shell("list", loading(), "detail");
     let data;
     try { data = await api(`/p/${id}`); }
     catch (e) { $app.innerHTML = shell("list", `<div class="empty">${esc(e.message)}<br><br><a href="#/">Back to permits</a></div>`); return; }
@@ -488,7 +487,7 @@
     const o = S.meta.options;
     const inspector = S.meta.inspectors.find((i) => i.id === p.inspector_id);
     const kv = [["Permit #", p.permit_no], ["Status", p.status], ["Inspections", p.inspection_stage], ["County", p.county], ["System", p.system_type],
-      ["Inspector type", p.inspector_type], ["Usual inspector", inspector?.name], ["Job #", p.job_no], ["Permit date", p.permit_date ? day(p.permit_date) : ""],
+      ["Inspector type", p.inspector_type], ["Assigned inspector", inspector?.name], ["Job #", p.job_no], ["Permit date", p.permit_date ? day(p.permit_date) : ""],
       ["Customer", p.customer_name], ["Phone", p.customer_phone ? `<a href="tel:${esc(p.customer_phone)}">${esc(p.customer_phone)}</a>` : "", true],
       ["Email", p.customer_email ? `<a href="mailto:${esc(p.customer_email)}">${esc(p.customer_email)}</a>` : "", true]]
       .filter(([, v]) => v).map(([k, v, html]) => `<dt>${k}</dt><dd>${html ? v : esc(v)}</dd>`).join("");
@@ -500,9 +499,9 @@
         ${canUpload(c.id) ? `<button class="btn small ghost" data-act="upload" data-cat="${c.id}">${I.up} Add</button>` : ""}</div>
         ${list.length ? list.map(docRow).join("") : `<div class="none">None yet</div>`}</div>`;
     }).join("");
-    $app.innerHTML = shell(isStaff() ? "list" : "insp", `
-      <a class="back" href="${isStaff() ? "#/" : "#/inspections"}">${I.left} ${isStaff() ? "All permits" : "Inspections"}</a>
-      ${p.archived ? `<div class="note-info" style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b>Archived.</b> ${isStaff() ? "This permit is off the main list." : "It's off your inspections list. Find it any time under Archived."}</span><button class="btn small dark" data-act="unarchive">${isStaff() ? "Move back to active" : "Move back"}</button></div>` : ""}
+    $app.innerHTML = shell("list", `
+      <a class="back" href="#/">${I.left} ${isStaff() ? "All permits" : "My permits"}</a>
+      ${p.archived ? `<div class="note-info" style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b>Archived.</b> ${isStaff() ? "This permit is off the main list." : p.office_archived ? "The office has archived this permit. You can still open it and its documents." : "It's off your list. Find it any time under Archived."}</span>${isStaff() || !p.office_archived ? `<button class="btn small dark" data-act="unarchive">${isStaff() ? "Move back to active" : "Move back"}</button>` : ""}</div>` : ""}
       <div class="ph"><h1>${esc(p.address || "(no address)")}</h1><div class="meta">${pill(p.status || "No status")}<span>${esc([p.permit_no, p.county, p.system_type].filter(Boolean).join(" · "))}</span></div></div>
       <div class="actions">
         ${isStaff() ? `<button class="btn primary" data-act="reqinsp">${I.insp} Request inspection</button>` : ""}
