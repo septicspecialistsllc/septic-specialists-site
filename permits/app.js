@@ -72,7 +72,15 @@
       <div class="body">${inner}</div><div class="errbox"></div>
       ${submit ? `<div class="foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" type="submit">${esc(submitLabel)}</button></div>` : ""}</form>`;
     const close = () => { scrim.remove(); document.body.style.overflow = ""; };
-    scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
+    // Close only when the press starts and ends on the dark background, so selecting text
+    // with the mouse and letting go outside the box doesn't close it.
+    let downOnScrim = false;
+    scrim.addEventListener("pointerdown", (e) => { downOnScrim = e.target === scrim; });
+    scrim.addEventListener("click", (e) => {
+      if (e.target.closest("[data-close]")) return close();
+      if (e.target === scrim && downOnScrim && !String(window.getSelection() || "")) close();
+      downOnScrim = false;
+    });
     const form = scrim.querySelector("form");
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
@@ -494,7 +502,7 @@
     }).join("");
     $app.innerHTML = shell(isStaff() ? "list" : "insp", `
       <a class="back" href="${isStaff() ? "#/" : "#/inspections"}">${I.left} ${isStaff() ? "All permits" : "Inspections"}</a>
-      ${p.archived ? `<div class="note-info" style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b>Archived.</b> This permit is off the main list.</span>${isStaff() ? `<button class="btn small dark" data-act="unarchive">Move back to active</button>` : ""}</div>` : ""}
+      ${p.archived ? `<div class="note-info" style="display:flex;align-items:center;gap:10px"><span style="flex:1"><b>Archived.</b> ${isStaff() ? "This permit is off the main list." : "It's off your inspections list. Find it any time under Archived."}</span><button class="btn small dark" data-act="unarchive">${isStaff() ? "Move back to active" : "Move back"}</button></div>` : ""}
       <div class="ph"><h1>${esc(p.address || "(no address)")}</h1><div class="meta">${pill(p.status || "No status")}<span>${esc([p.permit_no, p.county, p.system_type].filter(Boolean).join(" · "))}</span></div></div>
       <div class="actions">
         ${isStaff() ? `<button class="btn primary" data-act="reqinsp">${I.insp} Request inspection</button>` : ""}
@@ -511,7 +519,7 @@
           <form class="addnote" id="noteForm"><textarea class="i" name="body" placeholder="Add a note…" rows="1"></textarea><button class="btn dark">Add</button></form>
           <ul class="tl">${notes.map((n) => `<li class="${n.kind}"><div class="by">${esc(n.author || "")} · ${n.kind === "legacy" ? "from the sheet" : esc(when(n.created_at))}</div><div class="body ${n.kind === "legacy" ? "legacy" : ""}">${esc(n.body)}</div></li>`).join("")}</ul>
         </div>
-        ${isStaff() && !p.archived ? `<div style="text-align:center;margin-top:6px"><button class="linkbtn" data-act="archive">Archive this permit</button></div>` : ""}
+        ${!p.archived ? `<div style="text-align:center;margin-top:6px"><button class="linkbtn" data-act="archive">Archive this permit</button></div>` : ""}
       </div></div>`, "detail");
 
     const nf = $app.querySelector("#noteForm");
@@ -549,9 +557,11 @@
       });
     }
     if (act === "archive") {
-      sheet("Archive this permit?", `<p>${esc(p.address || p.permit_no)} moves off the main list into <b>Archived</b>. Documents, inspections and notes are kept, and you can move it back any time.</p>`, {
+      sheet("Archive this permit?", isStaff()
+        ? `<p>${esc(p.address || p.permit_no)} moves off the main list into <b>Archived</b>. Documents, inspections and notes are kept, and you can move it back any time.</p>`
+        : `<p>${esc(p.address || p.permit_no)} moves off your inspections list into <b>Archived</b>, where you can still open it and its documents. This only changes your view.</p>`, {
         submitLabel: "Archive",
-        submit: async () => { await api(`/p/${p.id}/archive`, { method: "POST", body: { archived: true } }); toast("Archived"); S.permits = null; location.hash = "#/"; },
+        submit: async () => { await api(`/p/${p.id}/archive`, { method: "POST", body: { archived: true } }); toast("Archived"); S.permits = null; location.hash = isStaff() ? "#/" : "#/inspections"; },
       });
     }
     if (act === "unarchive") {
@@ -667,21 +677,43 @@
       },
     });
   }
+  S.insp = { q: "", view: "Open" };
   async function showInspections() {
     $app.innerHTML = shell("insp", loading());
     const { inspections } = await api("/inspections");
-    const open = inspections.filter((i) => ["Requested", "Scheduled"].includes(i.status));
-    const done = inspections.filter((i) => !["Requested", "Scheduled"].includes(i.status)).slice(0, 40);
+    S.inspections = inspections;
+    renderInspections();
+  }
+  function renderInspections() {
+    const all = S.inspections;
+    const isOpen = (i) => ["Requested", "Scheduled"].includes(i.status);
+    const views = {
+      Open: (i) => !i.archived && isOpen(i),
+      Results: (i) => !i.archived && !isOpen(i),
+      All: (i) => !i.archived,
+      Archived: (i) => !!i.archived,
+    };
+    const f = S.insp;
+    const matches = (i) => {
+      if (!views[f.view](i)) return false;
+      const q = f.q.trim().toLowerCase();
+      if (!q) return true;
+      const hay = [i.address, i.permit_no, i.county, i.kind, i.status, i.inspector_name, i.request_notes, i.result_notes, i.system_type].join(" ").toLowerCase();
+      return q.split(/\s+/).every((w) => hay.includes(w));
+    };
     const row = (i) => `<a class="pc" href="#/p/${i.permit_id}"><div class="row1"><div class="addr">${esc(i.address || i.permit_no || "Permit")}</div>${pill(i.status)}</div>
       <div class="sub">${esc([i.kind, i.permit_no, i.county, i.inspector_name].filter(Boolean).join(" · "))}</div>
       <div class="sub">${esc([i.scheduled_date ? "Scheduled " + day(i.scheduled_date) : "", i.preferred_date && !i.scheduled_date ? "Preferred " + day(i.preferred_date) : "", i.result_date ? "Result " + day(i.result_date) : "", "Requested " + when(i.created_at)].filter(Boolean).join(" · "))}</div>
       ${i.request_notes ? `<div class="last">${esc(i.request_notes)}</div>` : ""}</a>`;
+    const listHtml = () => { const l = all.filter(matches); return l.length ? l.map(row).join("") : `<div class="empty">${f.q ? "Nothing matches your search." : f.view === "Archived" ? "Nothing archived." : "No inspections here."}</div>`; };
     $app.innerHTML = shell("insp", `
-      <div class="pagehead"><h1>Inspections</h1></div>
-      ${!isStaff() ? `<p style="color:var(--muted);margin:-6px 0 14px">Inspections Septic Specialists has requested from you. Open one to schedule it, record the result or upload your report.</p>` : ""}
-      <h3 style="margin:6px 0 10px;font-family:Archivo;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Open · ${open.length}</h3>
-      <div class="list">${open.length ? open.map(row).join("") : `<div class="empty">No open inspection requests.</div>`}</div>
-      ${done.length ? `<h3 style="margin:22px 0 10px;font-family:Archivo;font-size:.85rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted)">Recent results</h3><div class="list">${done.map(row).join("")}</div>` : ""}`);
+      <div class="pagehead"><h1>Inspections</h1><div class="search"><span>${I.search}</span><input class="i" id="iq" type="search" placeholder="Search address, permit #, county…" value="${esc(f.q)}"></div></div>
+      ${!isStaff() ? `<p style="color:var(--muted);margin:-6px 0 12px">Inspections Septic Specialists has requested from you. Open one to schedule it, record the result or upload your report.</p>` : ""}
+      <div class="chips" id="ichips">${Object.keys(views).map((v) => `<button class="chip ${f.view === v ? "on" : ""}" data-view="${v}">${v === "Results" ? "Done" : v}<b>${all.filter(views[v]).length}</b></button>`).join("")}</div>
+      ${f.view === "Archived" ? `<p style="color:var(--muted);margin:0 0 10px;font-size:.92rem">${isStaff() ? "Inspections on archived permits." : "Permits you've archived. They're still here whenever you need them; open one and tap “Move back” to restore it."}</p>` : ""}
+      <div class="list" id="ilist">${listHtml()}</div>`);
+    $app.querySelector("#iq").addEventListener("input", (e) => { f.q = e.target.value; $app.querySelector("#ilist").innerHTML = listHtml(); });
+    $app.querySelector("#ichips").addEventListener("click", (e) => { const c = e.target.closest("[data-view]"); if (c) { f.view = c.dataset.view; renderInspections(); } });
   }
 
   /* ---------- more / admin ---------- */
@@ -717,7 +749,8 @@
     const { inspectors } = await api("/inspectors");
     $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a>
       <div class="pagehead"><h1 class="grow">Inspectors</h1><button class="btn primary" data-act="add">${I.plus} Add</button></div>
-      <div class="list">${inspectors.map((i) => `<button class="pc" style="text-align:left;cursor:pointer;font:inherit" data-act="edit" data-id="${i.id}">
+      <div class="search" style="margin-bottom:12px"><span>${I.search}</span><input class="i" id="insq" type="search" placeholder="Search name, email, county…"></div>
+      <div class="list" id="inslist">${inspectors.map((i) => `<button class="pc" style="text-align:left;cursor:pointer;font:inherit" data-act="edit" data-id="${i.id}" data-hay="${esc([i.name, i.email, i.phone, i.county, i.kind].join(" ").toLowerCase())}">
         <div class="row1"><div class="addr">${esc(i.name)}</div><span class="pill ${i.active ? "s-finalized" : ""}">${esc(i.kind)}${i.active ? "" : " · inactive"}</span></div>
         <div class="sub">${esc([i.email || "No email – requests will only be logged", i.phone, i.county].filter(Boolean).join(" · "))}</div></button>`).join("")}</div>`);
     const form = (i = { active: 1, kind: "Private" }) => sheet(i.id ? "Edit inspector" : "Add inspector", `
@@ -732,6 +765,10 @@
         await api(i.id ? `/inspectors/${i.id}` : "/inspectors", { method: i.id ? "PATCH" : "POST", body });
         S.meta = await api("/meta"); showInspectors();
       } });
+    $app.querySelector("#insq").addEventListener("input", (e) => {
+      const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+      $app.querySelectorAll("#inslist [data-hay]").forEach((el) => { el.style.display = words.every((w) => el.dataset.hay.includes(w)) ? "" : "none"; });
+    });
     $app.querySelector("main").addEventListener("click", (e) => {
       const b = e.target.closest("[data-act]"); if (!b) return;
       if (b.dataset.act === "add") form();

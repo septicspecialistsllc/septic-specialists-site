@@ -74,3 +74,10 @@ CREATE TABLE IF NOT EXISTS documents (
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS docs_permit ON documents(permit_id);
+-- Permits an inspector login has archived for themselves (doesn't affect the office's list).
+CREATE TABLE IF NOT EXISTS user_archived (
+  user_id INTEGER NOT NULL,
+  permit_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')),
+  PRIMARY KEY (user_id, permit_id)
+);

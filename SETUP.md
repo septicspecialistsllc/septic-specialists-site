@@ -68,7 +68,8 @@ A login-only web app at **/permits/** that replaces the Permit Progress Google S
 - **Logins**: Admin (everything, including logins), Staff (all permits), Inspector (only sees permits with inspections requested from them; can schedule, record results and upload reports; the office gets an email when they do).
 - **New permit intake**: enter the ServiceM8 job # to pull in the address, customer name, phone and email, and pick files from the job card to copy in (permit-looking files are ticked and filed automatically). Add the permit file and the app reads the AP number, address, county, system type and permit date from it (Claude, using `ANTHROPIC_API_KEY`), then shows what it found to apply. On an existing permit, use **ServiceM8** on the Details card, or **Read** next to a permit file.
 - **Rules**: a 1st inspection can only be requested once the permit is uploaded; a final only once the PPI is uploaded.
-- **Archive**: archive a permit from its page, or filter to Finalized and tap **Archive all**. Archived permits are under the **Archived** filter and can be moved back.
+- **Archive**: archive a permit from its page, or filter to Finalized and tap **Archive all**. Archived permits are under the **Archived** filter and can be moved back. Inspector logins can archive permits too, but only in their own view (saved in `user_archived`); it doesn't change the office's list.
+- **Search**: the Permits, Inspections and Inspectors screens each have a search box.
 - **Export**: More → Export to spreadsheet downloads every permit as a CSV.
 
 ### One-time setup

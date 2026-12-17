@@ -361,7 +361,8 @@ async function listPermits(env, user, url) {
     where.push("p.id IN (SELECT permit_id FROM inspections WHERE inspector_id = ?)");
     binds.push(user.inspector_id || -1);
   }
-  const sql = `SELECT p.*,
+  const archivedCol = isStaff(user) ? "p.archived" : `EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id})`;
+  const sql = `SELECT p.*, ${archivedCol} AS my_archived,
       (SELECT COUNT(*) FROM documents d WHERE d.permit_id = p.id) AS doc_count,
       (SELECT group_concat(DISTINCT d.category) FROM documents d WHERE d.permit_id = p.id) AS doc_cats,
       (SELECT COUNT(*) FROM inspections i WHERE i.permit_id = p.id AND i.status IN ('Requested','Scheduled')) AS open_inspections,
@@ -371,6 +372,7 @@ async function listPermits(env, user, url) {
     FROM permits p WHERE ${where.join(" AND ")} ORDER BY p.updated_at DESC, p.id DESC`;
   const rows = (await env.DB.prepare(sql).bind(...binds).all()).results;
   for (const r of rows) {
+    r.archived = r.my_archived ? 1 : 0; delete r.my_archived;
     if (r.last_note && r.last_note.length > 160) r.last_note = "…" + r.last_note.slice(-157);
     if (!isStaff(user)) { delete r.customer_phone; delete r.customer_email; }
   }
@@ -408,7 +410,10 @@ async function getPermit(env, user, id) {
   if (!(await canSee(env, user, id))) return bad("Not found", 404);
   const permit = await env.DB.prepare("SELECT * FROM permits WHERE id = ?").bind(id).first();
   if (!permit) return bad("Not found", 404);
-  if (!isStaff(user)) { delete permit.customer_phone; delete permit.customer_email; }
+  if (!isStaff(user)) {
+    delete permit.customer_phone; delete permit.customer_email;
+    permit.archived = (await env.DB.prepare("SELECT 1 FROM user_archived WHERE user_id = ? AND permit_id = ?").bind(user.id, id).first()) ? 1 : 0;
+  }
   const [notes, docs, inspections] = await Promise.all([
     env.DB.prepare("SELECT * FROM notes WHERE permit_id = ? ORDER BY id DESC").bind(id).all(),
     env.DB.prepare("SELECT id, permit_id, inspection_id, category, name, external_url, mime, size, uploaded_by, created_at, (r2_key IS NOT NULL) AS stored FROM documents WHERE permit_id = ? ORDER BY id DESC").bind(id).all(),
@@ -645,11 +650,12 @@ async function listInspections(env, user) {
   const binds = [];
   if (!isStaff(user)) { where.push("i.inspector_id = ?"); binds.push(user.inspector_id || -1); }
   const rows = (await env.DB.prepare(
-    `SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, p.address, p.permit_no, p.county, p.system_type
+    `SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, p.address, p.permit_no, p.county, p.system_type, p.status AS permit_status,
+       ${isStaff(user) ? "p.archived" : `EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id})`} AS archived
      FROM inspections i JOIN permits p ON p.id = i.permit_id LEFT JOIN inspectors ins ON ins.id = i.inspector_id
      ${where.length ? "WHERE " + where.join(" AND ") : ""}
      ORDER BY CASE WHEN i.status IN ('Requested','Scheduled') THEN 0 ELSE 1 END, COALESCE(i.scheduled_date, i.preferred_date, i.created_at) ASC, i.id DESC
-     LIMIT 300`
+     LIMIT 1000`
   ).bind(...binds).all()).results;
   return json({ inspections: rows });
 }
@@ -789,9 +795,16 @@ async function saveUser(request, env, user, id) {
 /* ------------------------------------------------------------------ archive */
 
 async function setArchived(request, env, user, id) {
-  if (!isStaff(user)) return bad("Only office staff can archive permits.", 403);
   const b = await readJson(request);
   const archived = b.archived === false ? 0 : 1;
+  if (!isStaff(user)) {
+    // Inspectors archive a permit only in their own view.
+    if (!(await canSee(env, user, id))) return bad("Not found", 404);
+    await env.DB.prepare(archived
+      ? "INSERT OR IGNORE INTO user_archived (user_id, permit_id) VALUES (?, ?)"
+      : "DELETE FROM user_archived WHERE user_id = ? AND permit_id = ?").bind(user.id, id).run();
+    return json({ ok: true });
+  }
   await env.DB.prepare("UPDATE permits SET archived = ?, updated_at = datetime('now') WHERE id = ?").bind(archived, id).run();
   await systemNote(env, id, user, archived ? "Permit archived" : "Permit moved back to active");
   return json({ ok: true });
