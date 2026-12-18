@@ -905,7 +905,7 @@ async function readPermit(request, env, user, id) {
 /* ------------------------------------------------------------------ ServiceM8 */
 
 async function sm8Get(env, path) {
-  const res = await fetch("https://api.servicem8.com/api_1.0/" + path, {
+  const res = await fetch((env.SERVICEM8_API_BASE || "https://api.servicem8.com/api_1.0/") + path, {
     headers: { "X-API-Key": env.SERVICEM8_API_KEY, Accept: "application/json" },
   });
   if (!res.ok) throw new Error(`ServiceM8 ${path}: ${res.status}`);

@@ -315,3 +315,9 @@ a.chip{text-decoration:none}
 .mline:first-child{border-top:0}
 .mline .bd{flex:1;min-width:0}
 .mline input.q{width:80px;min-height:40px;padding:7px 9px;text-align:right}
+.sm8box{border:1px solid var(--line);border-radius:12px;padding:8px 12px;background:var(--paper)}
+.sm8row{display:flex;align-items:center;gap:8px;border-top:1px solid var(--line)}
+.sm8row:first-of-type{border-top:0}
+.sm8row .check{flex:1;min-width:0;padding:7px 0}
+.sm8row .check span{word-break:break-word}
+.sm8row select{max-width:190px;min-height:38px;padding:6px 8px;font-size:.88rem}

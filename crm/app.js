@@ -487,6 +487,7 @@
       return list.length ? list.map((x) => `<div class="mini" style="margin-top:4px">${esc(x.kind)} · <b>${esc(x.status)}</b>${x.scheduled_date ? " · " + esc(x.scheduled_date) : ""}${x.inspector_name ? " · " + esc(x.inspector_name) : ""}</div>`).join("") : `<div class="none">No inspections yet.</div>`;
     };
     const pending = []; // files picked before the permit exists
+    let sm8 = null;      // ServiceM8 job card + its files
     sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Add permit · job #${j.job_no}`, `
       ${p ? "" : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div><div data-findbox class="hidden"><div class="search"><span>${I.search}</span><input class="i" data-pq placeholder="Permit #, address or customer"></div><div data-pres style="margin-top:6px"></div></div>`}
       <div class="grid2">${field("permit_no", "Permit #", inp("permit_no", v.permit_no, 'placeholder="e.g. AP1234567"'))}${field("status", "Status", sel("status", O.statuses, v.status))}</div>
@@ -498,6 +499,8 @@
       <div class="upl"><select class="i" data-cat>${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), "permit")}</select>
         <label class="btn small ghost">${I.cam} Add files<input type="file" data-files multiple accept="image/*,application/pdf,.doc,.docx" hidden></label></div>
       <div class="mini" data-pend></div>
+      ${j.job_no && permitMeta.servicem8 ? `<label class="f">Files on ServiceM8 job #${esc(j.job_no)}</label>
+        <div data-sm8 class="sm8box"><div class="mini">Looking up the job in ServiceM8…</div></div>` : ""}
       ${p ? `<label class="f">Inspections</label><div data-insp>${inspHtml()}</div>
         <button type="button" class="btn small ghost" data-req style="margin-top:8px">${I.plus} Request inspection</button>
         <div data-reqbox class="hidden reqbox"><div class="grid2">${field("r_kind", "Inspection", `<select class="i" data-rk>${opts(O.inspectionKinds, "1st Inspection")}</select>`)}
@@ -510,6 +513,16 @@
       wide: true, submitLabel: "Save & back to job",
       onOpen: (form, close) => {
         const pend = form.querySelector("[data-pend]");
+        const sbox = form.querySelector("[data-sm8]");
+        if (sbox) apiP(`/sm8/job?no=${encodeURIComponent(j.job_no)}`).then((r) => {
+          sm8 = r;
+          const have = new Set((detail ? detail.docs : []).map((x) => x.name));
+          const atts = r.attachments.filter((a) => !have.has(a.name));
+          sbox.innerHTML = atts.length ? `<div class="mini" style="margin-bottom:6px">Tick the files to copy into this permit. Permit-looking files are ticked for you.</div>` + atts.map((a) => `
+            <div class="sm8row"><label class="check"><input type="checkbox" data-att="${esc(a.uuid)}" ${a.suggest !== "other" ? "checked" : ""}><span>${esc(a.name)}<small class="mini"> ${esc(String(a.date || "").slice(0, 10))}</small></span></label>
+              <select class="i" data-attcat="${esc(a.uuid)}">${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), a.suggest)}</select></div>`).join("")
+            : `<div class="none">${r.attachments.length ? "Every file on the ServiceM8 job is already in this permit." : "No files on the ServiceM8 job."}</div>`;
+        }).catch((e) => { sbox.innerHTML = `<div class="none">${esc(e.message)}</div>`; });
         form.querySelector("[data-files]").addEventListener("change", async (e) => {
           const files = [...e.target.files]; e.target.value = "";
           if (!files.length) return;
@@ -564,7 +577,33 @@
           for (const [cat, files] of Object.entries(byCat)) { const fd = new FormData(); fd.append("category", cat); files.forEach((x) => fd.append("file", x)); await apiP(`/p/${id}/docs`, { method: "POST", raw: fd }); }
         }
         if (f.note && f.note.trim()) await apiP(`/p/${id}/notes`, { method: "POST", body: { body: f.note } });
-        toast(p ? "Permit saved" : "Permit added to this job");
+        const form = document.querySelector(".scrim form");
+        const items = form ? [...form.querySelectorAll("[data-att]:checked")].map((c) => ({ uuid: c.dataset.att, category: form.querySelector(`[data-attcat="${c.dataset.att}"]`).value })) : [];
+        let msg = p ? "Permit saved" : "Permit added to this job";
+        if (items.length && sm8) {
+          try {
+            const imp = await apiP(`/p/${id}/sm8-import`, { method: "POST", body: { job_uuid: sm8.job.uuid, items } });
+            msg += ` · ${imp.saved.length} file${imp.saved.length === 1 ? "" : "s"} copied from ServiceM8`;
+          } catch (e) { msg += ` · the ServiceM8 files didn't copy (${e.message}) — open the permit and try again`; }
+        }
+        // A permit file is in and details are still blank: read it and fill the blanks.
+        const hasPermitFile = items.some((x) => x.category === "permit") || pending.some((x) => x.cat === "permit");
+        const blanks = ["permit_no", "county", "system_type", "permit_date"].filter((k) => !body[k]);
+        if (hasPermitFile && blanks.length && permitMeta.reader) {
+          try {
+            const rd = await apiP(`/p/${id}/read-permit`, { method: "POST", body: {} });
+            const fill = {};
+            for (const k of ["permit_no", "county", "system_type", "permit_date", "address"]) {
+              let val = rd.found[k];
+              if (!val || (body[k] && k !== "address") || (k === "address" && body.address)) continue;
+              if (k === "county") val = O.counties.find((c) => c.toLowerCase() === val.toLowerCase()) || "";
+              if (k === "system_type") val = O.systems.find((c) => val.toLowerCase().includes(c.toLowerCase()) || c.toLowerCase().includes(val.toLowerCase())) || "";
+              if (val) fill[k] = val;
+            }
+            if (Object.keys(fill).length) { await apiP(`/p/${id}`, { method: "PATCH", body: fill }); msg += ` · read the permit: ${Object.keys(fill).map((k) => ({ permit_no: "permit #", county: "county", system_type: "system", permit_date: "date", address: "address" })[k]).join(", ")} filled in`; }
+          } catch (e) { msg += ` · couldn't read the permit (${e.message})`; }
+        }
+        toast(msg, 6000);
         done();
       },
     });
