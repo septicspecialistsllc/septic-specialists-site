@@ -358,3 +358,13 @@ ul.dl{list-style:none;margin:0;padding:0}
 .ph img{max-width:min(320px,100%);max-height:240px;border-radius:10px;border:1px solid var(--line);display:block;margin-top:4px}
 .di .doc{margin-top:4px}
 .attpick{display:grid;gap:2px;max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 10px}
+.nbadge{display:inline-block;background:#E8433A;color:#fff;border-radius:999px;font-size:.7rem;font-weight:800;padding:1px 7px;margin-left:4px;vertical-align:middle}
+.newtexts{border-left:5px solid #E8433A}
+.trow{display:block;text-decoration:none;color:inherit;padding:8px 0;border-top:1px solid var(--line)}
+.trow:first-of-type{border-top:0}
+.trow .mini{float:right}
+.jr.txt .msgb{white-space:pre-wrap;background:var(--paper);border-radius:10px;padding:7px 10px;margin:4px 0}
+.jr.txt.in .msgb{background:#FFF8E6}
+.jr.txt.unread{border-color:#E8433A}
+.di.failed .by b{color:var(--red)}
+code{font-size:.85rem;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:2px 6px;word-break:break-all}

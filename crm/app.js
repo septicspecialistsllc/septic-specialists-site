@@ -117,11 +117,11 @@
   function shell(active, inner, { wide } = {}) {
     const office = isOffice();
     const nav = office
-      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
+      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
       : [["#/", "home", "My jobs", I.jobs], ["#/more", "more", "More", I.more]];
-    const tabs = office ? nav.filter((n) => n[1] !== "customers").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
+    const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
-      <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
+      <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
       <div class="apps"><a href="/portal/">All apps</a><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
       <div class="spacer"></div><div class="who">${esc(S.me.name)}</div></header>
       <main class="${wide ? "wide" : ""}">${inner}</main>
@@ -199,6 +199,8 @@
         </div>
         <div class="card"><h3>Recently updated</h3><div class="jlist">${(d.recent || []).map(jobRow).join("") || `<div class="none">No jobs yet.</div>`}</div></div>
       </div><div>
+        ${(d.texts || []).length ? `<div class="card newtexts"><h3>New texts<span class="count">${d.texts.length}</span><a class="btn small ghost act" href="#/texts">Open</a></h3>
+          ${d.texts.map((t) => `<a class="trow" href="${t.job_id ? `#/job/${t.job_id}` : "#/texts?view=unmatched"}"><b>${esc(t.customer || t.from_addr)}</b>${t.job_no ? ` · #${esc(t.job_no)}` : " · not on a job"}<span class="mini">${esc(when(t.sent_at))}</span><div>${esc((t.body || "📷 photo").slice(0, 120))}</div></a>`).join("")}</div>` : ""}
         <div class="card"><h3>Invoicing<a class="btn small ghost act" href="#/invoicing">Open</a></h3><div class="more">
           <a class="row" href="#/invoicing?view=ready"><span>Ready to invoice<br><small>Completed jobs not invoiced yet</small></span><b>${inv.ready}</b></a>
           <a class="row" href="#/invoicing?view=unpaid"><span>Sent, not paid<br><small>${money(inv.owed)} owed</small></span><b>${inv.unpaid}</b></a>
@@ -496,6 +498,8 @@
       const inbound = it.direction === "in";
       const what = it.type === "sms" ? "Text" : "Email";
       title = inbound ? `${what} reply from customer` : `${what} sent${it.via === "phone" ? " from phone" : ""}`;
+      if (it.type === "sms" && !inbound && it.via === "twilio" && it.status) title += ` · ${({ queued: "sending", accepted: "sending", sending: "sending", sent: "sent", delivered: "delivered", undelivered: "not delivered", failed: "failed" })[it.status] || it.status}`;
+      if (it.type === "sms" && !inbound && /failed|undelivered/.test(it.status || "")) cls += " failed";
       if (inbound) cls += " inbound";
       const meta = inbound ? `From ${esc(it.from || "customer")}` : `To ${esc(it.to || "")}`;
       const long = (it.body || "").length > 420;
@@ -539,15 +543,21 @@
   function smsSheet(j, d, done) {
     const people = d.contacts.filter((c) => c.mobile || c.phone).map((c) => ({ value: e164(c.mobile || c.phone), label: `${[c.first, c.last].filter(Boolean).join(" ") || "Contact"} · ${c.mobile || c.phone} (${c.type.toLowerCase()})` }));
     const phone = matchMedia("(pointer:coarse)").matches;
+    const twilio = S.meta.sms_enabled;
+    let viaPhone = false;
     sheet(`Text · job #${j.job_no}`, `
       <label class="f" style="margin-top:0">To</label>${people.length ? `<select class="i" data-pick>${opts(people, people[0].value)}<option value="">Another number…</option></select>` : ""}
       <input class="i ${people.length ? "hidden" : ""}" name="to" type="tel" value="${esc(people.length ? people[0].value : "")}" placeholder="(904) 555-1234" style="margin-top:6px">
       <label class="f">Message</label><textarea class="i" name="body" rows="5" maxlength="1600" placeholder="Hi, this is Septic Specialists…"></textarea><div class="mini" data-count>0 / 160</div>
-      <p class="mini">${phone ? "Opens your phone's Messages app with this filled in. Tap send there." : "Opens your computer's messaging app (on a Mac: Messages; on Windows: Phone Link). If nothing opens, send it from your phone."}
-        It's saved in the diary. Replies come to your phone, not the CRM.</p>`, {
-      submitLabel: "Open Messages & save",
+      ${twilio ? `<p class="mini">Sent from the company number ${esc(S.meta.sms_from || "")}. Replies come back to this job's diary.
+          <button type="button" class="linkbtn" data-viaphone>Send from my phone instead</button></p>`
+        : `<p class="mini">${phone ? "Opens your phone's Messages app with this filled in. Tap send there." : "Opens your computer's messaging app (on a Mac: Messages; on Windows: Phone Link). If nothing opens, send it from your phone."}
+        It's saved in the diary. Replies come to your phone, not the CRM.</p>`}`, {
+      submitLabel: twilio ? "Send text" : "Open Messages & save",
       onOpen: (form) => {
         const pk = form.querySelector("[data-pick]"); if (pk) pk.addEventListener("change", () => { const to = form.querySelector("[name=to]"); to.value = pk.value; to.classList.toggle("hidden", !!pk.value); if (!pk.value) to.focus(); });
+        const vp = form.querySelector("[data-viaphone]");
+        if (vp) vp.addEventListener("click", () => { viaPhone = true; form.requestSubmit(); });
         const ta = form.querySelector("[name=body]"), c = form.querySelector("[data-count]");
         ta.addEventListener("input", () => { const n = ta.value.length; c.textContent = `${n} / ${n > 160 ? Math.ceil(n / 153) * 153 + " (" + Math.ceil(n / 153) + " texts)" : 160}`; });
       },
@@ -555,8 +565,12 @@
         const to = e164(f.to);
         if (!to || to.length < 11) throw new Error("Enter a phone number.");
         if (!f.body.trim()) throw new Error("Write a message.");
+        if (twilio && !viaPhone) {
+          await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body: f.body } });
+          toast("Text sent"); done(); return;
+        }
         location.href = `sms:${to}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(f.body)}`;
-        await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body: f.body } });
+        await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body: f.body, via_phone: true } });
         done();
       },
     });
@@ -947,6 +961,50 @@
     });
   }
 
+  /* ---------- texts ---------- */
+  async function showTexts(params) {
+    const view = params.get("view") || "unread";
+    const tabs = [["unread", "New replies"], ["unmatched", "Not on a job"], ["all", "All texts"]];
+    $app.innerHTML = shell("texts", `<div class="pagehead"><h1>Texts</h1></div>
+      ${S.meta.sms_enabled ? "" : `<div class="note-info">Texting through Twilio isn't connected yet${isAdmin() ? ` — see <a href="#/texting">More → Texting</a>` : ""}. Texts sent from phones still show here.</div>`}
+      <div class="chips">${tabs.map(([v, l]) => `<a class="chip ${view === v ? "on" : ""}" href="#/texts?view=${v}">${l}</a>`).join("")}</div><div id="list">${loading()}</div>`);
+    const d = await api(`/texts?view=${view}`);
+    const box = document.getElementById("list"); if (!box) return;
+    box.innerHTML = d.texts.length ? `<div class="jlist">${d.texts.map((t) => {
+      const inbound = t.direction === "in";
+      return `<div class="jr txt ${inbound ? "in" : ""} ${t.unread ? "unread" : ""}"><div class="bd">
+        <div class="nm">${inbound ? `From ${esc(t.from_addr)}` : `To ${esc(t.to_addr)}`}${t.customer ? ` · ${esc(t.customer)}` : ""}${t.job_no ? ` · <a href="#/job/${t.job_id}">job #${esc(t.job_no)}</a>` : ` · <b class="overdue">not on a job</b>`}</div>
+        <div class="msgb">${esc(t.body || "")}${t.attachments ? `<div class="mini">📷 ${JSON.parse(t.attachments).length} photo(s)</div>` : ""}</div>
+        <div class="mini">${esc(when(t.sent_at))}${!inbound && t.sent_by ? ` · ${esc(t.sent_by)}` : ""}${!inbound && t.status ? ` · ${esc(t.status)}` : ""}${t.via === "phone" ? " · from phone" : ""}</div></div>
+        <div class="rt">${t.job_id ? `<a class="btn small dark" href="#/job/${t.job_id}">Open job</a>` : `<button class="btn small primary" data-move="${t.id}">Move to job #</button>`}
+          ${t.unread ? `<button class="btn small ghost" data-read="${t.id}">Mark read</button>` : ""}</div></div>`; }).join("")}</div>`
+      : `<div class="empty">${{ unread: "No new replies.", unmatched: "Every text is on a job.", all: "No texts yet." }[view]}</div>`;
+    box.querySelectorAll("[data-read]").forEach((b) => b.addEventListener("click", async () => { await api(`/texts/${b.dataset.read}`, { method: "PATCH", body: { read: true } }); await loadMeta(); showTexts(params); }));
+    box.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", () => sheet("Move text to a job", `<label class="f" style="margin-top:0">Job number</label><input class="i" name="job_no" inputmode="numeric" placeholder="e.g. 1451" required>
+      <p class="mini">Other texts from the same number come along, and future texts from it will go to that job too.</p>`, {
+      submitLabel: "Move", submit: async (f) => { const r = await api(`/texts/${b.dataset.move}`, { method: "PATCH", body: { job_no: f.job_no, read: true } }); toast("Moved"); location.hash = `#/job/${r.job_id}`; } })));
+  }
+
+  function showTexting() {
+    const on = S.meta.sms_enabled, base = location.origin;
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Texting (Twilio)</h1></div>
+      <div class="card"><h3>Status</h3>${on ? `<p><span class="pill st-completed">Connected</span> Texts go out from <b>${esc(S.meta.sms_from || "your Twilio number")}</b>.</p>
+          <form id="tt" style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><input class="i" name="to" type="tel" placeholder="Your mobile number" style="max-width:240px"><button class="btn primary">Send a test text</button></form>`
+        : `<p><span class="pill st-unsuccessful">Not connected</span> Until it is, the Text button opens your phone's Messages app instead.</p>`}</div>
+      <div class="card"><h3>In Twilio, set your number's messaging webhooks to</h3>
+        <dl class="kv"><dt>A message comes in</dt><dd><code>${esc(base)}/api/crm/public/twilio/sms</code> (HTTP POST)</dd>
+        <dt>Status callback</dt><dd><code>${esc(base)}/api/crm/public/twilio/status</code> (sent automatically with each text)</dd></dl>
+        <p class="mini" style="margin-top:8px">If you use a Messaging Service, put the incoming URL on the Messaging Service's "Integration" page instead.</p></div>
+      <div class="card"><h3>Cloudflare secrets</h3><p>Add these in Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste them in chat.</p>
+        <dl class="kv"><dt>TWILIO_ACCOUNT_SID</dt><dd>Twilio Console home page (starts with AC)</dd><dt>TWILIO_AUTH_TOKEN</dt><dd>Next to the Account SID</dd>
+        <dt>TWILIO_FROM</dt><dd>Your Twilio number, like +19045551234</dd><dt>TWILIO_MESSAGING_SERVICE_SID</dt><dd>Optional: the Messaging Service your A2P campaign is attached to (starts with MG). Used instead of TWILIO_FROM when set.</dd></dl></div>
+      <form class="card" id="nf"><h3>Reply alerts</h3><label class="f" style="margin-top:0">Email this address when a customer texts in</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="i" name="sms_notify_email" type="email" value="${esc(S.meta.sms_notify_email || "")}" style="max-width:320px"><button class="btn ghost">Save</button></div></form>`);
+    const tt = document.getElementById("tt");
+    if (tt) tt.addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/texts/test", { method: "POST", body: Object.fromEntries(new FormData(tt)) }); toast("Test text sent. Reply to it to check replies come back."); } catch (err) { toast(err.message, 6000); } });
+    document.getElementById("nf").addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); } });
+  }
+
   /* ---------- book / edit a visit ---------- */
   function bookSheet({ job, visit, staffId, start }, done) {
     const v = visit || {};
@@ -1125,6 +1183,8 @@
     $app.innerHTML = shell("more", `<div class="pagehead"><h1>More</h1></div>
       <div class="card more">
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/wording"><span>Quote & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
@@ -1242,6 +1302,8 @@
       if (p === "/invoicing") return await showInvoicing(params);
       if (p === "/materials") return await showMaterials();
       if (p === "/wording") return showWording();
+      if (p === "/texts") return await showTexts(params);
+      if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
       if (p === "/staff") return showStaff();
