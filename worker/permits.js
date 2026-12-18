@@ -24,6 +24,7 @@ export const PERMIT_OPTIONS = {
   inspectionKinds: ["1st Inspection", "2nd / Cover-up", "Final", "Re-inspection", "Soils", "Other"],
   inspectionStatuses: ["Requested", "Scheduled", "Passed", "Failed", "Cancelled"],
   docCategories: [
+    { id: "application", label: "Application & Site Plan" },
     { id: "permit", label: "Permit" },
     { id: "soils", label: "Soils" },
     { id: "inspection", label: "Inspections" },

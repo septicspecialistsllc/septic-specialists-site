@@ -1,0 +1,225 @@
+/* Septic Specialists CRM — line-art site plan from county parcel data.
+   layout() turns a parcel outline (lon/lat) into a list of drawing pieces on a letter page (points, y up);
+   toSvg() shows it on screen and toPdf() draws the same pieces into a PDF. No aerial photos, lines only. */
+(function () {
+  "use strict";
+  const PAGE_W = 612, PAGE_H = 792;
+  const DRAW = { x0: 36, x1: 576, y0: 262, y1: 740 }; // drawing area above the title block
+  const SCALES = [10, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 1000, 2000];
+
+  function toFeet(ring) {
+    const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length, lon0 = ring.reduce((s, p) => s + p[0], 0) / ring.length;
+    const r = (lat0 * Math.PI) / 180;
+    const fy = (111132.954 - 559.822 * Math.cos(2 * r) + 1.175 * Math.cos(4 * r)) * 3.28084;
+    const fx = (111412.84 * Math.cos(r) - 93.5 * Math.cos(3 * r)) * 3.28084;
+    return { f: ([lon, lat]) => [(lon - lon0) * fx, (lat - lat0) * fy] };
+  }
+  const area = (pts) => { let a = 0; for (let i = 0; i < pts.length; i++) { const [x1, y1] = pts[i], [x2, y2] = pts[(i + 1) % pts.length]; a += x1 * y2 - x2 * y1; } return a / 2; };
+  const dist = (a, b) => Math.hypot(b[0] - a[0], b[1] - a[1]);
+  function cleanRing(pts) {
+    pts = pts.slice();
+    if (pts.length > 1 && dist(pts[0], pts[pts.length - 1]) < 0.01) pts.pop();
+    // Drop points that sit on a straight run or make a tiny jog, so every side gets one clean dimension.
+    let changed = true;
+    while (changed && pts.length > 3) {
+      changed = false;
+      for (let i = 0; i < pts.length && pts.length > 3; i++) {
+        const a = pts[(i - 1 + pts.length) % pts.length], b = pts[i], c = pts[(i + 1) % pts.length];
+        const ab = dist(a, b), bc = dist(b, c);
+        const cross = Math.abs((b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]));
+        if (ab < 0.75 || (ab && bc && cross / (ab * bc) < Math.sin((2.5 * Math.PI) / 180) && (b[0] - a[0]) * (c[0] - b[0]) + (b[1] - a[1]) * (c[1] - b[1]) > 0)) {
+          pts.splice(i, 1); changed = true; i--;
+        }
+      }
+    }
+    if (area(pts) < 0) pts.reverse(); // counter-clockwise: the lot is on the left of every side
+    return pts;
+  }
+  function segDist(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L));
+    return Math.hypot(p[0] - (a[0] + t * dx), p[1] - (a[1] + t * dy));
+  }
+  function inside([x, y], ring) {
+    let c = false;
+    for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      const [xi, yi] = ring[i], [xj, yj] = ring[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  }
+  // Distance from a point along a direction to the lot line (or null).
+  function ray(o, d, ring) {
+    let best = null;
+    for (let i = 0; i < ring.length; i++) {
+      const a = ring[i], b = ring[(i + 1) % ring.length];
+      const ex = b[0] - a[0], ey = b[1] - a[1];
+      const den = d[0] * ey - d[1] * ex; if (Math.abs(den) < 1e-9) continue;
+      const t = ((a[0] - o[0]) * ey - (a[1] - o[1]) * ex) / den;
+      const u = ((a[0] - o[0]) * d[1] - (a[1] - o[1]) * d[0]) / den;
+      if (t > 1e-6 && u >= -1e-9 && u <= 1 + 1e-9 && (best === null || t < best)) best = t;
+    }
+    return best;
+  }
+  const ft = (v) => (v >= 100 ? v.toFixed(1) : v.toFixed(1)).replace(/\.0$/, "") + "'";
+  const wrap = (s, size, maxW) => {
+    const words = String(s || "").split(/\s+/).filter(Boolean), out = []; let line = "";
+    const per = maxW / (size * 0.52);
+    for (const w of words) { if ((line + " " + w).trim().length > per && line) { out.push(line); line = w; } else line = (line + " " + w).trim(); }
+    if (line) out.push(line);
+    return out;
+  };
+
+  /* data: { parcel, ring:[[lon,lat]], buildings:[{ring}], point:[lon,lat], street }
+     plan: { show_existing, proposed: { on, width, depth, setback, offset }, label }
+     agent: { name, phone, email }   date: "MM/DD/YYYY" */
+  function layout(data, plan, agent, date) {
+    plan = plan || {};
+    const P = toFeet(data.ring);
+    let lot = cleanRing(data.ring.map(P.f));
+    // The side facing the street: the one closest to the address point on the road (else the longest side).
+    let fi = 0;
+    if (data.point) { const sp = P.f(data.point); let bd = Infinity; lot.forEach((a, i) => { const d = segDist(sp, a, lot[(i + 1) % lot.length]); if (d < bd) { bd = d; fi = i; } }); }
+    else { let bl = 0; lot.forEach((a, i) => { const l = dist(a, lot[(i + 1) % lot.length]); if (l > bl) { bl = l; fi = i; } }); }
+    if (Number.isInteger(plan.front_side)) fi = ((plan.front_side % lot.length) + lot.length) % lot.length;
+    const A = lot[fi], B = lot[(fi + 1) % lot.length];
+    const th = -Math.atan2(B[1] - A[1], B[0] - A[0]);
+    const rot = ([x, y]) => [(x - A[0]) * Math.cos(th) - (y - A[1]) * Math.sin(th), (x - A[0]) * Math.sin(th) + (y - A[1]) * Math.cos(th)];
+    lot = lot.map(rot);
+    const frontLen = dist(lot[fi], lot[(fi + 1) % lot.length]);
+    const blds = plan.show_existing === false ? [] : (data.buildings || []).map((b) => cleanRing(b.ring.map(P.f)).map(rot)).filter((r) => r.length >= 3);
+    // Proposed house, measured from the street side.
+    let house = null, fits = null, dims = [];
+    const pr = plan.proposed || {};
+    if (pr.on) {
+      const w = +pr.width || 40, dpt = +pr.depth || 50, sb = +pr.setback || 25, off = +pr.offset || 0;
+      const cx = frontLen / 2 + off;
+      const fy = sb;
+      house = [[cx - w / 2, fy], [cx + w / 2, fy], [cx + w / 2, fy + dpt], [cx - w / 2, fy + dpt]];
+      fits = house.every((p) => inside(p, lot)) && [[cx, fy + dpt / 2]].every((p) => inside(p, lot));
+      var overlaps = blds.some((b) => b.some((p) => inside(p, house)) || house.some((p) => inside(p, b)));
+      const mid = fy + dpt / 2;
+      const front = ray([cx, fy], [0, -1], lot), rear = ray([cx, fy + dpt], [0, 1], lot), left = ray([cx - w / 2, mid], [-1, 0], lot), right = ray([cx + w / 2, mid], [1, 0], lot);
+      if (front !== null) dims.push({ a: [cx, fy - front], b: [cx, fy], label: ft(front) });
+      if (rear !== null) dims.push({ a: [cx, fy + dpt], b: [cx, fy + dpt + rear], label: ft(rear) });
+      if (left !== null) dims.push({ a: [cx - w / 2 - left, mid], b: [cx - w / 2, mid], label: ft(left) });
+      if (right !== null) dims.push({ a: [cx + w / 2, mid], b: [cx + w / 2 + right, mid], label: ft(right) });
+      house.size = [w, dpt];
+    }
+    // Fit to a standard engineer's scale.
+    const all = lot.concat(house || [], ...blds);
+    const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
+    const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys, -24), maxY = Math.max(...ys);
+    const availW = DRAW.x1 - DRAW.x0 - 70, availH = DRAW.y1 - DRAW.y0 - 90;
+    const scaleFt = SCALES.find((s) => ((maxX - minX) * 72) / s <= availW && ((maxY - minY) * 72) / s <= availH) || 5000;
+    const k = 72 / scaleFt;
+    const ox = (DRAW.x0 + DRAW.x1) / 2 - ((minX + maxX) / 2) * k, oy = DRAW.y0 + 58 + (availH - (maxY - minY) * k) / 2 - minY * k;
+    const pg = ([x, y]) => [ox + x * k, oy + y * k];
+
+    const out = []; // {t:"line",a,b,w,dash} {t:"text",p,s,size,angle,bold,anchor}
+    const line = (a, b, w = 1, dash) => out.push({ t: "line", a, b, w, dash });
+    const text = (p, s, size = 8, o = {}) => out.push({ t: "text", p, s: String(s), size, angle: o.angle || 0, bold: !!o.bold, anchor: o.anchor || "middle" });
+    const poly = (r, w, dash) => r.forEach((p, i) => line(pg(p), pg(r[(i + 1) % r.length]), w, dash));
+
+    // Lot lines with their lengths, written just outside each side.
+    poly(lot, 1.6);
+    lot.forEach((a, i) => {
+      const b = lot[(i + 1) % lot.length], L = dist(a, b); if (L * k < 14) return;
+      const pa = pg(a), pb = pg(b), mx = (pa[0] + pb[0]) / 2, my = (pa[1] + pb[1]) / 2;
+      let ang = (Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) * 180) / Math.PI;
+      const nx = (pb[1] - pa[1]) / Math.hypot(pb[0] - pa[0], pb[1] - pa[1]), ny = -(pb[0] - pa[0]) / Math.hypot(pb[0] - pa[0], pb[1] - pa[1]); // outward (right of a ccw side)
+      if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
+      text([mx + nx * 8, my + ny * 8], ft(L), 8, { angle: ang, bold: true });
+    });
+    // Road in front.
+    const fa = pg([Math.min(0, minX) - 25, 0]), fb = pg([Math.max(frontLen, maxX) + 25, 0]);
+    line([fa[0], fa[1] - 18], [fb[0], fb[1] - 18], 0.6);
+    line([fa[0], fa[1] - 62], [fb[0], fb[1] - 62], 0.6);
+    line([fa[0], fa[1] - 40], [fb[0], fb[1] - 40], 0.5, [8, 5]);
+    const stName = (data.street || String(data.parcel.site_street || "").replace(/^\s*\d+[A-Z]?\s+/i, "") || "STREET").toUpperCase();
+    text([pg([frontLen / 2, 0])[0], fa[1] - 29], stName, 9, { bold: true });
+    // Buildings already there.
+    blds.forEach((r, i) => {
+      poly(r, 1);
+      const c = r.reduce((s, p) => [s[0] + p[0] / r.length, s[1] + p[1] / r.length], [0, 0]); const pc = pg(c);
+      if (house) { const top = Math.max(...r.map((p) => pg(p)[1])); text([pc[0], top + 6], "EXISTING STRUCTURE", 6, { bold: true }); return; }
+      text([pc[0], pc[1] + 3], i === 0 ? "EXISTING HOUSE" : "EXISTING", 6.5, { bold: true });
+      text([pc[0], pc[1] - 6], "STRUCTURE", 6.5);
+    });
+    // Proposed house with its distances to the lot lines.
+    if (house) {
+      poly(house, 1.4);
+      for (let i = 0; i < 4; i++) { const a = house[i]; const b = house[(i + 2) % 4]; if (i < 2) line(pg(a), pg(b), 0.3, [2, 3]); }
+      const c = pg([(house[0][0] + house[1][0]) / 2, (house[0][1] + house[2][1]) / 2]);
+      text([c[0], c[1] + 4], plan.label || "PROPOSED HOUSE", 7, { bold: true });
+      text([c[0], c[1] - 6], `${ft(house.size[0])} x ${ft(house.size[1])}`, 7);
+      dims.forEach((d) => {
+        const a = pg(d.a), b = pg(d.b); line(a, b, 0.5, [3, 2]);
+        const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
+        line([a[0] + nx * 3, a[1] + ny * 3], [a[0] - nx * 3, a[1] - ny * 3], 0.6); line([b[0] + nx * 3, b[1] + ny * 3], [b[0] - nx * 3, b[1] - ny * 3], 0.6);
+        let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
+        text([(a[0] + b[0]) / 2 + nx * 7, (a[1] + b[1]) / 2 + ny * 7], d.label, 7, { angle: ang });
+      });
+    }
+    // North arrow (turned with the drawing).
+    const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
+    const tip = [nc[0] + Math.cos(na) * 20, nc[1] + Math.sin(na) * 20], tail = [nc[0] - Math.cos(na) * 20, nc[1] - Math.sin(na) * 20];
+    const l1 = [tip[0] - Math.cos(na - 0.45) * 10, tip[1] - Math.sin(na - 0.45) * 10], l2 = [tip[0] - Math.cos(na + 0.45) * 10, tip[1] - Math.sin(na + 0.45) * 10];
+    line(tail, tip, 1.2); line(tip, l1, 1.2); line(tip, l2, 1.2);
+    text([tip[0] + Math.cos(na) * 9, tip[1] + Math.sin(na) * 9], "N", 11, { bold: true });
+    // Frame.
+    [[DRAW.x0, 36, DRAW.x1, 36], [DRAW.x1, 36, DRAW.x1, DRAW.y1 + 16], [DRAW.x1, DRAW.y1 + 16, DRAW.x0, DRAW.y1 + 16], [DRAW.x0, DRAW.y1 + 16, DRAW.x0, 36], [DRAW.x0, DRAW.y0 - 8, DRAW.x1, DRAW.y0 - 8]]
+      .forEach(([a, b, c, d]) => line([a, b], [c, d], 1));
+    // Title block.
+    const p = data.parcel, L0 = DRAW.x0 + 10;
+    let y = DRAW.y0 - 26;
+    text([L0, y], "SITE PLAN", 15, { bold: true, anchor: "start" });
+    text([DRAW.x1 - 10, y], `SCALE: 1" = ${scaleFt}'`, 9, { bold: true, anchor: "end" });
+    // Scale bar
+    const sbFt = scaleFt * 2, sbx = DRAW.x1 - 10 - 144, sby = y - 16;
+    line([sbx, sby], [sbx + 144, sby], 1); [0, 0.5, 1].forEach((t) => { line([sbx + 144 * t, sby - 3], [sbx + 144 * t, sby + 3], 1); text([sbx + 144 * t, sby - 11], `${Math.round(sbFt * t)}'`, 7); });
+    y -= 22;
+    const rows = [
+      ["Property address", p.site_address || ""], ["Owner of record", p.owner || ""], ["Owner mailing address", p.owner_address || ""],
+      ["Parcel ID", [p.parcel_id, p.county ? p.county + " County" : ""].filter(Boolean).join("   ")],
+      ["Section / Township / Range", [p.section, p.township, p.range].filter(Boolean).join(" / ")],
+      ["Lot area", p.lot_sqft ? `${Number(p.lot_sqft).toLocaleString("en-US")} sq ft (${(p.lot_sqft / 43560).toFixed(2)} acres)` : `${Math.round(Math.abs(area(lot))).toLocaleString("en-US")} sq ft (from GIS outline)`],
+    ];
+    for (const [k2, v] of rows) { text([L0, y], k2 + ":", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], v, 8, { anchor: "start" }); y -= 12; }
+    const legal = wrap(p.legal || "", 8, DRAW.x1 - L0 - 150);
+    text([L0, y], "Legal description:", 8, { bold: true, anchor: "start" });
+    (legal.length ? legal.slice(0, 3) : ["—"]).forEach((l, i) => text([L0 + 138, y - i * 11], l, 8, { anchor: "start" })); y -= Math.max(1, Math.min(3, legal.length)) * 11 + 4;
+    if (agent) { text([L0, y], "Prepared by:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], [agent.name, agent.phone, agent.email].filter(Boolean).join("  ·  "), 8, { anchor: "start" }); y -= 12; }
+    text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
+    wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, DRAW.x1 - L0 - 10)
+      .forEach((l) => { text([L0, y], l, 6.5, { anchor: "start" }); y -= 8.5; });
+    return { pieces: out, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
+  }
+
+  const escX = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  function toSvg(L) {
+    const Y = (y) => PAGE_H - y;
+    const body = L.pieces.map((e) => {
+      if (e.t === "line") return `<line x1="${e.a[0].toFixed(1)}" y1="${Y(e.a[1]).toFixed(1)}" x2="${e.b[0].toFixed(1)}" y2="${Y(e.b[1]).toFixed(1)}" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
+      const x = e.p[0].toFixed(1), y = Y(e.p[1]).toFixed(1);
+      return `<text x="${x}" y="${y}" font-family="Helvetica,Arial,sans-serif" font-size="${e.size}"${e.bold ? ' font-weight="700"' : ""} text-anchor="${e.anchor}" dominant-baseline="central"${e.angle ? ` transform="rotate(${(-e.angle).toFixed(1)} ${x} ${y})"` : ""}>${escX(e.s)}</text>`;
+    }).join("");
+    return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_W} ${PAGE_H}" style="background:#fff;width:100%;height:auto;display:block">${body}</svg>`;
+  }
+  // Draw onto a pdf-lib page (or a new page added to doc).
+  async function toPdf(PDFLib, doc, L) {
+    const page = doc.addPage([PAGE_W, PAGE_H]);
+    const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica), bold = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+    const black = PDFLib.rgb(0, 0, 0);
+    const clean = (s) => String(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/·/g, "-").replace(/[^\x20-\x7E\xA0-\xFF]/g, "");
+    for (const e of L.pieces) {
+      if (e.t === "line") { page.drawLine({ start: { x: e.a[0], y: e.a[1] }, end: { x: e.b[0], y: e.b[1] }, thickness: e.w, color: black, dashArray: e.dash || undefined }); continue; }
+      const f = e.bold ? bold : font, s = clean(e.s), w = f.widthOfTextAtSize(s, e.size);
+      const a = (e.angle * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
+      const shift = e.anchor === "middle" ? w / 2 : e.anchor === "end" ? w : 0, down = e.size * 0.35;
+      page.drawText(s, { x: e.p[0] - c * shift + sn * down, y: e.p[1] - sn * shift - c * down, size: e.size, font: f, color: black, rotate: PDFLib.degrees(e.angle) });
+    }
+    return page;
+  }
+  window.SitePlan = { layout, toSvg, toPdf };
+})();

@@ -195,3 +195,19 @@ Real two-way texting from the company number. Until it's connected, the Text but
 ### Still to come
 Online card payments, the field forms (ATU report, closeout, install checklist), text/email templates and automatic
 follow-ups, then the Google Play / App Store builds.
+
+## Starting a permit from a job (county records + site plan)
+
+On a job with no permit, tap **Start permit**. Type or confirm the property address and tap **Look up**:
+
+- The address is found with the U.S. Census geocoder, then matched to the parcel in the **Florida Statewide Cadastral** layer (FL Dept. of Revenue / county property appraiser data, updated yearly).
+- You get the **owner of record** (used as the applicant — never the customer), owner mailing address, county, parcel ID, legal description, section/township/range, and lot size.
+- Existing buildings come from **FEMA USA Structures** outlines (approximate).
+- The **site plan** is line art only: lot lines with each side's length, the street, north arrow, engineer's scale, and the existing building and/or a proposed house (width, depth, distance from the front line, left/right shift) with its distances to the lot lines. If the road is on the wrong side, tap **Street is on another side**.
+- When you save, the site plan PDF goes into the permit (under **Application & Site Plan**) and the job's files, and the property data is kept on the job.
+
+Agent and "submitted by" (default **Aqua Breeze Plumbing and AC**, 904-999-0087, info@septicspecialistsllc.com, title **Contractor**) are under **More → Permit applications**. The application date is the day the permit was started.
+
+In **Forms**, a new "Permit application" group of blanks is available (owner of record, owner address, parcel ID, legal, S-T-R, lot size, agent, submitted by, title, date). Forms set up before this keep their old choices — open the form under More → Forms and switch the applicant/owner blanks to *Applicant / owner of record*. When a job has a site plan, filling a permit form offers **Add the site plan as the last page**.
+
+Data sources are public and need no keys. Not a survey: lot lines are approximate and the yearly tax roll may lag a recent sale.

@@ -169,6 +169,8 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url);
+    if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/parcel$/)) && method === "PUT") return office() || saveParcel(request, env, user, +m[1]);
     if (path === "/forms" && method === "GET") return listForms(env, url, user);
     if (path === "/forms" && method === "POST") return office() || uploadForm(request, env, user);
     if ((m = path.match(/^\/forms\/(\d+)$/)) && method === "PATCH") return office() || saveForm(request, env, +m[1]);
@@ -224,7 +226,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
@@ -233,6 +235,7 @@ async function meta(env, user) {
   return json({
     statuses: STATUSES, staff, categories, badges, queues, templates, logins, tax_rates: taxRates, pay_methods: PAY_METHODS,
     invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, sms_notify_email: s.sms_notify_email || COMPANY.email,
+    agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
     sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null,
@@ -403,11 +406,11 @@ async function getJob(env, user, id) {
     // permit_id set = the office picked it (wins); 0 = they said "no permit" (don't guess);
     // empty = find it by the ServiceM8 job or job number.
     if (job.permit_id > 0) {
-      permit = await env.DB.prepare(`SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, i.name AS inspector
+      permit = await env.DB.prepare(`SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, p.created_at, i.name AS inspector
         FROM permits p LEFT JOIN inspectors i ON i.id = p.inspector_id WHERE p.id = ?`).bind(job.permit_id).first();
     } else if (job.permit_id !== 0) {
       permit = await env.DB.prepare(
-        `SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, i.name AS inspector
+        `SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, p.created_at, i.name AS inspector
          FROM permits p LEFT JOIN inspectors i ON i.id = p.inspector_id
          WHERE (p.sm8_job_uuid IS NOT NULL AND p.sm8_job_uuid = ?) OR (p.job_no IS NOT NULL AND trim(replace(p.job_no,'#','')) = ?)
          ORDER BY p.archived ASC, p.id DESC LIMIT 1`
@@ -439,7 +442,12 @@ async function getJob(env, user, id) {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token"]) delete job[k];
   }
   const diary = await buildDiary(env, job, { notes, files, visits, office: isOffice(user) });
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, permit, materials, billing, can_edit: isOffice(user) });
+  let parcel = null;
+  try {
+    const pr = await env.CRM_DB.prepare("SELECT address, data, plan, created_at FROM crm_parcels WHERE job_id = ?").bind(id).first();
+    if (pr) parcel = { address: pr.address, ...JSON.parse(pr.data), plan: pr.plan ? JSON.parse(pr.plan) : null, looked_up_at: pr.created_at };
+  } catch (e) { console.log("crm parcel read", String(e)); }
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, can_edit: isOffice(user) });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -970,6 +978,11 @@ async function saveSettings(request, env, user) {
   if ("mode" in b && !isAdmin(user)) return bad("Only an admin can do that.", 403);
   if (b.mode === "sync" || b.mode === "standalone") await setSetting(env, "mode", b.mode);
   if ("invoice_terms" in b) await setSetting(env, "invoice_terms", clean(b.invoice_terms, 2000));
+  if (b.agent && typeof b.agent === "object") {
+    const a = {}; for (const k of Object.keys(DEFAULT_AGENT)) a[k] = clean(b.agent[k], 160);
+    if (a.email && !validEmail(a.email)) return bad("That email address doesn't look right.");
+    await setSetting(env, "agent", JSON.stringify(a));
+  }
   if ("sms_notify_email" in b) { const e = clean(b.sms_notify_email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); await setSetting(env, "sms_notify_email", e || null); }
   if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
   return json({ ok: true });
@@ -1959,4 +1972,121 @@ async function formPdf(env, id) {
   const obj = await env.CRM_FILES.get(f.r2_key);
   if (!obj) return bad("The form file is missing.", 404);
   return new Response(obj.body, { headers: { "Content-Type": "application/pdf", "Cache-Control": "private, max-age=300" } });
+}
+
+/* ------------------------------------------------------------------ property lookup (permits & site plans) */
+
+// Who signs permit applications for the company (More → Permit applications).
+const DEFAULT_AGENT = { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
+// Florida Department of Revenue county numbers.
+const FL_COUNTY = { 11: "Alachua", 12: "Baker", 13: "Bay", 14: "Bradford", 15: "Brevard", 16: "Broward", 17: "Calhoun", 18: "Charlotte", 19: "Citrus", 20: "Clay", 21: "Collier", 22: "Columbia",
+  23: "Miami-Dade", 24: "DeSoto", 25: "Dixie", 26: "Duval", 27: "Escambia", 28: "Flagler", 29: "Franklin", 30: "Gadsden", 31: "Gilchrist", 32: "Glades", 33: "Gulf", 34: "Hamilton", 35: "Hardee",
+  36: "Hendry", 37: "Hernando", 38: "Highlands", 39: "Hillsborough", 40: "Holmes", 41: "Indian River", 42: "Jackson", 43: "Jefferson", 44: "Lafayette", 45: "Lake", 46: "Lee", 47: "Leon",
+  48: "Levy", 49: "Liberty", 50: "Madison", 51: "Manatee", 52: "Marion", 53: "Martin", 54: "Monroe", 55: "Nassau", 56: "Okaloosa", 57: "Okeechobee", 58: "Orange", 59: "Osceola",
+  60: "Palm Beach", 61: "Pasco", 62: "Pinellas", 63: "Polk", 64: "Putnam", 65: "St. Johns", 66: "St. Lucie", 67: "Santa Rosa", 68: "Sarasota", 69: "Seminole", 70: "Sumter",
+  71: "Suwannee", 72: "Taylor", 73: "Union", 74: "Volusia", 75: "Wakulla", 76: "Walton", 77: "Washington" };
+const PARCELS_URL = "https://services9.arcgis.com/Gh9awoU677aKree0/arcgis/rest/services/Florida_Statewide_Cadastral/FeatureServer/0/query";
+const STRUCTURES_URL = "https://services2.arcgis.com/FiaPA4ga0iQKduv3/arcgis/rest/services/USA_Structures_View/FeatureServer/0/query";
+const GEOCODER_URL = "https://geocoding.geo.census.gov/geocoder/locations/onelineaddress";
+const PARCEL_FIELDS = "CO_NO,PARCEL_ID,ALT_KEY,OWN_NAME,OWN_ADDR1,OWN_ADDR2,OWN_CITY,OWN_STATE,OWN_STATE_,OWN_ZIPCD,PHY_ADDR1,PHY_ADDR2,PHY_CITY,PHY_ZIPCD,S_LEGAL,TWN,RNG,SEC,LND_SQFOOT,ACT_YR_BLT,TOT_LVG_AR,DOR_UC,ASMNT_YR,NO_BULDNG";
+
+async function getJsonT(u, ms = 8000) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), ms);
+  try { const r = await fetch(u, { signal: ctl.signal, headers: { Accept: "application/json" } }); if (!r.ok) throw new Error("HTTP " + r.status); return await r.json(); }
+  finally { clearTimeout(t); }
+}
+const sqlq = (v) => String(v).replace(/'/g, "''");
+function ringCentroid(ring) { let x = 0, y = 0; for (const [a, b] of ring) { x += a; y += b; } return [x / ring.length, y / ring.length]; }
+function inRing([x, y], ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const [xi, yi] = ring[i], [xj, yj] = ring[j];
+    if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+// Biggest outer ring of an ArcGIS polygon (lon/lat).
+const mainRing = (g) => (g && g.rings ? g.rings.slice().sort((a, b) => b.length - a.length)[0] : null);
+
+async function propertyLookup(env, url) {
+  const address = clean(url.searchParams.get("address"), 200);
+  if (!address) return bad("Enter the property address.");
+  const parcelsUrl = env.GIS_PARCELS_URL || PARCELS_URL, structUrl = env.GIS_STRUCTURES_URL || STRUCTURES_URL, geoUrl = env.GEOCODER_URL || GEOCODER_URL;
+  // 1) Where is it? (Census geocoder; puts the point on the street, which also tells us the road side of the lot)
+  let point = null, matched = null, street = "";
+  try {
+    const g = await getJsonT(`${geoUrl}?address=${encodeURIComponent(address)}&benchmark=Public_AR_Current&format=json`, 7000);
+    const m = g && g.result && g.result.addressMatches && g.result.addressMatches[0];
+    if (m) {
+      point = [m.coordinates.x, m.coordinates.y]; matched = m.matchedAddress;
+      const c = m.addressComponents || {};
+      street = [c.preDirection, c.preType, c.streetName, c.suffixType, c.suffixDirection].filter(Boolean).join(" ");
+    }
+  } catch (e) { console.log("geocode", String(e)); }
+  // 2) Which parcel? First by the county's site address, then by the map point.
+  const num = (address.match(/^\s*(\d+[A-Z]?)\b/i) || [])[1];
+  const word = (address.replace(/^\s*\d+[A-Z]?\s+/i, "").replace(/^(N|S|E|W|NE|NW|SE|SW|North|South|East|West)\s+/i, "").match(/^[A-Za-z0-9']+/) || [])[0];
+  const zip = (address.match(/\b(3[234]\d{3})\b/) || [])[1];
+  const q = (params) => getJsonT(`${parcelsUrl}?${new URLSearchParams({ outFields: PARCEL_FIELDS, returnGeometry: "true", outSR: "4326", f: "json", ...params })}`, 9000);
+  let feats = [];
+  try {
+    if (num && word) {
+      let where = `PHY_ADDR1 LIKE '${sqlq(num)} %${sqlq(word.toUpperCase())}%'`;
+      if (zip) where += ` AND PHY_ZIPCD = ${+zip}`;
+      feats = (await q({ where, resultRecordCount: "25" })).features || [];
+    }
+    if (!feats.length && point) {
+      feats = (await q({ geometry: `${point[0]},${point[1]}`, geometryType: "esriGeometryPoint", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
+        distance: "40", units: "esriSRUnit_Meter", where: "1=1", resultRecordCount: "25" })).features || [];
+      if (num) { const exact = feats.filter((f) => String(f.attributes.PHY_ADDR1 || "").startsWith(num + " ")); if (exact.length) feats = exact; }
+    }
+  } catch (e) {
+    console.log("parcel query", String(e));
+    return bad("The state's parcel map didn't answer. Try again in a minute.", 502);
+  }
+  feats = feats.filter((f) => mainRing(f.geometry));
+  if (!feats.length) return bad(`Couldn't find a parcel for "${address}". Check the house number and street, or add the ZIP code.`, 404);
+  // Several matches (same address in two counties, or a split lot): take the one nearest the map point.
+  if (feats.length > 1 && point) {
+    const d = (f) => { const [cx, cy] = ringCentroid(mainRing(f.geometry)); return (cx - point[0]) ** 2 + (cy - point[1]) ** 2; };
+    feats.sort((a, b) => (inRing(point, mainRing(b.geometry)) - inRing(point, mainRing(a.geometry))) || d(a) - d(b));
+  }
+  const f = feats[0], a = f.attributes, ring = mainRing(f.geometry).map(([x, y]) => [Math.round(x * 1e7) / 1e7, Math.round(y * 1e7) / 1e7]);
+  // 3) Buildings already on the lot (FEMA USA Structures).
+  let buildings = [];
+  try {
+    const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
+    const env4326 = `${Math.min(...xs)},${Math.min(...ys)},${Math.max(...xs)},${Math.max(...ys)}`;
+    const b = await getJsonT(`${structUrl}?${new URLSearchParams({ geometry: env4326, geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
+      outFields: "OCC_CLS,PRIM_OCC,SQFEET", returnGeometry: "true", outSR: "4326", f: "json", resultRecordCount: "50" })}`, 7000);
+    buildings = (b.features || []).map((x) => ({ ring: mainRing(x.geometry), use: x.attributes.PRIM_OCC || x.attributes.OCC_CLS || "", sqft: x.attributes.SQFEET || null }))
+      .filter((x) => x.ring && inRing(ringCentroid(x.ring), ring));
+  } catch (e) { console.log("structures", String(e)); }
+  const ownerCityLine = [a.OWN_CITY, [String(a.OWN_STATE_ || "").trim() || (a.OWN_STATE || "").slice(0, 2), a.OWN_ZIPCD].filter(Boolean).join(" ")].filter((x) => String(x).trim()).join(", ");
+  const siteCityLine = [a.PHY_CITY, ["FL", a.PHY_ZIPCD].filter(Boolean).join(" ")].filter(Boolean).join(", ");
+  const parcel = {
+    source: "Florida Statewide Cadastral (FL Dept. of Revenue / county property appraiser)", tax_year: a.ASMNT_YR || null,
+    county: FL_COUNTY[a.CO_NO] || "", parcel_id: String(a.PARCEL_ID || "").trim(), alt_key: String(a.ALT_KEY || "").trim(),
+    owner: String(a.OWN_NAME || "").trim(),
+    owner_street: [a.OWN_ADDR1, a.OWN_ADDR2].map((x) => String(x || "").trim()).filter(Boolean).join(", "), owner_city: String(a.OWN_CITY || "").trim(),
+    owner_state: String(a.OWN_STATE_ || "").trim() || String(a.OWN_STATE || "").trim().slice(0, 2), owner_zip: a.OWN_ZIPCD ? String(a.OWN_ZIPCD) : "",
+    owner_address: [[a.OWN_ADDR1, a.OWN_ADDR2].map((x) => String(x || "").trim()).filter(Boolean).join(", "), ownerCityLine].filter(Boolean).join(", "),
+    site_street: String(a.PHY_ADDR1 || "").trim(), site_city: String(a.PHY_CITY || "").trim(), site_zip: a.PHY_ZIPCD ? String(a.PHY_ZIPCD) : "",
+    site_address: [String(a.PHY_ADDR1 || "").trim(), siteCityLine].filter(Boolean).join(", "),
+    legal: String(a.S_LEGAL || "").replace(/\s+/g, " ").trim(),
+    section: String(a.SEC || "").trim(), township: String(a.TWN || "").trim(), range: String(a.RNG || "").trim(),
+    lot_sqft: a.LND_SQFOOT || null, year_built: a.ACT_YR_BLT || null, living_sqft: a.TOT_LVG_AR || null, use_code: a.DOR_UC || null,
+  };
+  return json({ ok: true, address, matched, street, point, parcel, ring, buildings, others: feats.length - 1 });
+}
+
+async function saveParcel(request, env, user, jobId) {
+  const b = await readJson(request);
+  if (!b || !b.parcel || !Array.isArray(b.ring) || b.ring.length < 3) return bad("Look up the property first.");
+  const data = JSON.stringify({ parcel: b.parcel, ring: b.ring, buildings: Array.isArray(b.buildings) ? b.buildings.slice(0, 20) : [], point: b.point || null, street: clean(b.street, 120), matched: clean(b.matched, 200) });
+  if (data.length > 400000) return bad("That property outline is too detailed to save.");
+  const plan = b.plan ? JSON.stringify(b.plan).slice(0, 4000) : null;
+  await env.CRM_DB.prepare(`INSERT INTO crm_parcels (job_id, address, data, plan) VALUES (?, ?, ?, ?)
+    ON CONFLICT(job_id) DO UPDATE SET address = excluded.address, data = excluded.data, plan = excluded.plan, updated_at = datetime('now')`).bind(jobId, clean(b.address, 200), data, plan).run();
+  return json({ ok: true });
 }

@@ -352,8 +352,8 @@
           <dl class="kv"><dt>Permit #</dt><dd>${esc(d.permit.permit_no || "—")}</dd><dt>Status</dt><dd>${esc(d.permit.status || "—")}</dd>
           <dt>Inspection</dt><dd>${esc(d.permit.inspection_stage || "—")}</dd><dt>System</dt><dd>${esc(d.permit.system_type || "—")}${d.permit.county ? ` · ${esc(d.permit.county)}` : ""}</dd></dl>
           ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}</div>`
-      : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit on this job yet.</div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Add permit</button></div></div>` : "";
+      : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit on this job yet. Start one from this job: it looks the property up in the county records and draws the site plan.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Start permit</button></div></div>` : "";
     const mats = d.materials || (edit ? { lists: [], pulls: [] } : null);
     const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
         ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.${!j.sm8_uuid ? " (Needs the job to be in ServiceM8.)" : ""}</div>`}
@@ -601,11 +601,19 @@
     };
     const pending = []; // files picked before the permit exists
     let sm8 = null;      // ServiceM8 job card + its files
-    sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Add permit · job #${j.job_no}`, `
+    let parcel = d.parcel || null, plan = (parcel && parcel.plan) || null, lookedUp = false;
+    const propHtml = `<div class="propbox${p && !parcel ? " closed" : ""}">
+      <div class="prophead"><b>Property from county records</b>${p && !parcel ? `<button type="button" class="btn small ghost" data-popen>Look up property & site plan</button>` : ""}</div>
+      <div class="propin">
+        <div class="lookrow"><input class="i" data-paddr value="${esc((parcel && parcel.address) || v.address || j.site_address || "")}" placeholder="Property address, e.g. 1234 Main St, Jacksonville FL 32207">
+          <button type="button" class="btn small dark" data-plook>${I.search} Look up</button></div>
+        <div data-pinfo></div><div data-plan></div></div></div>`;
+    sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Start a new permit · job #${j.job_no}`, `
       ${p ? `<div class="chg"><span>Wrong permit on this job?</span><button type="button" class="btn small ghost" data-find>Change permit</button></div>`
           : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div>`}
       <div data-findbox class="hidden findbox"><div class="search"><span>${I.search}</span><input class="i" data-pq placeholder="Search permits: permit #, address, customer or job #"></div><div data-pres style="margin-top:6px"></div>
         ${p ? `<div class="chgbtns"><button type="button" class="btn small ghost" data-newinstead>${I.plus} Start a new permit instead</button><button type="button" class="btn small danger" data-nopermit>Remove permit from this job</button></div>` : ""}</div>
+      ${propHtml}
       <div class="grid2">${field("permit_no", "Permit #", inp("permit_no", v.permit_no, 'placeholder="e.g. AP1234567"'))}${field("status", "Status", sel("status", O.statuses, v.status))}</div>
       ${field("address", "Address", inp("address", v.address))}
       <div class="grid2">${field("system_type", "System", sel("system_type", O.systems, v.system_type, "—"))}${field("county", "County", sel("county", O.counties, v.county, "—"))}</div>
@@ -629,6 +637,19 @@
       wide: true, submitLabel: "Save & back to job",
       onOpen: (form, close) => {
         const pend = form.querySelector("[data-pend]");
+        propertyUi(form, {
+          get: () => ({ parcel, plan }),
+          set: (np, nplan, fresh) => { parcel = np; plan = nplan; if (fresh) lookedUp = true; },
+          date: () => mdY(p && p.created_at ? p.created_at : today()),
+          onParcel: (pc) => {
+            const cs = form.querySelector('select[name="county"]'), norm = (x) => String(x).toLowerCase().replace(/[^a-z]/g, "");
+            const hit = O.counties.find((c) => norm(c) === norm(pc.county));
+            if (hit && !cs.value) cs.value = hit;
+            const ad = form.querySelector('input[name="address"]');
+            if (!ad.value.trim() && pc.site_address) ad.value = pc.site_address;
+          },
+          auto: !p && !parcel, isNew: !p,
+        });
         const sbox = form.querySelector("[data-sm8]");
         if (sbox) apiP(`/sm8/job?no=${encodeURIComponent(j.job_no)}`).then((r) => {
           sm8 = r;
@@ -715,6 +736,23 @@
         }
         if (f.note && f.note.trim()) await apiP(`/p/${id}/notes`, { method: "POST", body: { body: f.note } });
         const form = document.querySelector(".scrim form");
+        const wantPlan = form && form.querySelector("[data-psave]") && form.querySelector("[data-psave]").checked;
+        let planMsg = "";
+        if (parcel && (lookedUp || wantPlan)) {
+          try {
+            await api(`/jobs/${j.id}/parcel`, { method: "PUT", body: { ...parcel, plan } });
+            if (wantPlan) {
+              const created = p && p.created_at ? p.created_at.slice(0, 10) : today();
+              const bytes = await sitePlanPdf(parcel, plan, mdY(created));
+              const name = `Site plan - ${(parcel.parcel.site_street || parcel.address || "property").replace(/[\\/:*?"<>|]+/g, "-")} - ${created}.pdf`;
+              const fd = new FormData(); fd.append("category", "application"); fd.append("file", new Blob([bytes], { type: "application/pdf" }), name);
+              await apiP(`/p/${id}/docs`, { method: "POST", raw: fd });
+              const fj = new FormData(); fj.append("file", new Blob([bytes], { type: "application/pdf" }), name); fj.append("form_name", "Site plan");
+              await api(`/jobs/${j.id}/files`, { method: "POST", raw: fj });
+              planMsg = " · site plan saved to the permit and the job";
+            }
+          } catch (e) { planMsg = ` · the site plan didn't save (${e.message})`; }
+        }
         const items = form ? [...form.querySelectorAll("[data-att]:checked")].map((c) => ({ uuid: c.dataset.att, category: form.querySelector(`[data-attcat="${c.dataset.att}"]`).value })) : [];
         let msg = p ? "Permit saved" : "Permit added to this job";
         if (items.length && sm8) {
@@ -740,10 +778,92 @@
             if (Object.keys(fill).length) { await apiP(`/p/${id}`, { method: "PATCH", body: fill }); msg += ` · read the permit: ${Object.keys(fill).map((k) => ({ permit_no: "permit #", county: "county", system_type: "system", permit_date: "date", address: "address" })[k]).join(", ")} filled in`; }
           } catch (e) { msg += ` · couldn't read the permit (${e.message})`; }
         }
-        toast(msg, 6000);
+        toast(msg + planMsg, 6000);
         done();
       },
     });
+  }
+
+  /* ---------- property lookup & site plan (used by the permit pop-up) ---------- */
+  const defaultPlan = (pc) => ({ show_existing: true, proposed: { on: !(pc.buildings || []).length, width: 40, depth: 50, setback: 25, offset: 0 } });
+  const agentInfo = () => S.meta.agent || { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
+  async function sitePlanPdf(pc, plan, date) {
+    const { PDFLib } = await pdfLibs();
+    const doc = await PDFLib.PDFDocument.create();
+    await window.SitePlan.toPdf(PDFLib, doc, window.SitePlan.layout(pc, plan, agentInfo(), date));
+    return doc.save();
+  }
+  function propertyUi(form, ctl) {
+    const box = form.querySelector(".propbox"), info = form.querySelector("[data-pinfo]"), planBox = form.querySelector("[data-plan]");
+    const openBtn = form.querySelector("[data-popen]");
+    if (openBtn) openBtn.addEventListener("click", () => { box.classList.remove("closed"); openBtn.remove(); if (!ctl.get().parcel) look(); });
+    const kv = (k, v2) => v2 ? `<dt>${k}</dt><dd>${esc(v2)}</dd>` : "";
+    function showInfo() {
+      const { parcel: pc } = ctl.get(); if (!pc) { info.innerHTML = ""; planBox.innerHTML = ""; return; }
+      const a = pc.parcel, ag = agentInfo();
+      info.innerHTML = `<dl class="kv prop">${kv("Applicant (owner of record)", a.owner)}${kv("Owner mailing address", a.owner_address)}${kv("Property", a.site_address)}
+        ${kv("County", a.county)}${kv("Parcel ID", a.parcel_id)}${kv("Legal description", a.legal)}${kv("Sec / Twp / Rng", [a.section, a.township, a.range].filter(Boolean).join(" / "))}
+        ${kv("Lot size", a.lot_sqft ? `${Number(a.lot_sqft).toLocaleString()} sq ft · ${(a.lot_sqft / 43560).toFixed(2)} acres` : "")}${kv("Year built", a.year_built ? String(a.year_built) : "")}
+        ${kv("Agent", `${ag.name} · ${ag.phone} · ${ag.email}`)}${kv("Submitted by", `${ag.submitted_by}, ${ag.title} · ${ctl.date()}`)}</dl>
+        <div class="mini">${esc(a.source)}${a.tax_year ? ` · ${a.tax_year} tax roll (a sale since then may not show yet)` : ""}${pc.others ? ` · ${pc.others} other parcel${pc.others > 1 ? "s" : ""} matched; this is the closest` : ""}</div>`;
+      drawPlan();
+    }
+    function drawPlan() {
+      const { parcel: pc, plan } = ctl.get(); const pl = plan || defaultPlan(pc); const pr = pl.proposed || {};
+      const nb = (pc.buildings || []).length;
+      planBox.innerHTML = `<label class="f">Site plan</label>
+        <div class="planctl">
+          ${nb ? `<label class="check"><input type="checkbox" data-pe ${pl.show_existing !== false ? "checked" : ""}> Show the ${nb} existing building${nb > 1 ? "s" : ""}</label>` : `<span class="mini">No buildings on record for this lot.</span>`}
+          <label class="check"><input type="checkbox" data-pp ${pr.on ? "checked" : ""}> Place a proposed house</label>
+          <button type="button" class="btn small ghost" data-pturn title="Use when the road is on a different side">Street is on another side</button></div>
+        <div class="grid4 ${pr.on ? "" : "hidden"}" data-pdims>
+          <div><label class="f">Width (ft)</label><input class="i" type="number" min="5" step="1" data-pw value="${pr.width || 40}"></div>
+          <div><label class="f">Depth (ft)</label><input class="i" type="number" min="5" step="1" data-pd value="${pr.depth || 50}"></div>
+          <div><label class="f">From front line (ft)</label><input class="i" type="number" min="0" step="1" data-ps value="${pr.setback ?? 25}"></div>
+          <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div></div>
+        <div data-pfit></div><div class="planprev"></div>
+        <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save this site plan (PDF) to the permit and the job when I save</label>`;
+      const q = (sel) => planBox.querySelector(sel);
+      let sides = 4;
+      const preview = () => {
+        const cur = ctl.get(); const p2 = cur.plan || defaultPlan(cur.parcel);
+        let L; try { L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date()); } catch (e) { q(".planprev").innerHTML = `<div class="none">Couldn't draw the site plan: ${esc(e.message)}</div>`; return; }
+        sides = L.sides;
+        q(".planprev").innerHTML = window.SitePlan.toSvg(L);
+        q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`
+          : L.overlaps ? `<div class="note-info" style="margin-top:8px">The proposed house overlaps an existing building. If it's replacing it, untick "Show the existing building".</div>` : "";
+      };
+      const upd = () => {
+        const cur = ctl.get(); const np = { ...(cur.plan || defaultPlan(cur.parcel)) };
+        if (q("[data-pe]")) np.show_existing = q("[data-pe]").checked;
+        np.proposed = { on: q("[data-pp]").checked, width: +q("[data-pw]").value || 40, depth: +q("[data-pd]").value || 50, setback: q("[data-ps]").value === "" ? 25 : +q("[data-ps]").value || 0, offset: +q("[data-po]").value || 0 };
+        q("[data-pdims]").classList.toggle("hidden", !np.proposed.on);
+        ctl.set(cur.parcel, np); preview();
+      };
+      planBox.querySelectorAll("[data-pe],[data-pp]").forEach((x) => x.addEventListener("change", upd));
+      planBox.querySelectorAll("[data-pw],[data-pd],[data-ps],[data-po]").forEach((x) => x.addEventListener("input", upd));
+      q("[data-psave]").addEventListener("change", (e) => (form.dataset.psave = e.target.checked ? "1" : "0"));
+      q("[data-pturn]").addEventListener("click", () => {
+        const cur = ctl.get(); const np = { ...(cur.plan || defaultPlan(cur.parcel)) };
+        np.front_side = (Number.isInteger(np.front_side) ? np.front_side : -1) + 1; if (np.front_side >= sides) np.front_side = 0;
+        ctl.set(cur.parcel, np); preview();
+      });
+      preview();
+    }
+    async function look() {
+      const addr = form.querySelector("[data-paddr]").value.trim();
+      if (!addr) { info.innerHTML = `<div class="none">Type the property address, then Look up.</div>`; return; }
+      info.innerHTML = `<div class="mini">Looking up ${esc(addr)} in the county parcel records…</div>`; planBox.innerHTML = "";
+      try {
+        const r = await api(`/property?address=${encodeURIComponent(addr)}`);
+        const pc = { address: addr, parcel: r.parcel, ring: r.ring, buildings: r.buildings, point: r.point, street: r.street, matched: r.matched, others: r.others };
+        form.dataset.psave = "1"; ctl.set(pc, defaultPlan(pc), true); ctl.onParcel(r.parcel); showInfo();
+      } catch (e) { info.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    }
+    form.querySelector("[data-plook]").addEventListener("click", look);
+    form.querySelector("[data-paddr]").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); look(); } });
+    if (ctl.get().parcel) { form.dataset.psave = ctl.isNew ? "1" : "0"; showInfo(); }
+    else if (ctl.auto) look();
   }
 
   /* ---------- materials pop-up (Inventory job list, tied to this job) ---------- */
@@ -978,6 +1098,11 @@
     ["Customer", [["customer_name", "Customer name"], ["first_name", "Customer first name"], ["last_name", "Customer last name"], ["customer_phone", "Customer phone"],
       ["customer_email", "Customer email"], ["billing_address", "Billing / mailing address"], ["contact_name", "Job contact name"], ["contact_phone", "Job contact phone"], ["contact_email", "Job contact email"]]],
     ["Permit", [["permit_no", "Permit #"], ["county", "County"], ["system_type", "System type"], ["permit_date", "Permit date"], ["inspector", "Inspector"], ["inspector_type", "Inspector type"], ["permit_status", "Permit status"]]],
+    ["Permit application", [["owner_of_record", "Applicant / owner of record"], ["owner_mailing", "Owner mailing address (full)"], ["owner_street", "Owner mailing street"],
+      ["owner_city", "Owner city"], ["owner_state", "Owner state"], ["owner_zip", "Owner ZIP"], ["parcel_id", "Parcel ID"], ["legal", "Legal description"], ["str", "Section-Township-Range"],
+      ["section", "Section"], ["township", "Township"], ["range", "Range"], ["lot_sqft", "Lot size (sq ft)"], ["lot_acres", "Lot size (acres)"], ["parcel_county", "County (from parcel)"],
+      ["prop_street", "Property street (county)"], ["prop_city", "Property city (county)"], ["prop_zip", "Property ZIP (county)"],
+      ["agent_name", "Agent name"], ["agent_phone", "Agent phone"], ["agent_email", "Agent email"], ["submitted_by", "Submitted by"], ["submitted_title", "Submitted by title"], ["app_date", "Date permit was started"]]],
     ["Company", [["company_name", "Septic Specialists LLC"], ["company_phone", "Company phone"], ["company_email", "Company email"], ["company_web", "Company website"], ["my_name", "Name of who fills it"]]],
     ["Other", [["ask", "Fill in when filling"], ["fixed", "Fixed text (type it)"], ["check", "Always ticked"], ["none", "Leave blank"]]],
   ];
@@ -1010,6 +1135,12 @@
       customer_phone: bc.mobile || bc.phone || c.mobile || c.phone || "", customer_email: bc.email || c.email || "", billing_address: j.billing_address || c.billing_address || c.address || j.site_address || "",
       contact_name: [jc.first, jc.last].filter(Boolean).join(" "), contact_phone: jc.mobile || jc.phone || "", contact_email: jc.email || "",
       permit_no: p.permit_no || "", county: p.county || "", system_type: p.system_type || "", permit_date: mdY(p.permit_date), inspector: p.inspector || "", inspector_type: p.inspector_type || "", permit_status: p.status || "",
+      ...(() => { const a = (d.parcel && d.parcel.parcel) || {}, ag = agentInfo(); return {
+        owner_of_record: a.owner || "", owner_mailing: a.owner_address || "", owner_street: a.owner_street || "", owner_city: a.owner_city || "", owner_state: a.owner_state || "", owner_zip: a.owner_zip || "",
+        parcel_id: a.parcel_id || "", legal: a.legal || "", str: [a.section, a.township, a.range].filter(Boolean).join("-"), section: a.section || "", township: a.township || "", range: a.range || "",
+        lot_sqft: a.lot_sqft ? Number(a.lot_sqft).toLocaleString("en-US") : "", lot_acres: a.lot_sqft ? (a.lot_sqft / 43560).toFixed(2) : "", parcel_county: a.county || p.county || "",
+        prop_street: a.site_street || "", prop_city: a.site_city || "", prop_zip: a.site_zip || "",
+        agent_name: ag.name, agent_phone: ag.phone, agent_email: ag.email, submitted_by: ag.submitted_by, submitted_title: ag.title, app_date: mdY(p.created_at || today()) }; })(),
       company_name: "Septic Specialists LLC", company_phone: "(904) 980-0493", company_email: "info@septicspecialistsllc.com", company_web: "septicspecialistsllc.com", my_name: S.me.name,
     };
   }
@@ -1017,10 +1148,14 @@
   function guessSource(name, type) {
     const n = String(name || "").toLowerCase().replace(/[_\-.\[\]0-9]+/g, " ");
     if (type === "check") return "ask";
-    const R = [[/sign/, "none"], [/permit/, "permit_no"], [/job\s*(no|num|#)|work order/, "job_no"], [/e-?mail/, "customer_email"], [/phone|tel|cell|mobile/, "customer_phone"],
-      [/county/, "county"], [/zip|postal/, "zip"], [/\bcity\b/, "city"], [/\bstate\b|\bst\b/, "state"], [/date/, "today"],
+    const R = [[/sign/, "none"], [/agent.*(phone|tel)/, "agent_phone"], [/agent.*mail/, "agent_email"], [/agent/, "agent_name"],
+      [/submit.*title|\btitle\b/, "submitted_title"], [/submit/, "submitted_by"], [/parcel|property\s*id|\bpin\b|tax\s*id|re\s*#/, "parcel_id"], [/legal/, "legal"],
+      [/\bsec(tion)?\b/, "section"], [/township|\btwp\b/, "township"], [/\brange\b|\brng\b/, "range"], [/acre/, "lot_acres"], [/lot\s*(size|area)|sq\s*f/, "lot_sqft"],
+      [/(owner|applicant).*(phone|tel|cell)/, "customer_phone"], [/(owner|applicant).*mail.*addr|(owner|applicant).*addr/, "owner_mailing"], [/(owner|applicant).*e-?mail/, "customer_email"],
+      [/(owner|applicant).*city/, "owner_city"], [/(owner|applicant).*state/, "owner_state"], [/(owner|applicant).*zip/, "owner_zip"], [/applicant|owner/, "owner_of_record"], [/permit/, "permit_no"], [/job\s*(no|num|#)|work order/, "job_no"], [/e-?mail/, "customer_email"], [/phone|tel|cell|mobile/, "customer_phone"],
+      [/county/, "county"], [/zip|postal/, "zip"], [/\bcity\b/, "city"], [/\bstate\b|\bst\b/, "state"], [/date/, "app_date"],
       [/contractor|company|business|firm/, "company_name"], [/first\s*name/, "first_name"], [/last\s*name/, "last_name"],
-      [/owner|customer|applicant|client|property\s*owner|\bname\b/, "customer_name"], [/mail(ing)?\s*addr|billing/, "billing_address"],
+      [/customer|client|\bname\b/, "customer_name"], [/mail(ing)?\s*addr|billing/, "billing_address"],
       [/address|street|site|property|location/, "site_address"], [/system|tank\s*type|atu/, "system_type"], [/inspector/, "inspector"]];
     for (const [re, src] of R) if (re.test(n)) return src;
     return "ask";
@@ -1052,7 +1187,7 @@
     }
     return { doc, pages, acro: [...acro.values()] };
   }
-  async function buildPdf(form, values) {
+  async function buildPdf(form, values, extra = {}) {
     const { PDFLib } = await pdfLibs();
     const pdf = await PDFLib.PDFDocument.load(await formBytes(form.id), { ignoreEncryption: true });
     const font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
@@ -1087,6 +1222,7 @@
       const size = fld.size || 10;
       pg.drawText(t, { x: fld.x, y: fld.y - size, size, font: cfont, maxWidth: fld.w || 200, lineHeight: size * 1.18, color: PDFLib.rgb(0.05, 0.1, 0.35) });
     }
+    if (extra.parcel) await window.SitePlan.toPdf(PDFLib, clean, window.SitePlan.layout(extra.parcel, extra.parcel.plan, agentInfo(), extra.date));
     return clean.save();
   }
 
@@ -1247,18 +1383,22 @@
       : `<label class="f">${esc(label(x))}${x.source !== "ask" && x.source !== "fixed" ? ` <span class="mini">· ${esc(SRC_LABEL[x.source] || "")}</span>` : ""}</label>
          ${String(start(x)).length > 60 || /description|work_done/.test(x.source) ? `<textarea class="i" data-v="${esc(x.id)}" rows="3">${esc(start(x))}</textarea>` : `<input class="i" data-v="${esc(x.id)}" value="${esc(start(x))}">`}`;
     const asks = fields.filter((x) => x.source === "ask"), filled = fields.filter((x) => x.source !== "ask");
+    const planOk = !!(d.parcel && d.parcel.ring);
+    const planDefault = planOk && /permit|application|septic|osts|site/i.test(form.name + " " + (form.category || ""));
+    const ext = (fm) => (planOk && fm.querySelector("[data-addplan]") && fm.querySelector("[data-addplan]").checked ? { parcel: d.parcel, date: vals.app_date } : {});
     sheet(`${form.name} · job #${j.job_no}`, `
+      ${planOk ? `<label class="check" style="margin:0 0 10px"><input type="checkbox" data-addplan ${planDefault ? "checked" : ""}> Add the site plan as the last page</label>` : ""}
       ${asks.length ? `<div class="note-info" style="margin-top:0">${asks.length} blank${asks.length > 1 ? "s" : ""} to fill in. The rest came from the job. Check them, change anything, then save.</div>${asks.map(row).join("")}<hr class="sep">` : `<div class="note-info" style="margin-top:0">Everything below came from the job. Check it, then save.</div>`}
       ${filled.map(row).join("")}`, {
       wide: true, submitLabel: "Save to job",
       extraFoot: `<button type="button" class="btn ghost" data-prev>Preview</button>`,
       onOpen: (fm) => fm.querySelector("[data-prev]").addEventListener("click", async (e) => {
         e.target.disabled = true;
-        try { const bytes = await buildPdf(form, collect(fm)); window.open(URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), "_blank"); }
+        try { const bytes = await buildPdf(form, collect(fm), ext(fm)); window.open(URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), "_blank"); }
         catch (err) { toast(err.message); } e.target.disabled = false;
       }),
       submit: async (f, fm) => {
-        const bytes = await buildPdf(form, collect(fm));
+        const bytes = await buildPdf(form, collect(fm), ext(fm));
         const fd = new FormData();
         fd.append("file", new Blob([bytes], { type: "application/pdf" }), `${form.name.replace(/[\\/:*?"<>|]+/g, "-")} - job ${j.job_no} - ${today()}.pdf`);
         fd.append("form_name", form.name);
@@ -1291,6 +1431,20 @@
     box.querySelectorAll("[data-move]").forEach((b) => b.addEventListener("click", () => sheet("Move text to a job", `<label class="f" style="margin-top:0">Job number</label><input class="i" name="job_no" inputmode="numeric" placeholder="e.g. 1451" required>
       <p class="mini">Other texts from the same number come along, and future texts from it will go to that job too.</p>`, {
       submitLabel: "Move", submit: async (f) => { const r = await api(`/texts/${b.dataset.move}`, { method: "PATCH", body: { job_no: f.job_no, read: true } }); toast("Moved"); location.hash = `#/job/${r.job_id}`; } })));
+  }
+
+  function showApplicant() {
+    const a = agentInfo();
+    const row = (k, l, extra = "") => `<label class="f">${l}</label><input class="i" name="${k}" value="${esc(a[k] || "")}" ${extra}>`;
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Permit applications</h1></div>
+      <div class="card" style="max-width:620px"><p class="mini" style="margin-top:0">Used on every new permit: the <b>applicant</b> is always the owner of record from the county parcel records (not the customer). These fill the agent and "submitted by" blanks, and the date is the day the permit was started.</p>
+      <form id="agf">${row("name", "Agent name")}<div class="grid2">${row("phone", "Agent phone", 'inputmode="tel"')}${row("email", "Agent email", 'type="email"')}</div>
+        <div class="grid2">${row("submitted_by", "Submitted by")}${row("title", "Title")}</div>
+        <button class="btn primary" style="margin-top:12px">Save</button></form></div>`);
+    document.getElementById("agf").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { await api("/settings", { method: "PATCH", body: { agent: Object.fromEntries(new FormData(e.target)) } }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); }
+    });
   }
 
   function showTexting() {
@@ -1492,6 +1646,7 @@
       <div class="card more">
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
@@ -1615,6 +1770,7 @@
       if (p === "/forms") return await showForms();
       if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);
       if (p === "/texting" && isAdmin()) return showTexting();
+      if (p === "/applicant" && isAdmin()) return showApplicant();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
       if (p === "/staff") return showStaff();
