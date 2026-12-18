@@ -1845,10 +1845,13 @@ async function twilioStatus(request, env) {
 async function listTexts(env, url) {
   const view = url.searchParams.get("view") || "unread";
   const where = { unread: "m.unread = 1", unmatched: "m.job_id = 0", all: "m.via IN ('twilio','phone','servicem8')" }[view] || "m.unread = 1";
-  const rows = await env.CRM_DB.prepare(
-    `SELECT m.id, m.job_id, m.direction, m.to_addr, m.from_addr, m.body, m.sent_at, m.status, m.unread, m.via, m.sent_by, m.attachments, j.job_no, j.site_address, c.name AS customer
-     FROM crm_messages m LEFT JOIN crm_jobs j ON j.id = m.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
-     WHERE m.channel = 'sms' AND ${where} ORDER BY m.sent_at DESC LIMIT 200`).all();
+  let rows;
+  try {
+    rows = await env.CRM_DB.prepare(
+      `SELECT m.id, m.job_id, m.direction, m.to_addr, m.from_addr, m.body, m.sent_at, m.status, m.unread, m.via, m.sent_by, m.attachments, j.job_no, j.site_address, c.name AS customer
+       FROM crm_messages m LEFT JOIN crm_jobs j ON j.id = m.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+       WHERE m.channel = 'sms' AND ${where} ORDER BY m.sent_at DESC LIMIT 200`).all();
+  } catch (e) { console.log("crm texts", String(e)); return json({ texts: [], sms_enabled: twilioOn(env), setup_pending: true }); }
   return json({ texts: rows.results, sms_enabled: twilioOn(env) });
 }
 
