@@ -2095,6 +2095,17 @@ async function propertyLookup(env, url) {
     section: String(a.SEC || "").trim(), township: String(a.TWN || "").trim(), range: String(a.RNG || "").trim(),
     lot_sqft: a.LND_SQFOOT || null, year_built: a.ACT_YR_BLT || null, living_sqft: a.TOT_LVG_AR || null, use_code: a.DOR_UC || null,
   };
+  // The state roll is yearly; where the county publishes its own current records, take the owner from there.
+  const live = await liveOwner(env, a.CO_NO, parcel.parcel_id, ring).catch((e) => { console.log("live owner", String(e)); return null; });
+  if (live && live.owner) {
+    parcel.owner_roll = parcel.owner;
+    parcel.owner = live.owner;
+    if (live.street || live.city) {
+      parcel.owner_street = live.street; parcel.owner_city = live.city; parcel.owner_state = live.state; parcel.owner_zip = live.zip;
+      parcel.owner_address = [live.street, [live.city, [live.state, live.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")].filter(Boolean).join(", ");
+    }
+    parcel.owner_source = live.source;
+  }
   return json({ ok: true, address, matched, street, point, parcel, ring, buildings, buildings_failed: buildingsFailed, others: feats.length - 1 });
 }
 
@@ -2174,4 +2185,37 @@ async function suggestionFile(env, user, id, i) {
   const f = JSON.parse(r.files || "[]")[i]; if (!f) return bad("Not found.", 404);
   const obj = await env.CRM_FILES.get(f.key); if (!obj) return bad("That file is gone.", 404);
   return new Response(obj.body, { headers: { "Content-Type": f.type || "application/octet-stream", "Content-Disposition": `inline; filename="${f.name.replace(/"/g, "")}"`, "Cache-Control": "private, max-age=300" } });
+}
+
+// County property appraiser layers that are kept current (the statewide roll is updated once a year).
+const LIVE_OWNER = {
+  26: { // Duval: City of Jacksonville / Duval County Property Appraiser
+    url: "https://maps.coj.net/coj/rest/services/CityBiz/Parcels/MapServer/0/query", source: "Duval County Property Appraiser (current record)",
+    idWhere: (id) => { const re = String(id).replace(/[^0-9]/g, ""); return re ? `RE = '${re}' OR RE = '${re.slice(0, 6)} ${re.slice(6)}'` : null; },
+    map: (x) => ({ owner: [x.LNAMEOWNER, x.LNAME2].map((v) => String(v || "").trim()).filter(Boolean).join(" & "),
+      street: [x.MAILADDR1, x.MAILADDR2, x.MAILADDR3].map((v) => String(v || "").trim()).filter(Boolean).join(", "),
+      city: String(x.MAILCITY || "").trim(), state: String(x.MAILSTATE || "").trim(), zip: String(x.MAILZIP || "").trim().replace(/^(\d{5})(\d{4})$/, "$1-$2") }),
+  },
+};
+async function liveOwner(env, coNo, parcelId, ring) {
+  const cfg = LIVE_OWNER[coNo]; if (!cfg) return null;
+  const url = (env.LIVE_OWNER_URL && coNo === 26) ? env.LIVE_OWNER_URL : cfg.url;
+  const ask = async (params) => {
+    const r = await getJsonT(`${url}?${new URLSearchParams({ outFields: "*", returnGeometry: "false", f: "json", ...params })}`, 8000);
+    if (r && r.error) throw new Error("county GIS: " + (r.error.message || "error"));
+    return (r && r.features) || [];
+  };
+  // A point inside the lot (the outline's center, or a point just inside its first corner).
+  let pt = ringCentroid(ring);
+  if (!inRing(pt, ring)) { const c = ringCentroid(ring); pt = [ring[0][0] + (c[0] - ring[0][0]) * 0.1, ring[0][1] + (c[1] - ring[0][1]) * 0.1]; }
+  let feats = [];
+  try { feats = await ask({ geometry: `${pt[0]},${pt[1]}`, geometryType: "esriGeometryPoint", inSR: "4326", spatialRel: "esriSpatialRelIntersects", where: "1=1" }); }
+  catch (e) { console.log("live owner point", String(e)); }
+  const w = cfg.idWhere(parcelId);
+  if (!feats.length && w) feats = await ask({ where: w });
+  if (!feats.length) return null;
+  const want = String(parcelId).replace(/[^0-9]/g, "");
+  const f = feats.find((x) => String(x.attributes.RE || "").replace(/[^0-9]/g, "") === want) || feats[0];
+  console.log("live owner fields", Object.keys(f.attributes).join(","));
+  return { ...cfg.map(f.attributes), source: cfg.source };
 }

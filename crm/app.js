@@ -864,11 +864,19 @@
     function showInfo() {
       const { parcel: pc } = ctl.get(); if (!pc) { info.innerHTML = ""; planBox.innerHTML = ""; return; }
       const a = pc.parcel, ag = agentInfo();
-      info.innerHTML = `<dl class="kv prop">${kv("Applicant (owner of record)", a.owner)}${kv("Owner mailing address", a.owner_address)}${kv("Property", a.site_address)}
+      info.innerHTML = `<div class="grid2 ownerrow"><div><label class="f">Applicant (owner of record)</label><input class="i" data-own="owner" value="${esc(a.owner || "")}"></div>
+          <div><label class="f">Owner mailing address</label><input class="i" data-own="owner_address" value="${esc(a.owner_address || "")}"></div></div>
+        <div class="mini">${a.owner_source ? `Owner from the ${esc(a.owner_source)}${a.owner_roll && a.owner_roll !== a.owner ? ` · the ${a.tax_year || ""} state roll still shows ${esc(a.owner_roll)}` : ""}.` : `Owner from the ${a.tax_year || "yearly"} state tax roll; if the lot sold since, type the new owner here.`} Changes here go on the application and site plan.</div>
+        <dl class="kv prop">${kv("Property", a.site_address)}
         ${kv("County", a.county)}${kv("Parcel ID", a.parcel_id)}${kv("Legal description", a.legal)}${kv("Sec / Twp / Rng", [a.section, a.township, a.range].filter(Boolean).join(" / "))}
         ${kv("Lot size", a.lot_sqft ? `${Number(a.lot_sqft).toLocaleString()} sq ft · ${(a.lot_sqft / 43560).toFixed(2)} acres` : "")}${kv("Year built", a.year_built ? String(a.year_built) : "")}
         ${kv("Agent", `${ag.name} · ${ag.phone} · ${ag.email}`)}${kv("Submitted by", `${ag.submitted_by}, ${ag.title} · ${ctl.date()}`)}</dl>
-        <div class="mini" style="margin-bottom:4px">${esc(a.source)}${a.tax_year ? ` · ${a.tax_year} tax roll (a sale since then may not show yet)` : ""}${pc.others ? ` · ${pc.others} other parcel${pc.others > 1 ? "s" : ""} matched; this is the closest` : ""}</div>`;
+        <div class="mini" style="margin-bottom:4px">${esc(a.source)}${a.tax_year ? ` · ${a.tax_year} tax roll` : ""}${pc.others ? ` · ${pc.others} other parcel${pc.others > 1 ? "s" : ""} matched; this is the closest` : ""}</div>`;
+      info.querySelectorAll("[data-own]").forEach((x) => x.addEventListener("input", () => {
+        const k = x.dataset.own; a[k] = x.value; a.owner_edited = true;
+        if (k === "owner_address") { a.owner_street = x.value; a.owner_city = a.owner_state = a.owner_zip = ""; }
+      }));
+      info.querySelectorAll("[data-own]").forEach((x) => x.addEventListener("change", () => drawPlan()));
       drawApp(); drawPlan();
     }
     function drawApp() {
