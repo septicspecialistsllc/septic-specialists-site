@@ -2064,15 +2064,16 @@ async function propertyLookup(env, url) {
   }
   const f = feats[0], a = f.attributes, ring = mainRing(f.geometry).map(([x, y]) => [Math.round(x * 1e7) / 1e7, Math.round(y * 1e7) / 1e7]);
   // 3) Buildings already on the lot (FEMA USA Structures).
-  let buildings = [];
+  let buildings = [], buildingsFailed = false;
   try {
     const xs = ring.map((p) => p[0]), ys = ring.map((p) => p[1]);
     const env4326 = `${Math.min(...xs)},${Math.min(...ys)},${Math.max(...xs)},${Math.max(...ys)}`;
     const b = await getJsonT(`${structUrl}?${new URLSearchParams({ geometry: env4326, geometryType: "esriGeometryEnvelope", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
-      outFields: "OCC_CLS,PRIM_OCC,SQFEET", returnGeometry: "true", outSR: "4326", f: "json", resultRecordCount: "50" })}`, 7000);
+      outFields: "OCC_CLS,PRIM_OCC,SQFEET", returnGeometry: "true", outSR: "4326", geometryPrecision: "7", f: "json", resultRecordCount: "50" })}`, 15000);
+    if (b && b.error) throw new Error("GIS: " + (b.error.message || "error"));
     buildings = (b.features || []).map((x) => ({ ring: mainRing(x.geometry), use: x.attributes.PRIM_OCC || x.attributes.OCC_CLS || "", sqft: x.attributes.SQFEET || null }))
       .filter((x) => x.ring && inRing(ringCentroid(x.ring), ring));
-  } catch (e) { console.log("structures", String(e)); }
+  } catch (e) { buildingsFailed = true; console.log("structures", String(e)); }
   const ownerCityLine = [a.OWN_CITY, [String(a.OWN_STATE_ || "").trim() || (a.OWN_STATE || "").slice(0, 2), a.OWN_ZIPCD].filter(Boolean).join(" ")].filter((x) => String(x).trim()).join(", ");
   const siteCityLine = [a.PHY_CITY, ["FL", a.PHY_ZIPCD].filter(Boolean).join(" ")].filter(Boolean).join(", ");
   const parcel = {
@@ -2088,7 +2089,7 @@ async function propertyLookup(env, url) {
     section: String(a.SEC || "").trim(), township: String(a.TWN || "").trim(), range: String(a.RNG || "").trim(),
     lot_sqft: a.LND_SQFOOT || null, year_built: a.ACT_YR_BLT || null, living_sqft: a.TOT_LVG_AR || null, use_code: a.DOR_UC || null,
   };
-  return json({ ok: true, address, matched, street, point, parcel, ring, buildings, others: feats.length - 1 });
+  return json({ ok: true, address, matched, street, point, parcel, ring, buildings, buildings_failed: buildingsFailed, others: feats.length - 1 });
 }
 
 async function saveParcel(request, env, user, jobId) {

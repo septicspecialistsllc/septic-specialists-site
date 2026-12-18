@@ -899,7 +899,7 @@
       const nb = (pc.buildings || []).length;
       planBox.innerHTML = `<label class="f">Site plan</label>
         <div class="planctl">
-          ${nb ? `<label class="check"><input type="checkbox" data-pe ${pl.show_existing !== false ? "checked" : ""}> Show the ${nb} existing building${nb > 1 ? "s" : ""}</label>` : `<span class="mini">No buildings on record for this lot.</span>`}
+          ${nb ? `<label class="check"><input type="checkbox" data-pe ${pl.show_existing !== false ? "checked" : ""}> Show the ${nb} existing building${nb > 1 ? "s" : ""}</label>` : pc.buildings_failed ? `<span class="mini">Building outlines didn't load (FEMA's map was slow). Tap Look up again to retry, or place the house yourself.</span>` : `<span class="mini">No buildings on record for this lot.</span>`}
           <label class="check"><input type="checkbox" data-pp ${pr.on ? "checked" : ""}> Place a proposed house</label>
           <button type="button" class="btn small ghost" data-pturn title="Use when the road is on a different side">Street is on another side</button></div>
         <div class="grid4 ${pr.on ? "" : "hidden"}" data-pdims>
@@ -942,7 +942,7 @@
       info.innerHTML = `<div class="mini">Looking up ${esc(addr)} in the county parcel records…</div>`; planBox.innerHTML = "";
       try {
         const r = await api(`/property?address=${encodeURIComponent(addr)}`);
-        const pc = { address: addr, parcel: r.parcel, ring: r.ring, buildings: r.buildings, point: r.point, street: r.street, matched: r.matched, others: r.others };
+        const pc = { address: addr, parcel: r.parcel, ring: r.ring, buildings: r.buildings, buildings_failed: !!r.buildings_failed, point: r.point, street: r.street, matched: r.matched, others: r.others };
         const prevKind = ctl.get().plan && ctl.get().plan.app && ctl.get().plan.app.kind;
         const np = defaultPlan(pc); if (prevKind) np.app.kind = prevKind;
         form.dataset.psave = "1"; ctl.set(pc, np, true); ctl.onParcel(r.parcel); showInfo();
