@@ -194,6 +194,7 @@ export async function handleCrm(request, env, ctx) {
     return bad("Not found", 404);
   } catch (e) {
     console.log("crm error", path, String((e && e.stack) || e));
+    if (/row write limit|exceeded D1/i.test(String(e))) return bad("Saving is paused: the Cloudflare account hit its free daily limit. It resets at 7pm Eastern, or right away on the Workers Paid plan.", 503);
     return bad("Something went wrong. Please try again.", 500);
   }
 }
@@ -368,7 +369,7 @@ async function getJob(env, user, id) {
   if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
   const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
   if (!job) return bad("Job not found.", 404);
-  await refreshJobMessages(env, job);
+  try { await refreshJobMessages(env, job); } catch (e) { console.log("crm messages refresh", String(e)); }
   delete job.raw;
   const q = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).all().then((r) => r.results);
   const [contacts, badges, visits, notes, files, customer] = await Promise.all([
@@ -1015,7 +1016,7 @@ async function importPage(env, resource, cursor, since) {
     const ids = list.map((x) => x && x.uuid).filter(Boolean);
     for (let k = 0; k < ids.length; k += 90) {
       const chunk = ids.slice(k, k + 90);
-      const rows = await D.prepare(`SELECT id, sm8_uuid, status FROM crm_jobs WHERE sm8_uuid IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all();
+      const rows = await D.prepare(`SELECT id, sm8_uuid, status, sm8_edit_date FROM crm_jobs WHERE sm8_uuid IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all();
       for (const r of rows.results) prev.set(r.sm8_uuid, r);
     }
   }
@@ -1028,52 +1029,61 @@ async function importPage(env, resource, cursor, since) {
       case "staff": {
         const name = fullName(x) || x.email || "Staff";
         stmts.push(D.prepare(`INSERT INTO crm_staff (sm8_uuid, name, email, mobile, job_title, color, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, email=excluded.email, mobile=excluded.mobile, job_title=excluded.job_title, active=excluded.active, raw=excluded.raw`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, email=excluded.email, mobile=excluded.mobile, job_title=excluded.job_title, active=excluded.active, raw=excluded.raw
+          WHERE crm_staff.name IS NOT excluded.name OR crm_staff.email IS NOT excluded.email OR crm_staff.mobile IS NOT excluded.mobile OR crm_staff.job_title IS NOT excluded.job_title OR crm_staff.active IS NOT excluded.active OR crm_staff.raw IS NOT excluded.raw`)
           .bind(x.uuid, name, x.email || null, x.mobile || null, x.job_title || null, PALETTE[(i++) % PALETTE.length], active, JSON.stringify(x)));
         break;
       }
       case "category":
         stmts.push(D.prepare(`INSERT INTO crm_categories (sm8_uuid, name, color, active) VALUES (?, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active`).bind(x.uuid, x.name || "Category", x.colour || x.color || null, active));
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active
+          WHERE crm_categories.name IS NOT excluded.name OR crm_categories.active IS NOT excluded.active`).bind(x.uuid, x.name || "Category", x.colour || x.color || null, active));
         break;
       case "badge":
         stmts.push(D.prepare(`INSERT INTO crm_badges (sm8_uuid, name, active) VALUES (?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active`).bind(x.uuid, x.name || "Badge", active));
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, active=excluded.active
+          WHERE crm_badges.name IS NOT excluded.name OR crm_badges.active IS NOT excluded.active`).bind(x.uuid, x.name || "Badge", active));
         break;
       case "queue":
         stmts.push(D.prepare(`INSERT INTO crm_queues (sm8_uuid, name, requires_assignment, default_days, active) VALUES (?, ?, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, requires_assignment=excluded.requires_assignment, default_days=excluded.default_days, active=excluded.active`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, requires_assignment=excluded.requires_assignment, default_days=excluded.default_days, active=excluded.active
+          WHERE crm_queues.name IS NOT excluded.name OR crm_queues.requires_assignment IS NOT excluded.requires_assignment OR crm_queues.default_days IS NOT excluded.default_days OR crm_queues.active IS NOT excluded.active`)
           .bind(x.uuid, x.name || "Queue", x.requires_assignment == 1 ? 1 : 0, intOrNull(x.default_timeframe), active));
         break;
       case "jobtemplate":
         stmts.push(D.prepare(`INSERT INTO crm_templates (sm8_uuid, name, category_id, description, active, raw) VALUES (?, ?, ${sub("crm_categories")}, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, category_id=excluded.category_id, description=excluded.description, active=excluded.active, raw=excluded.raw`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, category_id=excluded.category_id, description=excluded.description, active=excluded.active, raw=excluded.raw
+          WHERE crm_templates.name IS NOT excluded.name OR crm_templates.category_id IS NOT excluded.category_id OR crm_templates.description IS NOT excluded.description OR crm_templates.active IS NOT excluded.active OR crm_templates.raw IS NOT excluded.raw`)
           .bind(x.uuid, x.name || "Template", x.category_uuid || "", x.job_description || x.description || null, active, JSON.stringify(x)));
         break;
       case "taxrate":
         stmts.push(D.prepare(`INSERT INTO crm_tax_rates (sm8_uuid, name, rate, active) VALUES (?, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, rate=excluded.rate, active=excluded.active`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, rate=excluded.rate, active=excluded.active
+          WHERE crm_tax_rates.name IS NOT excluded.name OR crm_tax_rates.rate IS NOT excluded.rate OR crm_tax_rates.active IS NOT excluded.active`)
           .bind(x.uuid, x.name || "Tax", numOrNull(x.rate) || 0, active));
         break;
       case "material":
         stmts.push(D.prepare(`INSERT INTO crm_materials (sm8_uuid, name, item_number, description, price, cost, tax_rate_id, active, raw)
           VALUES (?, ?, ?, ?, ?, ?, ${sub("crm_tax_rates")}, ?, ?)
           ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, item_number=excluded.item_number, description=excluded.description, price=excluded.price,
-            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')`)
+            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')
+          WHERE crm_materials.name IS NOT excluded.name OR crm_materials.item_number IS NOT excluded.item_number OR crm_materials.description IS NOT excluded.description OR crm_materials.price IS NOT excluded.price OR crm_materials.cost IS NOT excluded.cost OR crm_materials.tax_rate_id IS NOT excluded.tax_rate_id OR crm_materials.active IS NOT excluded.active OR crm_materials.raw IS NOT excluded.raw`)
           .bind(x.uuid, x.name || "Item", x.item_number || null, x.item_description || null, numOrNull(x.price) || 0, numOrNull(x.cost), x.tax_rate_uuid || "", active, JSON.stringify(x)));
         break;
       case "jobmaterial":
         stmts.push(D.prepare(`INSERT INTO crm_job_items (sm8_uuid, job_id, material_id, name, qty, price, cost, tax_rate_id, sort, active)
           SELECT ?, j.id, ${sub("crm_materials")}, ?, ?, ?, ?, ${sub("crm_tax_rates")}, ?, ? FROM crm_jobs j WHERE j.sm8_uuid = ?
           ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, material_id=excluded.material_id, name=excluded.name, qty=excluded.qty, price=excluded.price,
-            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, sort=excluded.sort, active=excluded.active`)
+            cost=excluded.cost, tax_rate_id=excluded.tax_rate_id, sort=excluded.sort, active=excluded.active
+          WHERE crm_job_items.job_id IS NOT excluded.job_id OR crm_job_items.material_id IS NOT excluded.material_id OR crm_job_items.name IS NOT excluded.name OR crm_job_items.qty IS NOT excluded.qty OR crm_job_items.price IS NOT excluded.price OR crm_job_items.cost IS NOT excluded.cost OR crm_job_items.tax_rate_id IS NOT excluded.tax_rate_id OR crm_job_items.sort IS NOT excluded.sort OR crm_job_items.active IS NOT excluded.active`)
           .bind(x.uuid, x.material_uuid || "", x.name || "Item", numOrNull(x.quantity) ?? 1, numOrNull(x.price) || 0, numOrNull(x.cost), x.tax_rate_uuid || "",
             intOrNull(x.sort_order) || 0, active, x.job_uuid || ""));
         break;
       case "jobpayment":
         stmts.push(D.prepare(`INSERT INTO crm_payments (sm8_uuid, job_id, amount, method, note, paid_at, recorded_by, active)
           SELECT ?, id, ?, ?, ?, ?, 'ServiceM8', ? FROM crm_jobs WHERE sm8_uuid = ?
-          ON CONFLICT(sm8_uuid) DO UPDATE SET amount=excluded.amount, method=excluded.method, note=excluded.note, paid_at=excluded.paid_at, active=excluded.active`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET amount=excluded.amount, method=excluded.method, note=excluded.note, paid_at=excluded.paid_at, active=excluded.active
+          WHERE crm_payments.amount IS NOT excluded.amount OR crm_payments.method IS NOT excluded.method OR crm_payments.note IS NOT excluded.note OR crm_payments.paid_at IS NOT excluded.paid_at OR crm_payments.active IS NOT excluded.active`)
           .bind(x.uuid, numOrNull(x.amount) || 0, x.method || null, x.note || null, (sm8Date(x.timestamp) || nyNowString()).slice(0, 10), active, x.job_uuid || ""));
         break;
       case "sms":
@@ -1083,21 +1093,25 @@ async function importPage(env, resource, cursor, since) {
       case "company":
         stmts.push(D.prepare(`INSERT INTO crm_customers (sm8_uuid, name, is_individual, email, phone, address, billing_address, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, is_individual=excluded.is_individual, email=ifnull(excluded.email, crm_customers.email),
-            phone=ifnull(excluded.phone, crm_customers.phone), address=excluded.address, billing_address=excluded.billing_address, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')`)
+            phone=ifnull(excluded.phone, crm_customers.phone), address=excluded.address, billing_address=excluded.billing_address, active=excluded.active, raw=excluded.raw, updated_at=datetime('now')
+          WHERE crm_customers.name IS NOT excluded.name OR crm_customers.is_individual IS NOT excluded.is_individual OR crm_customers.address IS NOT excluded.address OR crm_customers.billing_address IS NOT excluded.billing_address OR crm_customers.active IS NOT excluded.active OR crm_customers.raw IS NOT excluded.raw`)
           .bind(x.uuid, x.name || "Customer", x.is_individual == 0 ? 0 : 1, x.email || null, x.phone || null, oneLine(x.address, 400) || null, oneLine(x.billing_address, 400) || null, active, JSON.stringify(x)));
         break;
       case "companycontact":
         stmts.push(D.prepare(`INSERT INTO crm_customer_contacts (sm8_uuid, customer_id, first, last, email, phone, mobile, type, is_primary, active)
           SELECT ?, id, ?, ?, ?, ?, ?, ?, ?, ? FROM crm_customers WHERE sm8_uuid = ?
           ON CONFLICT(sm8_uuid) DO UPDATE SET customer_id=excluded.customer_id, first=excluded.first, last=excluded.last, email=excluded.email, phone=excluded.phone,
-            mobile=excluded.mobile, type=excluded.type, is_primary=excluded.is_primary, active=excluded.active`)
+            mobile=excluded.mobile, type=excluded.type, is_primary=excluded.is_primary, active=excluded.active
+          WHERE crm_customer_contacts.customer_id IS NOT excluded.customer_id OR crm_customer_contacts.first IS NOT excluded.first OR crm_customer_contacts.last IS NOT excluded.last OR crm_customer_contacts.email IS NOT excluded.email OR crm_customer_contacts.phone IS NOT excluded.phone OR crm_customer_contacts.mobile IS NOT excluded.mobile OR crm_customer_contacts.type IS NOT excluded.type OR crm_customer_contacts.is_primary IS NOT excluded.is_primary OR crm_customer_contacts.active IS NOT excluded.active`)
           .bind(x.uuid, x.first || null, x.last || null, x.email || null, x.phone || null, x.mobile || null, x.type || null, x.is_primary_contact == 1 ? 1 : 0, active, x.company_uuid || ""));
         if (active && (x.email || x.mobile || x.phone))
-          stmts.push(D.prepare(`UPDATE crm_customers SET email = ifnull(email, ?), phone = ifnull(phone, ?), mobile = ifnull(mobile, ?) WHERE sm8_uuid = ?`)
+          stmts.push(D.prepare(`UPDATE crm_customers SET email = ifnull(email, ?1), phone = ifnull(phone, ?2), mobile = ifnull(mobile, ?3)
+            WHERE sm8_uuid = ?4 AND ((email IS NULL AND ?1 IS NOT NULL) OR (phone IS NULL AND ?2 IS NOT NULL) OR (mobile IS NULL AND ?3 IS NOT NULL))`)
             .bind(x.email || null, x.phone || null, x.mobile || null, x.company_uuid || ""));
         break;
       case "job": {
         const before = prev.get(x.uuid);
+        if (before && x.edit_date && before.sm8_edit_date === x.edit_date) break; // unchanged since last time: no writes
         if (before && x.status && before.status !== x.status) {
           const approved = before.status === "Quote" && x.status === "Work Order";
           stmts.push(D.prepare("INSERT INTO crm_notes (job_id, body, author, kind, created_at) VALUES (?, ?, 'ServiceM8', 'system', ?)")
@@ -1114,7 +1128,8 @@ async function importPage(env, resource, cursor, since) {
             work_done=excluded.work_done, po_number=excluded.po_number, queue_id=excluded.queue_id, queue_staff_id=excluded.queue_staff_id, queue_until=excluded.queue_until,
             job_date=excluded.job_date, quote_date=excluded.quote_date, work_order_date=excluded.work_order_date, completion_date=excluded.completion_date,
             total=excluded.total, quote_sent=MAX(crm_jobs.quote_sent, excluded.quote_sent), invoice_sent=MAX(crm_jobs.invoice_sent, excluded.invoice_sent), paid=MAX(crm_jobs.paid, excluded.paid), active=excluded.active,
-            sm8_edit_date=excluded.sm8_edit_date, raw=excluded.raw, updated_at=excluded.updated_at`)
+            sm8_edit_date=excluded.sm8_edit_date, raw=excluded.raw, updated_at=excluded.updated_at
+          WHERE crm_jobs.job_no IS NOT excluded.job_no OR crm_jobs.customer_id IS NOT excluded.customer_id OR crm_jobs.status IS NOT excluded.status OR crm_jobs.category_id IS NOT excluded.category_id OR crm_jobs.site_address IS NOT excluded.site_address OR crm_jobs.billing_address IS NOT excluded.billing_address OR crm_jobs.lat IS NOT excluded.lat OR crm_jobs.lng IS NOT excluded.lng OR crm_jobs.description IS NOT excluded.description OR crm_jobs.work_done IS NOT excluded.work_done OR crm_jobs.po_number IS NOT excluded.po_number OR crm_jobs.queue_id IS NOT excluded.queue_id OR crm_jobs.queue_staff_id IS NOT excluded.queue_staff_id OR crm_jobs.queue_until IS NOT excluded.queue_until OR crm_jobs.job_date IS NOT excluded.job_date OR crm_jobs.quote_date IS NOT excluded.quote_date OR crm_jobs.work_order_date IS NOT excluded.work_order_date OR crm_jobs.completion_date IS NOT excluded.completion_date OR crm_jobs.total IS NOT excluded.total OR crm_jobs.active IS NOT excluded.active OR crm_jobs.sm8_edit_date IS NOT excluded.sm8_edit_date OR crm_jobs.raw IS NOT excluded.raw`)
           .bind(x.uuid, intOrNull(x.generated_job_id), x.company_uuid || "", STATUSES.includes(x.status) ? x.status : (x.status || "Quote"), x.category_uuid || "",
             oneLine(x.job_address, 400) || null, oneLine(x.billing_address, 400) || null, numOrNull(x.lat), numOrNull(x.lng), x.job_description || null, x.work_done_description || null,
             x.purchase_order_number || null, x.queue_uuid || "", x.queue_assigned_staff_uuid || "", sm8Date(x.queue_expiry_date) ? String(x.queue_expiry_date).slice(0, 10) : null,
@@ -1131,21 +1146,24 @@ async function importPage(env, resource, cursor, since) {
         stmts.push(D.prepare(`INSERT INTO crm_job_contacts (sm8_uuid, job_id, type, first, last, email, phone, mobile, active)
           SELECT ?, id, ?, ?, ?, ?, ?, ?, ? FROM crm_jobs WHERE sm8_uuid = ?
           ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, type=excluded.type, first=excluded.first, last=excluded.last, email=excluded.email,
-            phone=excluded.phone, mobile=excluded.mobile, active=excluded.active`)
+            phone=excluded.phone, mobile=excluded.mobile, active=excluded.active
+          WHERE crm_job_contacts.job_id IS NOT excluded.job_id OR crm_job_contacts.type IS NOT excluded.type OR crm_job_contacts.first IS NOT excluded.first OR crm_job_contacts.last IS NOT excluded.last OR crm_job_contacts.email IS NOT excluded.email OR crm_job_contacts.phone IS NOT excluded.phone OR crm_job_contacts.mobile IS NOT excluded.mobile OR crm_job_contacts.active IS NOT excluded.active`)
           .bind(x.uuid, (x.type || "JOB").toUpperCase(), x.first || null, x.last || null, x.email || null, x.phone || null, x.mobile || null, active, x.job_uuid || ""));
         break;
       case "jobactivity":
         if (!(x.activity_was_scheduled == 1) || !sm8Date(x.start_date) || !sm8Date(x.end_date)) break;
         stmts.push(D.prepare(`INSERT INTO crm_visits (sm8_uuid, job_id, staff_id, start_at, end_at, active, created_by)
           SELECT ?, j.id, ${sub("crm_staff")}, ?, ?, ?, 'ServiceM8' FROM crm_jobs j WHERE j.sm8_uuid = ?
-          ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, staff_id=excluded.staff_id, start_at=excluded.start_at, end_at=excluded.end_at, active=excluded.active`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET job_id=excluded.job_id, staff_id=excluded.staff_id, start_at=excluded.start_at, end_at=excluded.end_at, active=excluded.active
+          WHERE crm_visits.job_id IS NOT excluded.job_id OR crm_visits.staff_id IS NOT excluded.staff_id OR crm_visits.start_at IS NOT excluded.start_at OR crm_visits.end_at IS NOT excluded.end_at OR crm_visits.active IS NOT excluded.active`)
           .bind(x.uuid, x.staff_uuid || "", String(x.start_date).slice(0, 19), String(x.end_date).slice(0, 19), active, x.job_uuid || ""));
         break;
       case "note":
         if (!active || !x.note) break;
         stmts.push(D.prepare(`INSERT INTO crm_notes (sm8_uuid, job_id, body, author, kind, created_at)
           SELECT ?, id, ?, 'ServiceM8', 'sm8', ? FROM crm_jobs WHERE sm8_uuid = ?
-          ON CONFLICT(sm8_uuid) DO UPDATE SET body=excluded.body`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET body=excluded.body
+          WHERE crm_notes.body IS NOT excluded.body`)
           .bind(x.uuid, String(x.note).slice(0, 20000), sm8Date(x.create_date) || sm8Date(x.edit_date) || nyNowString(), x.related_object_uuid || ""));
         break;
       case "attachment": {
@@ -1155,7 +1173,8 @@ async function importPage(env, resource, cursor, since) {
         const name = ext && !nm.toLowerCase().endsWith("." + ext) ? `${nm}.${ext}` : nm;
         stmts.push(D.prepare(`INSERT INTO crm_files (sm8_uuid, job_id, name, mime, uploaded_by, created_at)
           SELECT ?, id, ?, ?, 'ServiceM8', ? FROM crm_jobs WHERE sm8_uuid = ?
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name`)
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name
+          WHERE crm_files.name IS NOT excluded.name`)
           .bind(x.uuid, safeName(name), MIME[ext] || null, sm8Date(x.timestamp) || nyNowString(), x.related_object_uuid || ""));
         break;
       }
@@ -1232,7 +1251,8 @@ async function recalc(env, jobId) {
 async function refreshPaid(env) {
   await env.CRM_DB.prepare(
     `UPDATE crm_jobs SET amount_paid = (SELECT ifnull(SUM(amount), 0) FROM crm_payments p WHERE p.job_id = crm_jobs.id AND p.active = 1)
-     WHERE id IN (SELECT DISTINCT job_id FROM crm_payments)`).run();
+     WHERE id IN (SELECT DISTINCT job_id FROM crm_payments)
+       AND amount_paid IS NOT (SELECT ifnull(SUM(amount), 0) FROM crm_payments p WHERE p.job_id = crm_jobs.id AND p.active = 1)`).run();
   await env.CRM_DB.prepare("UPDATE crm_jobs SET paid = 1 WHERE ifnull(total, 0) > 0 AND amount_paid >= total - 0.005 AND paid = 0").run();
 }
 
@@ -1542,7 +1562,8 @@ function messageUpsert(D, kind, x) {
   const body = isSms ? x.message : (x.message_text || stripHtml(x.message_html));
   return D.prepare(`INSERT INTO crm_messages (sm8_uuid, job_id, channel, direction, to_addr, from_addr, cc, subject, body, sent_by, via, opened_at, bounced, sent_at)
       SELECT ?, j.id, ?, ?, ?, ?, ?, ?, ?, (SELECT name FROM crm_staff WHERE sm8_uuid = ?), 'servicem8', ?, ?, ? FROM crm_jobs j WHERE j.sm8_uuid = ?
-      ON CONFLICT(sm8_uuid) DO UPDATE SET opened_at = excluded.opened_at, bounced = excluded.bounced, body = excluded.body`)
+      ON CONFLICT(sm8_uuid) DO UPDATE SET opened_at = excluded.opened_at, bounced = excluded.bounced, body = excluded.body
+          WHERE crm_messages.opened_at IS NOT excluded.opened_at OR crm_messages.bounced IS NOT excluded.bounced OR crm_messages.body IS NOT excluded.body`)
     .bind(x.uuid, kind, x.direction === "inbound" ? "in" : "out", isSms ? x.to_phone || null : x.to_email || null, isSms ? x.from_phone || null : x.from_email || null,
       isSms ? null : x.cc_email || null, isSms ? null : x.subject || null, String(body || "").slice(0, 20000), x.sent_by_staff_uuid || "",
       !isSms && sm8Date(x.first_opened_at) ? nyToUtc(x.first_opened_at) : null, !isSms && (x.bounced == 1 || x.bounced === true) ? 1 : 0,
@@ -1571,7 +1592,7 @@ async function refreshJobMessages(env, job) {
       for (const x of Array.isArray(rows) ? rows : []) if (x && x.uuid) stmts.push(messageUpsert(D, kind, x));
     } catch (e) { console.log("crm messages fetch", kind, String(e)); }
   }
-  if (stmts.length) await runBatches(env, stmts);
+  if (stmts.length) { try { await runBatches(env, stmts); } catch (e) { console.log("crm messages save", String(e)); } }
 }
 
 async function buildDiary(env, job, { notes, files, visits, office }) {
@@ -1592,7 +1613,9 @@ async function buildDiary(env, job, { notes, files, visits, office }) {
     if (v.created_by !== "ServiceM8") continue; // CRM bookings already have a diary line
     items.push({ type: "booking", at: at(nyToUtc(v.start_at)), by: v.staff, start_at: v.start_at, end_at: v.end_at, staff: v.staff, done: !!v.checked_out_at });
   }
-  const msgs = (await env.CRM_DB.prepare("SELECT * FROM crm_messages WHERE job_id = ? ORDER BY sent_at DESC LIMIT 300").bind(job.id).all()).results;
+  let msgs = [];
+  try { msgs = (await env.CRM_DB.prepare("SELECT * FROM crm_messages WHERE job_id = ? ORDER BY sent_at DESC LIMIT 300").bind(job.id).all()).results; }
+  catch (e) { console.log("crm messages read", String(e)); }
   for (const m of msgs) {
     items.push({ type: m.channel, at: at(m.sent_at), by: m.direction === "in" ? "Customer" : m.sent_by || (m.via === "servicem8" ? "ServiceM8" : ""),
       direction: m.direction, to: m.to_addr, from: m.from_addr, subject: m.subject, body: m.body, via: m.via, opened_at: at(m.opened_at), bounced: !!m.bounced,
