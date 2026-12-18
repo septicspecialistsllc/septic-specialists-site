@@ -623,8 +623,10 @@
       <div class="upl"><select class="i" data-cat>${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), "permit")}</select>
         <label class="btn small ghost">${I.cam} Add files<input type="file" data-files multiple accept="image/*,application/pdf,.doc,.docx" hidden></label></div>
       <div class="mini" data-pend></div>
-      ${j.job_no && permitMeta.servicem8 ? `<label class="f">Files on ServiceM8 job #${esc(j.job_no)}</label>
-        <div data-sm8 class="sm8box"><div class="mini">Looking up the job in ServiceM8…</div></div>` : ""}
+      ${permitMeta.servicem8 ? `<label class="f" data-sm8label>Files on ServiceM8 job #${esc(j.job_no || "")}</label>
+        <div class="sm8find"><input class="i" data-sm8q placeholder="Another ServiceM8 job #, address or customer"><button type="button" class="btn small ghost" data-sm8go>${I.search} Search ServiceM8</button></div>
+        <div data-sm8pick></div>
+        <div data-sm8 class="sm8box"><div class="mini">${j.job_no ? "Looking up the job in ServiceM8…" : "Search for a ServiceM8 job to bring in its files."}</div></div>` : ""}
       ${p ? `<label class="f">Inspections</label><div data-insp>${inspHtml()}</div>
         <button type="button" class="btn small ghost" data-req style="margin-top:8px">${I.plus} Request inspection</button>
         <div data-reqbox class="hidden reqbox"><div class="grid2">${field("r_kind", "Inspection", `<select class="i" data-rk>${opts(O.inspectionKinds, "1st Inspection")}</select>`)}
@@ -651,7 +653,13 @@
           auto: !p && !parcel, isNew: !p,
         });
         const sbox = form.querySelector("[data-sm8]");
-        if (sbox) apiP(`/sm8/job?no=${encodeURIComponent(j.job_no)}`).then((r) => {
+        // Files on a ServiceM8 job: this job's by default, or any other job found with the search box (until ServiceM8 is retired).
+        const loadSm8 = (no) => {
+          sbox.innerHTML = `<div class="mini">Looking up ServiceM8 job #${esc(no)}…</div>`;
+          return apiP(`/sm8/job?no=${encodeURIComponent(no)}`).then((r) => {
+          const lab = form.querySelector("[data-sm8label]");
+          if (lab) lab.innerHTML = `Files on ServiceM8 job #${esc(r.job.job_no)}${String(r.job.job_no) !== String(j.job_no) ? ` <span class="pillx">other job · ${esc([r.job.address, r.job.customer_name].filter(Boolean).join(" · "))}</span>` : ""}`;
+
           sm8 = r;
           const have = new Set((detail ? detail.docs : []).map((x) => x.name));
           const atts = r.attachments.filter((a) => !have.has(a.name));
@@ -666,7 +674,27 @@
             <div class="sm8row"><label class="check"><input type="checkbox" data-att="${esc(a.uuid)}" ${a.suggest !== "other" ? "checked" : ""}><span>${esc(a.name)}<small class="mini"> ${esc(String(a.date || "").slice(0, 10))}${a.guess ? " · looks like a scanned permit" : ""}</small></span></label>
               <select class="i" data-attcat="${esc(a.uuid)}">${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), a.suggest)}</select></div>`).join("")
             : `<div class="none">${r.attachments.length ? "Every file on the ServiceM8 job is already in this permit." : "No files on the ServiceM8 job."}</div>`;
-        }).catch((e) => { sbox.innerHTML = `<div class="none">${esc(e.message)}</div>`; });
+                  }).catch((e) => { sm8 = null; sbox.innerHTML = `<div class="none">${esc(e.message)}</div>`; });
+        };
+        if (sbox && j.job_no) loadSm8(j.job_no);
+        const sq = form.querySelector("[data-sm8q]"), spick = form.querySelector("[data-sm8pick]");
+        const sm8Search = async () => {
+          const q = sq.value.trim().replace(/^#/, ""); spick.innerHTML = "";
+          if (!q) { sq.focus(); return; }
+          if (/^\d+$/.test(q)) return loadSm8(q);
+          spick.innerHTML = `<div class="mini">Searching…</div>`;
+          try {
+            const r = await api(`/jobs?q=${encodeURIComponent(q)}&limit=8`);
+            const js = (r.jobs || []).slice(0, 8);
+            spick.innerHTML = js.length ? js.map((x) => `<button type="button" class="pick" data-sm8no="${x.job_no}"><b>#${esc(x.job_no)}</b> · ${esc(x.site_address || "")}<small>${esc([x.customer, x.status].filter(Boolean).join(" · "))}</small></button>`).join("")
+              : `<span class="mini">No jobs match. Try the ServiceM8 job number.</span>`;
+            spick.querySelectorAll("[data-sm8no]").forEach((b) => b.addEventListener("click", () => { spick.innerHTML = ""; sq.value = b.dataset.sm8no; loadSm8(b.dataset.sm8no); }));
+          } catch (err) { spick.innerHTML = `<span class="mini">${esc(err.message)}</span>`; }
+        };
+        if (sq) {
+          form.querySelector("[data-sm8go]").addEventListener("click", sm8Search);
+          sq.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); sm8Search(); } });
+        }
         form.querySelector("[data-files]").addEventListener("change", async (e) => {
           const files = [...e.target.files]; e.target.value = "";
           if (!files.length) return;
@@ -697,7 +725,9 @@
             if (q.length < 2 || !all) { res.innerHTML = ""; return; }
             const hits = all.filter((x) => (!p || x.id !== p.id) && [x.permit_no, x.address, x.customer_name, x.job_no].some((t) => String(t || "").toLowerCase().includes(q))).slice(0, 8);
             res.innerHTML = hits.map((x) => `<button type="button" class="pick" data-pid="${x.id}"><b>${esc(x.permit_no || "No permit #")}</b> · ${esc(x.address || "")}
-              <small>${esc([x.customer_name, x.job_no ? "job #" + x.job_no : "", x.status, x.archived ? "archived" : ""].filter(Boolean).join(" · "))}</small></button>`).join("") || `<span class="mini">No match.</span>`;
+              <small>${esc([x.customer_name, x.job_no ? "job #" + x.job_no : "", x.status, x.archived ? "archived" : ""].filter(Boolean).join(" · "))}</small></button>`).join("") || `<span class="mini">No permit in Permit Progress matches.</span>${permitMeta.servicem8 ? ` <button type="button" class="linkbtn" data-tosm8>Search ServiceM8 for “${esc(e.target.value.trim())}” instead</button>` : ""}`;
+            const tos = res.querySelector("[data-tosm8]");
+            if (tos) tos.addEventListener("click", () => { const box = form.querySelector("[data-sm8q]"); box.value = e.target.value.trim(); box.scrollIntoView({ behavior: "smooth", block: "center" }); sm8Search(); });
             res.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", async () => {
               const x = all.find((y) => y.id === +b.dataset.pid);
               if (p && !confirm(`Change this job's permit from ${p.permit_no || "the current one"} to ${x.permit_no || x.address || "the one you picked"}?`)) return;

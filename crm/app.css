@@ -410,3 +410,5 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .kind input{accent-color:#1f3a12}
 .grid3{display:grid;grid-template-columns:1fr 1fr 2fr;gap:8px}
 @media (max-width:620px){.grid3{grid-template-columns:1fr 1fr}}
+.sm8find{display:flex;gap:8px;margin-bottom:8px}.sm8find .i{flex:1;min-width:0}
+.pillx{font-size:.72rem;font-weight:700;text-transform:none;letter-spacing:0;background:var(--amber-soft);color:#6b4a00;border-radius:999px;padding:2px 8px;margin-left:6px}
