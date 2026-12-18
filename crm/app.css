@@ -368,3 +368,28 @@ ul.dl{list-style:none;margin:0;padding:0}
 .jr.txt.unread{border-color:#E8433A}
 .di.failed .by b{color:var(--red)}
 code{font-size:.85rem;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:2px 6px;word-break:break-all}
+.fsetup{display:grid;grid-template-columns:auto 420px;gap:16px;align-items:start}
+@media (max-width:1100px){.fsetup{grid-template-columns:1fr}.fside{order:-1}}
+.fprev{display:grid;gap:14px;justify-items:start;overflow:auto}
+.fpage{position:relative;box-shadow:0 6px 22px -10px rgba(0,0,0,.4);background:#fff}
+.fpage canvas{display:block;width:100%;height:100%}
+.fov{position:absolute;inset:0}
+.fprev.adding .fov{cursor:crosshair}
+.fw{position:absolute;border:2px solid;border-radius:3px;cursor:pointer}
+.fw.set{border-color:#4D8B1F;background:rgba(141,198,63,.18)}
+.fw.ask{border-color:#C98A00;background:rgba(255,193,7,.16)}
+.fw.none{border-color:#bbb;background:rgba(0,0,0,.03)}
+.fw.sel,.fbox.sel{outline:3px solid #2F7FA8;outline-offset:1px}
+.fbox{position:absolute;border:1.5px dashed #2F7FA8;background:rgba(47,127,168,.1);color:#163d63;line-height:1.15;padding:0 2px;cursor:move;white-space:nowrap;overflow:hidden;min-height:1.2em;transform:translateY(0)}
+.fside{position:sticky;top:76px;max-height:calc(100vh - 96px);display:flex;flex-direction:column;gap:10px}
+.fside .card{margin:0}
+.flist{overflow:auto;display:grid;gap:8px;padding-bottom:20px}
+.fr{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px}
+.fr.sel{border-color:#2F7FA8;box-shadow:0 0 0 2px rgba(47,127,168,.2)}
+.frh{display:flex;gap:8px;align-items:center;margin-bottom:6px}
+.frh b{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.fr .i{min-height:38px;padding:7px 9px;font-size:.92rem;margin-top:4px}
+.fr .lbl{font-size:.84rem}
+.bx{display:flex;gap:10px}.bx label{font-size:.8rem;color:var(--muted);display:flex;align-items:center;gap:4px}.bx input{width:80px}
+.fbtns{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0 6px}
+hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}

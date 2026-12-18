@@ -169,6 +169,10 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url);
+    if (path === "/forms" && method === "GET") return listForms(env, url, user);
+    if (path === "/forms" && method === "POST") return office() || uploadForm(request, env, user);
+    if ((m = path.match(/^\/forms\/(\d+)$/)) && method === "PATCH") return office() || saveForm(request, env, +m[1]);
+    if ((m = path.match(/^\/forms\/(\d+)\/pdf$/)) && method === "GET") return formPdf(env, +m[1]);
     if (path === "/materials" && method === "GET") return office() || listMaterials(env, url);
     if (path === "/materials" && method === "POST") return office() || saveMaterial(request, env, null);
     if ((m = path.match(/^\/materials\/(\d+)$/)) && method === "PATCH") return office() || saveMaterial(request, env, +m[1]);
@@ -399,12 +403,14 @@ async function getJob(env, user, id) {
     // permit_id set = the office picked it (wins); 0 = they said "no permit" (don't guess);
     // empty = find it by the ServiceM8 job or job number.
     if (job.permit_id > 0) {
-      permit = await env.DB.prepare("SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits WHERE id = ?").bind(job.permit_id).first();
+      permit = await env.DB.prepare(`SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, i.name AS inspector
+        FROM permits p LEFT JOIN inspectors i ON i.id = p.inspector_id WHERE p.id = ?`).bind(job.permit_id).first();
     } else if (job.permit_id !== 0) {
       permit = await env.DB.prepare(
-        `SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits
-         WHERE (sm8_job_uuid IS NOT NULL AND sm8_job_uuid = ?) OR (job_no IS NOT NULL AND trim(replace(job_no,'#','')) = ?)
-         ORDER BY archived ASC, id DESC LIMIT 1`
+        `SELECT p.id, p.permit_no, p.status, p.inspection_stage, p.county, p.system_type, p.archived, p.permit_date, p.inspector_type, i.name AS inspector
+         FROM permits p LEFT JOIN inspectors i ON i.id = p.inspector_id
+         WHERE (p.sm8_job_uuid IS NOT NULL AND p.sm8_job_uuid = ?) OR (p.job_no IS NOT NULL AND trim(replace(p.job_no,'#','')) = ?)
+         ORDER BY p.archived ASC, p.id DESC LIMIT 1`
       ).bind(job.sm8_uuid || "-", String(job.job_no || "-")).first();
     }
     if (permit) permit.inspections = (await env.DB.prepare("SELECT kind, status, scheduled_date, result_date FROM inspections WHERE permit_id = ? ORDER BY id DESC LIMIT 6").bind(permit.id).all()).results;
@@ -664,7 +670,8 @@ async function uploadFiles(request, env, user, jobId) {
       .bind(jobId, name, key, mime, f.size, user.name).run();
     saved.push({ id: r.meta.last_row_id, name });
   }
-  await systemNote(env, jobId, user, `Added ${saved.length === 1 ? "file" : saved.length + " files"}: ${saved.map((s) => s.name).join(", ")}`);
+  const formName = clean(form.get("form_name"), 160);
+  await systemNote(env, jobId, user, formName ? `Filled form: ${formName}` : `Added ${saved.length === 1 ? "file" : saved.length + " files"}: ${saved.map((s) => s.name).join(", ")}`);
   return json({ ok: true, saved });
 }
 
@@ -1613,7 +1620,7 @@ async function buildDiary(env, job, { notes, files, visits, office }) {
   const at = (utc) => (utc ? utc.replace(" ", "T") + "Z" : null);
   for (const n of notes) {
     if (!office && /^Payment |^Invoice #|^Quote #/.test(n.body)) continue;
-    if (n.kind === "system" && /^Added (file|\d+ files)/.test(n.body)) continue; // the photo/file itself is in the diary
+    if (n.kind === "system" && /^(Added (file|\d+ files)|Filled form:)/.test(n.body)) continue; // the photo/file/form itself is in the diary
     items.push({ type: n.kind === "system" ? "system" : "note", at: at(n.kind === "sm8" ? nyToUtc(n.created_at) : n.created_at), by: n.author, body: n.body, sm8: n.kind === "sm8" });
   }
   for (const f of files) {
@@ -1891,4 +1898,65 @@ async function testText(request, env, user, url) {
   await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, sent_by, via, ext_id, status, sent_at) VALUES (0, 'sms', 'out', ?, ?, ?, ?, 'twilio', ?, ?, ?)`)
     .bind(to, env.TWILIO_FROM || null, "Test text from the CRM", user.name, r.sid, r.status || "queued", utcNow()).run();
   return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ forms library */
+
+const FORM_CATS = ["Permits", "Agreements", "Checklists", "Reports", "Other"];
+
+async function listForms(env, url, user) {
+  const all = url.searchParams.get("all") === "1" && isOffice(user);
+  let rows = [];
+  try { rows = (await env.CRM_DB.prepare(`SELECT id, name, category, pages, fields, active, updated_at FROM crm_forms ${all ? "" : "WHERE active = 1"} ORDER BY category, name`).all()).results; }
+  catch (e) { console.log("crm forms", String(e)); }
+  return json({ forms: rows.map((f) => ({ ...f, fields: f.fields ? JSON.parse(f.fields) : [] })), categories: FORM_CATS });
+}
+
+async function uploadForm(request, env, user) {
+  let form;
+  try { form = await request.formData(); } catch { return bad("Upload failed. Please try again."); }
+  const f = form.get("file");
+  const name = clean(form.get("name"), 160);
+  if (!f || typeof f !== "object" || !f.size) return bad("Pick the PDF form to upload.");
+  if (!name) return bad("Give the form a name.");
+  if (f.size > 25 * 1024 * 1024) return bad("That file is over 25 MB.");
+  const buf = await f.arrayBuffer();
+  if (new TextDecoder().decode(new Uint8Array(buf.slice(0, 5))) !== "%PDF-") return bad("That isn't a PDF. (Photos are turned into a PDF in the app before upload.)");
+  const key = `forms/${Date.now()}-${randomToken().slice(0, 8)}-${safeName(name)}.pdf`;
+  await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: "application/pdf" } });
+  const cat = FORM_CATS.includes(form.get("category")) ? form.get("category") : "Other";
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_forms (name, category, r2_key, pages, fields, created_by) VALUES (?, ?, ?, ?, '[]', ?)")
+    .bind(name, cat, key, intOrNull(form.get("pages")), user.name).run();
+  return json({ ok: true, id: r.meta.last_row_id });
+}
+
+async function saveForm(request, env, id) {
+  const b = await readJson(request);
+  const f = await env.CRM_DB.prepare("SELECT id FROM crm_forms WHERE id = ?").bind(id).first();
+  if (!f) return bad("Form not found.", 404);
+  const v = {};
+  if ("name" in b) { v.name = clean(b.name, 160); if (!v.name) return bad("Give the form a name."); }
+  if ("category" in b) v.category = FORM_CATS.includes(b.category) ? b.category : "Other";
+  if ("active" in b) v.active = b.active ? 1 : 0;
+  if ("pages" in b) v.pages = intOrNull(b.pages);
+  if ("fields" in b) {
+    if (!Array.isArray(b.fields) || b.fields.length > 400) return bad("Too many fields.");
+    const num = (x) => (Number.isFinite(Number(x)) ? Math.round(Number(x) * 100) / 100 : null);
+    v.fields = JSON.stringify(b.fields.map((x) => ({
+      id: clean(x.id, 40), kind: x.kind === "box" ? "box" : "acro", name: clean(x.name, 200), type: clean(x.type, 20),
+      label: clean(x.label, 120), source: clean(x.source, 40), text: clean(x.text, 500),
+      page: intOrNull(x.page), x: num(x.x), y: num(x.y), w: num(x.w), size: num(x.size),
+    })));
+  }
+  const keys = Object.keys(v);
+  if (keys.length) await env.CRM_DB.prepare(`UPDATE crm_forms SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...keys.map((k) => v[k]), id).run();
+  return json({ ok: true });
+}
+
+async function formPdf(env, id) {
+  const f = await env.CRM_DB.prepare("SELECT r2_key, name FROM crm_forms WHERE id = ?").bind(id).first();
+  if (!f) return bad("Form not found.", 404);
+  const obj = await env.CRM_FILES.get(f.r2_key);
+  if (!obj) return bad("The form file is missing.", 404);
+  return new Response(obj.body, { headers: { "Content-Type": "application/pdf", "Cache-Control": "private, max-age=300" } });
 }

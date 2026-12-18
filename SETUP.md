@@ -152,6 +152,18 @@ files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
   ServiceM8's own sending API only works for registered ServiceM8 add-ons (OAuth), not this API key.
   Table: `crm-db/003-messages.sql`.
 
+### Forms (More → Forms)
+
+A library of PDF forms (DOH applications, operating permits, ATU agreements, checklists…) that fill themselves from a job.
+- **Upload** a PDF, or a photo/scan of a paper form (turned into a one-page PDF in the browser). Stored in R2 `CRM_FILES` under `forms/`.
+- **Set up** once: fillable PDFs have their blanks found automatically (outlined on the form) and matched to job data by name;
+  for flat PDFs/scans, **Add a text box** and click where the writing goes (drag to move, set size/width). Each blank is filled with
+  job / customer / permit / company data, **fixed text** (e.g. license #), **fill in when filling**, **always ticked**, or **leave blank**.
+  **Try it on a job** checks it against a real job number.
+- **Fill**: on a job, diary → **Form** → pick one → check/fill the values → **Preview** or **Save to job**. The finished, flattened PDF
+  is saved on the job and shows in the diary as a Form (email it with the Email button). Installers can fill forms on their jobs too.
+- Done in the browser with pdf-lib + pdf.js (`crm/vendor/`). Table: `crm-db/005-forms.sql`.
+
 ### Texting (Twilio)
 
 Real two-way texting from the company number. Until it's connected, the Text button opens the phone's Messages app instead.

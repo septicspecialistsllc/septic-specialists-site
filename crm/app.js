@@ -379,7 +379,7 @@
         <div class="card diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
           <div class="composer">
             <div class="ctabs"><button class="on" data-ct="note">${I.edit} Note</button><label>${I.cam} Photo / file<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label>
-              ${edit ? `<button data-ct="email">${I.mail} Email</button>` : ""}<button data-ct="sms">${I.sms} Text</button></div>
+              ${edit ? `<button data-ct="email">${I.mail} Email</button>` : ""}<button data-ct="sms">${I.sms} Text</button><button data-ct="form">${I.file} Form</button></div>
             <div class="addnote"><textarea class="i" id="note" placeholder="Add a note to the diary"></textarea><button class="btn dark" data-note>Add</button></div>
           </div>
           <div class="dfilter">${[["all", "All"], ["msg", "Texts & emails"], ["file", "Photos & files"], ["note", "Notes"]].map(([k, l]) => `<button class="chip ${k === "all" ? "on" : ""}" data-df="${k}">${l}</button>`).join("")}</div>
@@ -425,6 +425,7 @@
     });
     $app.querySelectorAll("[data-ct=email]").forEach((b) => b.addEventListener("click", () => emailSheet(j, d, reload)));
     $app.querySelectorAll("[data-ct=sms]").forEach((b) => b.addEventListener("click", () => smsSheet(j, d, reload)));
+    $app.querySelectorAll("[data-ct=form]").forEach((b) => b.addEventListener("click", () => pickForm(j, d, reload)));
     wireDiary(d.diary);
     $app.querySelectorAll("[data-ct=note]").forEach((b) => b.addEventListener("click", () => document.getElementById("note").focus()));
     $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { id: j.id, job_no: j.job_no, customer: j.customer } }, reload)));
@@ -488,7 +489,7 @@
       if (approved) cls += " approved";
       body = `<div class="body">${esc(it.body)}</div>`;
     } else if (it.type === "file") {
-      title = it.image ? "Photo" : "File";
+      title = it.image ? "Photo" : / - job \d+ - \d{4}-\d{2}-\d{2}\.pdf$/.test(it.name) ? "Form" : "File";
       body = it.image && !it.heic ? `<a href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener" class="ph"><img loading="lazy" src="/api/crm/files/${it.file_id}" alt="${esc(it.name)}"></a><div class="mini">${esc(it.name)}</div>`
         : `<a class="doc" href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener"><div class="ic">${esc((it.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</div><span class="name">${esc(it.name)}</span></a>`;
     } else if (it.type === "booking") {
@@ -961,6 +962,313 @@
     });
   }
 
+  /* ---------- forms: library, setup, filling ---------- */
+  const scripts = {};
+  const loadScript = (src) => (scripts[src] ||= new Promise((ok, no) => { const t = document.createElement("script"); t.src = src; t.onload = ok; t.onerror = () => no(new Error("Couldn't load " + src)); document.head.appendChild(t); }));
+  async function pdfLibs() {
+    await Promise.all([loadScript("/crm/vendor/pdf-lib.min.js"), loadScript("/crm/vendor/pdf.min.js")]);
+    window.pdfjsLib.GlobalWorkerOptions.workerSrc = "/crm/vendor/pdf.worker.min.js";
+    return { PDFLib: window.PDFLib, pdfjs: window.pdfjsLib };
+  }
+  // What a blank can be filled with.
+  const SOURCES = [
+    ["Job", [["job_no", "Job #"], ["today", "Today's date"], ["site_address", "Job address (full)"], ["street", "Job street"], ["city", "Job city"], ["state", "Job state"], ["zip", "Job ZIP"],
+      ["description", "Job description"], ["work_done", "Work done"], ["category", "Job category"], ["po_number", "PO #"], ["next_visit", "Next booking date"], ["next_tech", "Tech on next booking"],
+      ["completion_date", "Completed date"], ["total", "Job total"]]],
+    ["Customer", [["customer_name", "Customer name"], ["first_name", "Customer first name"], ["last_name", "Customer last name"], ["customer_phone", "Customer phone"],
+      ["customer_email", "Customer email"], ["billing_address", "Billing / mailing address"], ["contact_name", "Job contact name"], ["contact_phone", "Job contact phone"], ["contact_email", "Job contact email"]]],
+    ["Permit", [["permit_no", "Permit #"], ["county", "County"], ["system_type", "System type"], ["permit_date", "Permit date"], ["inspector", "Inspector"], ["inspector_type", "Inspector type"], ["permit_status", "Permit status"]]],
+    ["Company", [["company_name", "Septic Specialists LLC"], ["company_phone", "Company phone"], ["company_email", "Company email"], ["company_web", "Company website"], ["my_name", "Name of who fills it"]]],
+    ["Other", [["ask", "Fill in when filling"], ["fixed", "Fixed text (type it)"], ["check", "Always ticked"], ["none", "Leave blank"]]],
+  ];
+  const SRC_LABEL = Object.fromEntries(SOURCES.flatMap(([, l]) => l));
+  const srcOpts = (sel, isCheck) => SOURCES.map(([g, list]) => `<optgroup label="${g}">${list.filter(([k]) => isCheck ? ["ask", "check", "none"].includes(k) : k !== "check")
+    .map(([k, l]) => `<option value="${k}"${k === sel ? " selected" : ""}>${esc(l)}</option>`).join("")}</optgroup>`).join("");
+  const mdY = (s) => { if (!s) return ""; const m = String(s).match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[2]}/${m[3]}/${m[1]}` : String(s); };
+  function jobValues(d) {
+    const j = d.job, c = d.customer || {}, p = d.permit || {};
+    const jc = d.contacts.find((x) => x.type === "JOB") || d.contacts[0] || {};
+    const bc = d.contacts.find((x) => x.type === "BILLING") || jc;
+    // "2510 Ocie Street, Jacksonville, FL 32207" or "151 Main St, Jacksonville FL 32207" or "…, Jacksonville FL"
+    const parts = String(j.site_address || "").replace(/,?\s*(USA|United States)$/i, "").split(",").map((x) => x.trim()).filter(Boolean);
+    let city = "", st = "", zip = "";
+    const tail = parts.length > 1 ? parts[parts.length - 1] : "";
+    let m = tail.match(/^([A-Za-z]{2})\s*(\d{5}(?:-\d{4})?)?$/);
+    if (m && parts.length > 2) { city = parts[parts.length - 2]; st = m[1]; zip = m[2] || ""; }
+    else if ((m = tail.match(/^(.*?)\s+([A-Za-z]{2})\s*(\d{5}(?:-\d{4})?)?$/))) { city = m[1]; st = m[2]; zip = m[3] || ""; }
+    else if (tail) city = tail;
+    const sz = [null, st.toUpperCase(), zip];
+    const cname = c.name || [bc.first, bc.last].filter(Boolean).join(" ");
+    const [first, ...rest] = (bc.first || bc.last) ? [bc.first || "", bc.last || ""] : cname.includes(",") ? cname.split(",").map((x) => x.trim()).reverse() : cname.split(" ");
+    const upcoming = d.visits.filter((v) => v.start_at.slice(0, 10) >= today()).sort((a, b) => a.start_at.localeCompare(b.start_at))[0];
+    const cat = catOf(j.category_id);
+    return {
+      job_no: String(j.job_no || ""), today: mdY(today()), site_address: j.site_address || "", street: parts[0] || "", city, state: sz[1] || (city ? "FL" : ""), zip: sz[2] || "", description: j.description || "", work_done: j.work_done || "", category: cat ? cat.name : "",
+      po_number: j.po_number || "", next_visit: upcoming ? mdY(upcoming.start_at) : "", next_tech: upcoming ? upcoming.staff || "" : "", completion_date: mdY(j.completion_date),
+      total: d.billing && d.billing.totals.total ? money(d.billing.totals.total) : "",
+      customer_name: cname, first_name: first || "", last_name: Array.isArray(rest) ? rest.join(" ") : rest || "",
+      customer_phone: bc.mobile || bc.phone || c.mobile || c.phone || "", customer_email: bc.email || c.email || "", billing_address: j.billing_address || c.billing_address || c.address || j.site_address || "",
+      contact_name: [jc.first, jc.last].filter(Boolean).join(" "), contact_phone: jc.mobile || jc.phone || "", contact_email: jc.email || "",
+      permit_no: p.permit_no || "", county: p.county || "", system_type: p.system_type || "", permit_date: mdY(p.permit_date), inspector: p.inspector || "", inspector_type: p.inspector_type || "", permit_status: p.status || "",
+      company_name: "Septic Specialists LLC", company_phone: "(904) 980-0493", company_email: "info@septicspecialistsllc.com", company_web: "septicspecialistsllc.com", my_name: S.me.name,
+    };
+  }
+  // Best guess at what a fillable PDF field is for, from its name.
+  function guessSource(name, type) {
+    const n = String(name || "").toLowerCase().replace(/[_\-.\[\]0-9]+/g, " ");
+    if (type === "check") return "ask";
+    const R = [[/sign/, "none"], [/permit/, "permit_no"], [/job\s*(no|num|#)|work order/, "job_no"], [/e-?mail/, "customer_email"], [/phone|tel|cell|mobile/, "customer_phone"],
+      [/county/, "county"], [/zip|postal/, "zip"], [/\bcity\b/, "city"], [/\bstate\b|\bst\b/, "state"], [/date/, "today"],
+      [/contractor|company|business|firm/, "company_name"], [/first\s*name/, "first_name"], [/last\s*name/, "last_name"],
+      [/owner|customer|applicant|client|property\s*owner|\bname\b/, "customer_name"], [/mail(ing)?\s*addr|billing/, "billing_address"],
+      [/address|street|site|property|location/, "site_address"], [/system|tank\s*type|atu/, "system_type"], [/inspector/, "inspector"]];
+    for (const [re, src] of R) if (re.test(n)) return src;
+    return "ask";
+  }
+  const pretty = (n) => String(n || "").replace(/\[\d+\]/g, "").split(".").pop().replace(/[_\-]+/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").trim() || "Field";
+  const toPdfText = (v) => String(v ?? "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/→/g, "->").replace(/…/g, "...").replace(/[^\x09\x0A\x0D\x20-\x7E\xA0-\xFF]/g, "");
+  async function formBytes(id) {
+    const res = await fetch(`/api/crm/forms/${id}/pdf`, { credentials: "same-origin" });
+    if (!res.ok) throw new Error("Couldn't load the form.");
+    return new Uint8Array(await res.arrayBuffer());
+  }
+  // Read a PDF's pages and its fillable fields (names, types, positions).
+  async function readPdf(bytes, scale) {
+    const { pdfjs } = await pdfLibs();
+    const doc = await pdfjs.getDocument({ data: bytes.slice() }).promise;
+    const pages = [], acro = new Map();
+    for (let i = 1; i <= doc.numPages; i++) {
+      const pg = await doc.getPage(i);
+      const vp = pg.getViewport({ scale: typeof scale === "function" ? scale(pg.getViewport({ scale: 1 })) : scale || 1 });
+      pages.push({ pg, vp });
+      for (const a of await pg.getAnnotations()) {
+        if (a.subtype !== "Widget" || !a.fieldName) continue;
+        const type = a.checkBox ? "check" : a.radioButton ? "radio" : a.fieldType === "Ch" ? "choice" : a.fieldType === "Tx" ? "text" : a.fieldType === "Btn" ? "button" : "text";
+        if (type === "button") continue;
+        const r = acro.get(a.fieldName) || { name: a.fieldName, type, widgets: [], options: a.options ? a.options.map((o) => o.displayValue || o.exportValue) : [] };
+        r.widgets.push({ page: i - 1, rect: a.rect });
+        acro.set(a.fieldName, r);
+      }
+    }
+    return { doc, pages, acro: [...acro.values()] };
+  }
+  async function buildPdf(form, values) {
+    const { PDFLib } = await pdfLibs();
+    const pdf = await PDFLib.PDFDocument.load(await formBytes(form.id), { ignoreEncryption: true });
+    const font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
+    const f = pdf.getForm();
+    for (const fld of form.fields.filter((x) => x.kind === "acro")) {
+      const v = values[fld.id];
+      let field; try { field = f.getField(fld.name); } catch { continue; }
+      try { // (instanceof, not constructor names: the minified library renames its classes)
+        if (field instanceof PDFLib.PDFCheckBox) { v ? field.check() : field.uncheck(); }
+        else if (field instanceof PDFLib.PDFRadioGroup) { if (v && field.getOptions().includes(v)) field.select(v); }
+        else if (field instanceof PDFLib.PDFDropdown) { if (v) { if (field.getOptions().includes(v) || field.isEditable()) field.select(v); } }
+        else if (field instanceof PDFLib.PDFOptionList) { if (v && field.getOptions().includes(v)) field.select(v); }
+        else if (field instanceof PDFLib.PDFTextField) { let t = toPdfText(v); const max = field.getMaxLength(); if (max && t.length > max) t = t.slice(0, max); field.setText(t || undefined); }
+      } catch (e) { console.warn("field", fld.name, e); }
+    }
+    try { f.updateFieldAppearances(font); f.flatten(); } catch (e) { console.warn("flatten", e); }
+    // Flattening removes the fill-in boxes but leaves the pages pointing at them; drop those dead links.
+    for (const pg of pdf.getPages()) {
+      const annots = pg.node.lookup(PDFLib.PDFName.of("Annots"));
+      if (!(annots instanceof PDFLib.PDFArray)) continue;
+      for (let i = annots.size() - 1; i >= 0; i--) { const r = annots.get(i); if (r instanceof PDFLib.PDFRef && !pdf.context.lookup(r)) annots.remove(i); }
+      if (annots.size() === 0) pg.node.delete(PDFLib.PDFName.of("Annots"));
+    }
+    // Copy the pages into a fresh file so the removed form fields don't leave broken references behind.
+    const clean = await PDFLib.PDFDocument.create();
+    (await clean.copyPages(pdf, pdf.getPageIndices())).forEach((pg) => clean.addPage(pg));
+    const cfont = await clean.embedFont(PDFLib.StandardFonts.Helvetica);
+    const pages = clean.getPages();
+    for (const fld of form.fields.filter((x) => x.kind === "box")) {
+      const t = toPdfText(values[fld.id]); const pg = pages[fld.page || 0];
+      if (!t || !pg) continue;
+      const size = fld.size || 10;
+      pg.drawText(t, { x: fld.x, y: fld.y - size, size, font: cfont, maxWidth: fld.w || 200, lineHeight: size * 1.18, color: PDFLib.rgb(0.05, 0.1, 0.35) });
+    }
+    return clean.save();
+  }
+
+  async function showForms() {
+    $app.innerHTML = shell("more", loading());
+    const d = await api("/forms?all=1");
+    const byCat = {};
+    d.forms.forEach((f) => (byCat[f.category || "Other"] ||= []).push(f));
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Forms</h1><div class="grow"></div><button class="btn primary" data-up>${I.plus} Upload a form</button></div>
+      <p class="mini" style="margin:-6px 0 12px">Upload a PDF (or a photo of a paper form), then tell it what goes in each blank. On any job, tap <b>Form</b> in the diary to fill it from the job.</p>
+      ${d.forms.length ? Object.entries(byCat).map(([cat, list]) => `<h3 style="margin:14px 0 8px">${esc(cat)}</h3><div class="jlist two">${list.map((f) => {
+        const acro = f.fields.filter((x) => x.kind === "acro").length, box = f.fields.filter((x) => x.kind === "box").length, set = f.fields.filter((x) => x.source && x.source !== "ask" && x.source !== "none").length;
+        return `<a class="jr" href="#/form/${f.id}" style="${f.active ? "" : "opacity:.55"}"><div class="bd"><div class="nm">${esc(f.name)}</div>
+          <div class="sub">${f.pages ? f.pages + " page" + (f.pages > 1 ? "s" : "") + " · " : ""}${acro ? acro + " fillable blanks" : ""}${acro && box ? " + " : ""}${box ? box + " text boxes" : ""}${!acro && !box ? "Not set up yet" : ` · ${set} filled from the job`}</div></div>
+          <div class="rt">${f.active ? "" : `<span class="pill st-unsuccessful">Hidden</span>`}<span class="btn small ghost">Set up</span></div></a>`; }).join("")}</div>`).join("")
+        : `<div class="empty">No forms yet. Upload your first one: a DOH application, operating permit, ATU agreement, checklist…</div>`}`);
+    $app.querySelector("[data-up]").addEventListener("click", () => sheet("Upload a form", `
+      <label class="f" style="margin-top:0">Form name</label><input class="i" name="name" placeholder="e.g. DOH Application for Construction Permit" required>
+      <label class="f">Category</label><select class="i" name="category">${opts(d.categories, "Permits")}</select>
+      <label class="f">File</label><input class="i" type="file" name="file" accept="application/pdf,image/jpeg,image/png" required>
+      <p class="mini">A fillable PDF works best (its blanks are found automatically). For a scan or photo you place text boxes where the writing goes.</p>`, {
+      submitLabel: "Upload", submit: async (f, form) => {
+        const file = form.querySelector("[name=file]").files[0];
+        if (!file) throw new Error("Pick the file.");
+        const { PDFLib } = await pdfLibs();
+        let bytes = new Uint8Array(await file.arrayBuffer()), pages = 1;
+        if (/^image\//.test(file.type)) { // photo of a paper form → one-page PDF
+          const pdf = await PDFLib.PDFDocument.create();
+          const img = file.type === "image/png" ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
+          const sc = Math.min(612 / img.width, 792 / img.height, 1);
+          const pg = pdf.addPage([img.width * sc, img.height * sc]); pg.drawImage(img, { x: 0, y: 0, width: img.width * sc, height: img.height * sc });
+          bytes = await pdf.save();
+        } else { try { pages = (await PDFLib.PDFDocument.load(bytes, { ignoreEncryption: true })).getPageCount(); } catch { throw new Error("That PDF couldn't be opened. Try saving it again as a PDF."); } }
+        const fd = new FormData(); fd.append("name", f.name); fd.append("category", f.category); fd.append("pages", pages);
+        fd.append("file", new Blob([bytes], { type: "application/pdf" }), "form.pdf");
+        const r = await api("/forms", { method: "POST", raw: fd });
+        location.hash = `#/form/${r.id}`;
+      } }));
+  }
+
+  async function showFormSetup(id) {
+    $app.innerHTML = shell("more", loading(), { wide: true });
+    const [list] = await Promise.all([api("/forms?all=1"), pdfLibs()]);
+    const form = list.forms.find((f) => f.id === id);
+    if (!form) { $app.innerHTML = shell("more", `<div class="empty">Form not found.</div>`); return; }
+    const bytes = await formBytes(id);
+    const W = Math.min(820, window.innerWidth - (window.innerWidth > 1100 ? 470 : 40));
+    const P = await readPdf(bytes, (vp1) => W / vp1.width);
+    // Merge saved setup with what's in the PDF.
+    const saved = new Map(form.fields.filter((x) => x.kind === "acro").map((x) => [x.name, x]));
+    let fields = P.acro.map((a, i) => ({ id: saved.get(a.name)?.id || "a" + i, kind: "acro", name: a.name, type: a.type, label: saved.get(a.name)?.label || "",
+      source: saved.get(a.name)?.source || guessSource(a.name, a.type), text: saved.get(a.name)?.text || "", widgets: a.widgets, options: a.options }));
+    fields = fields.concat(form.fields.filter((x) => x.kind === "box"));
+    let addMode = false, sel = null;
+    const fieldRow = (x) => `<div class="fr ${sel === x.id ? "sel" : ""}" data-f="${esc(x.id)}">
+      <div class="frh"><b>${esc(x.label || (x.kind === "box" ? "Text box" : pretty(x.name)))}</b><span class="mini">${x.kind === "box" ? `page ${x.page + 1}` : esc(x.type === "check" ? "checkbox" : x.type)}</span>
+        ${x.kind === "box" ? `<button type="button" class="iconbtn" data-del="${esc(x.id)}" aria-label="Remove">${I.trash}</button>` : ""}</div>
+      <select class="i" data-src="${esc(x.id)}">${srcOpts(x.source, x.type === "check")}</select>
+      ${x.source === "fixed" ? `<input class="i" data-text="${esc(x.id)}" value="${esc(x.text || "")}" placeholder="Text to always put here (e.g. license #)">` : ""}
+      <input class="i lbl" data-label="${esc(x.id)}" value="${esc(x.label || "")}" placeholder="Label shown when filling${x.kind === "acro" ? ` (${esc(pretty(x.name))})` : ""}">
+      ${x.kind === "box" ? `<div class="bx"><label>Size <input class="i" data-size="${esc(x.id)}" type="number" min="6" max="24" value="${x.size || 10}"></label><label>Width <input class="i" data-w="${esc(x.id)}" type="number" min="20" max="600" value="${Math.round(x.w || 200)}"></label></div>` : ""}</div>`;
+    $app.innerHTML = shell("more", `<a class="back" href="#/forms">${I.left} Forms</a>
+      <div class="fsetup"><div class="fprev">${P.pages.map((p, i) => `<div class="fpage" data-p="${i}" style="width:${p.vp.width}px;height:${p.vp.height}px"><canvas width="${Math.floor(p.vp.width)}" height="${Math.floor(p.vp.height)}"></canvas><div class="fov" data-ov="${i}"></div></div>`).join("")}</div>
+        <div class="fside"><div class="card">
+          <label class="f" style="margin-top:0">Form name</label><input class="i" id="fname" value="${esc(form.name)}">
+          <div class="grid2"><div><label class="f">Category</label><select class="i" id="fcat">${opts(list.categories, form.category)}</select></div>
+            <div><label class="f">Show on jobs</label><select class="i" id="fact">${opts([{ id: 1, name: "Yes" }, { id: 0, name: "No (hidden)" }], form.active)}</select></div></div>
+          <div class="fbtns"><button class="btn ${addMode ? "dark" : "ghost"}" id="addbox">${I.plus} Add a text box</button><button class="btn primary" id="fsave">Save setup</button></div>
+          <div class="mini" id="fhint">${P.acro.length ? `Found ${P.acro.length} fillable blank${P.acro.length > 1 ? "s" : ""}. Click one on the form to find it in the list. ` : "No fillable blanks in this PDF. "}Use <b>Add a text box</b>, then click on the form where writing should go. Drag boxes to move them.</div>
+          <div class="fbtns"><input class="i" id="tryno" placeholder="Job # to try it on" inputmode="numeric" style="max-width:170px"><button class="btn ghost" id="try">Try it on a job</button></div>
+        </div><div class="flist">${fields.map(fieldRow).join("") || `<div class="none">No blanks yet.</div>`}</div></div></div>`, { wide: true });
+    for (let i = 0; i < P.pages.length; i++) { const { pg, vp } = P.pages[i]; pg.render({ canvasContext: $app.querySelector(`[data-p="${i}"] canvas`).getContext("2d"), viewport: vp }); }
+    const byId = (fid) => fields.find((x) => x.id === fid);
+    const drawOverlays = () => {
+      $app.querySelectorAll(".fov").forEach((o) => (o.innerHTML = ""));
+      for (const x of fields) {
+        if (x.kind === "acro") for (const w of x.widgets || []) {
+          const vp = P.pages[w.page].vp; const [x1, y1, x2, y2] = vp.convertToViewportRectangle(w.rect);
+          const el = document.createElement("div"); el.className = `fw ${x.source === "ask" ? "ask" : x.source === "none" ? "none" : "set"} ${sel === x.id ? "sel" : ""}`; el.dataset.f = x.id;
+          Object.assign(el.style, { left: Math.min(x1, x2) + "px", top: Math.min(y1, y2) + "px", width: Math.abs(x2 - x1) + "px", height: Math.abs(y2 - y1) + "px" });
+          el.title = `${pretty(x.name)}: ${SRC_LABEL[x.source] || x.source}`; $app.querySelector(`[data-ov="${w.page}"]`).appendChild(el);
+        } else {
+          const vp = P.pages[x.page].vp; const [vx, vy] = vp.convertToViewportPoint(x.x, x.y);
+          const el = document.createElement("div"); el.className = `fbox ${sel === x.id ? "sel" : ""}`; el.dataset.f = x.id;
+          Object.assign(el.style, { left: vx + "px", top: vy + "px", width: (x.w || 200) * vp.scale + "px", fontSize: (x.size || 10) * vp.scale + "px" });
+          el.textContent = x.source === "fixed" ? x.text || "Fixed text" : SRC_LABEL[x.source] || "?"; $app.querySelector(`[data-ov="${x.page}"]`).appendChild(el);
+        }
+      }
+    };
+    const redrawList = () => { $app.querySelector(".flist").innerHTML = fields.map(fieldRow).join("") || `<div class="none">No blanks yet.</div>`; wireList(); };
+    const select = (fid, scroll) => { sel = fid; drawOverlays(); $app.querySelectorAll(".fr").forEach((r) => r.classList.toggle("sel", r.dataset.f === fid));
+      if (scroll) { const r = $app.querySelector(`.fr[data-f="${CSS.escape(fid)}"]`); if (r) r.scrollIntoView({ block: "center", behavior: "smooth" }); } };
+    const wireList = () => {
+      $app.querySelectorAll("[data-src]").forEach((e) => e.addEventListener("change", () => { byId(e.dataset.src).source = e.value; redrawList(); drawOverlays(); }));
+      $app.querySelectorAll("[data-text]").forEach((e) => e.addEventListener("input", () => { byId(e.dataset.text).text = e.value; drawOverlays(); }));
+      $app.querySelectorAll("[data-label]").forEach((e) => e.addEventListener("input", () => { byId(e.dataset.label).label = e.value; }));
+      $app.querySelectorAll("[data-size]").forEach((e) => e.addEventListener("input", () => { byId(e.dataset.size).size = +e.value || 10; drawOverlays(); }));
+      $app.querySelectorAll("[data-w]").forEach((e) => e.addEventListener("input", () => { byId(e.dataset.w).w = +e.value || 200; drawOverlays(); }));
+      $app.querySelectorAll("[data-del]").forEach((e) => e.addEventListener("click", () => { fields = fields.filter((x) => x.id !== e.dataset.del); redrawList(); drawOverlays(); }));
+      $app.querySelectorAll(".fr").forEach((r) => r.addEventListener("focusin", () => select(r.dataset.f)));
+    };
+    wireList(); drawOverlays();
+    $app.querySelector("#addbox").addEventListener("click", (e) => { addMode = !addMode; e.currentTarget.classList.toggle("dark", addMode); e.currentTarget.classList.toggle("ghost", !addMode);
+      $app.querySelector(".fprev").classList.toggle("adding", addMode); });
+    // Click on the form: pick a blank, or place a new text box. Drag text boxes to move them.
+    let drag = null;
+    $app.querySelectorAll(".fov").forEach((ov) => {
+      ov.addEventListener("pointerdown", (e) => {
+        const page = +ov.dataset.ov, vp = P.pages[page].vp, r = ov.getBoundingClientRect();
+        const t = e.target.closest("[data-f]");
+        if (t && !addMode) {
+          select(t.dataset.f, true);
+          const x = byId(t.dataset.f);
+          if (x && x.kind === "box") { drag = { x, page, vp, r, dx: e.clientX - t.getBoundingClientRect().left, dy: e.clientY - t.getBoundingClientRect().top }; ov.setPointerCapture(e.pointerId); }
+          return;
+        }
+        if (!addMode) return;
+        const [px, py] = vp.convertToPdfPoint(e.clientX - r.left, e.clientY - r.top);
+        const nb = { id: "b" + Date.now().toString(36), kind: "box", page, x: Math.round(px), y: Math.round(py), w: 200, size: 10, source: "ask", label: "", text: "" };
+        fields.push(nb); addMode = false; const ab = $app.querySelector("#addbox"); ab.classList.remove("dark"); ab.classList.add("ghost"); $app.querySelector(".fprev").classList.remove("adding");
+        redrawList(); select(nb.id, true);
+      });
+      ov.addEventListener("pointermove", (e) => {
+        if (!drag) return;
+        const [px, py] = drag.vp.convertToPdfPoint(e.clientX - drag.r.left - drag.dx, e.clientY - drag.r.top - drag.dy);
+        drag.x.x = Math.round(px); drag.x.y = Math.round(py); drawOverlays();
+      });
+      ov.addEventListener("pointerup", () => { drag = null; });
+    });
+    const save = async () => {
+      await api(`/forms/${id}`, { method: "PATCH", body: { name: $app.querySelector("#fname").value, category: $app.querySelector("#fcat").value, active: $app.querySelector("#fact").value === "1",
+        pages: P.pages.length, fields: fields.map(({ widgets, options, ...x }) => x) } });
+    };
+    $app.querySelector("#fsave").addEventListener("click", async () => { try { await save(); toast("Form saved"); } catch (e) { toast(e.message); } });
+    $app.querySelector("#try").addEventListener("click", async () => {
+      const no = $app.querySelector("#tryno").value.replace(/\D/g, ""); if (!no) return toast("Enter a job number.");
+      try { await save(); const r = await api(`/jobs/no/${no}`); const d = await api(`/jobs/${r.id}`); fillForm({ ...form, fields: fields.map(({ widgets, ...x }) => x) }, d.job, d, () => {}); } catch (e) { toast(e.message); }
+    });
+  }
+
+  async function pickForm(j, d, done) {
+    const r = await api("/forms");
+    if (!r.forms.length) return toast(isOffice() ? "No forms yet. Add them under More → Forms." : "No forms have been set up yet.", 4000);
+    const byCat = {}; r.forms.forEach((f) => (byCat[f.category || "Other"] ||= []).push(f));
+    sheet(`Fill a form · job #${j.job_no}`, Object.entries(byCat).map(([c, list]) => `<label class="f">${esc(c)}</label>${list.map((f) => `<button type="button" class="pick" data-fid="${f.id}"><b>${esc(f.name)}</b><small>${f.pages || 1} page${(f.pages || 1) > 1 ? "s" : ""}</small></button>`).join("")}`).join(""), {
+      onOpen: (form, close) => form.querySelectorAll("[data-fid]").forEach((b) => b.addEventListener("click", () => { close(); fillForm(r.forms.find((f) => f.id === +b.dataset.fid), j, d, done); })),
+    });
+  }
+
+  function fillForm(form, j, d, done) {
+    const vals = jobValues(d);
+    const fields = form.fields.filter((x) => x.source !== "none");
+    if (!fields.length) return toast(isOffice() ? "This form isn't set up yet: open it under More → Forms." : "This form isn't set up yet.", 4000);
+    const start = (x) => x.source === "check" ? true : x.source === "fixed" ? x.text || "" : x.source === "ask" ? "" : vals[x.source] ?? "";
+    const label = (x) => x.label || (x.kind === "box" ? SRC_LABEL[x.source] || "Text" : pretty(x.name));
+    const pagesOf = [...new Set(fields.map((x) => (x.kind === "box" ? x.page : 0) ?? 0))];
+    const row = (x) => x.type === "check" ? `<label class="check"><input type="checkbox" data-v="${esc(x.id)}" ${start(x) ? "checked" : ""}> ${esc(label(x))}</label>`
+      : `<label class="f">${esc(label(x))}${x.source !== "ask" && x.source !== "fixed" ? ` <span class="mini">· ${esc(SRC_LABEL[x.source] || "")}</span>` : ""}</label>
+         ${String(start(x)).length > 60 || /description|work_done/.test(x.source) ? `<textarea class="i" data-v="${esc(x.id)}" rows="3">${esc(start(x))}</textarea>` : `<input class="i" data-v="${esc(x.id)}" value="${esc(start(x))}">`}`;
+    const asks = fields.filter((x) => x.source === "ask"), filled = fields.filter((x) => x.source !== "ask");
+    sheet(`${form.name} · job #${j.job_no}`, `
+      ${asks.length ? `<div class="note-info" style="margin-top:0">${asks.length} blank${asks.length > 1 ? "s" : ""} to fill in. The rest came from the job. Check them, change anything, then save.</div>${asks.map(row).join("")}<hr class="sep">` : `<div class="note-info" style="margin-top:0">Everything below came from the job. Check it, then save.</div>`}
+      ${filled.map(row).join("")}`, {
+      wide: true, submitLabel: "Save to job",
+      extraFoot: `<button type="button" class="btn ghost" data-prev>Preview</button>`,
+      onOpen: (fm) => fm.querySelector("[data-prev]").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        try { const bytes = await buildPdf(form, collect(fm)); window.open(URL.createObjectURL(new Blob([bytes], { type: "application/pdf" })), "_blank"); }
+        catch (err) { toast(err.message); } e.target.disabled = false;
+      }),
+      submit: async (f, fm) => {
+        const bytes = await buildPdf(form, collect(fm));
+        const fd = new FormData();
+        fd.append("file", new Blob([bytes], { type: "application/pdf" }), `${form.name.replace(/[\\/:*?"<>|]+/g, "-")} - job ${j.job_no} - ${today()}.pdf`);
+        fd.append("form_name", form.name);
+        await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd });
+        toast(`${form.name} saved to job #${j.job_no}`); done();
+      },
+    });
+    function collect(fm) { const v = {}; fm.querySelectorAll("[data-v]").forEach((e) => (v[e.dataset.v] = e.type === "checkbox" ? e.checked : e.value)); return v; }
+  }
+
   /* ---------- texts ---------- */
   async function showTexts(params) {
     const view = params.get("view") || "unread";
@@ -1185,6 +1493,7 @@
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/wording"><span>Quote & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
@@ -1303,6 +1612,8 @@
       if (p === "/materials") return await showMaterials();
       if (p === "/wording") return showWording();
       if (p === "/texts") return await showTexts(params);
+      if (p === "/forms") return await showForms();
+      if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);
       if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
