@@ -152,6 +152,19 @@ files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
   ServiceM8's own sending API only works for registered ServiceM8 add-ons (OAuth), not this API key.
   Table: `crm-db/003-messages.sql`.
 
+### Texting (Twilio)
+
+Real two-way texting from the company number. Until it's connected, the Text button opens the phone's Messages app instead.
+- **Send** from a job (Text button in the diary). Delivery status (sending / delivered / failed) shows on the text.
+- **Replies** come in on `/api/crm/public/twilio/sms` (checked with Twilio's signature) and land in the job's diary, with any photos
+  the customer texts saved to the job. The job is found by: the job we last texted that number from → an open job with that contact
+  number → the newest job for a customer with that number. Otherwise the text waits in **Texts → Not on a job** (Move to job #).
+- **Texts** page (top menu, red count = new replies) and a "New texts" card on Home. Opening a job marks its replies read.
+- An email alert goes to info@ (change under More → Texting) for every incoming text. A copy of each text goes on the ServiceM8 job.
+- Cloudflare secrets: `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` (+1904…), optional `TWILIO_MESSAGING_SERVICE_SID`.
+  In Twilio set the number's (or Messaging Service's) incoming message webhook to `https://septicspecialistsllc.com/api/crm/public/twilio/sms` (POST).
+  Status callbacks (`/api/crm/public/twilio/status`) are requested automatically with each text. Table changes: `crm-db/004-twilio.sql`.
+
 ### Running side by side with ServiceM8
 
 - More → ServiceM8 → **Start import** copies staff, categories, badges, queues, job templates, customers and contacts, every job, the schedule,

@@ -115,12 +115,14 @@ export async function handleCrm(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/crm/, "") || "/";
   const method = request.method;
-  if (method !== "GET" && method !== "HEAD" && !sameOrigin(request)) return bad("Forbidden", 403);
+  if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && !sameOrigin(request)) return bad("Forbidden", 403);
 
   try {
     // Customer-facing quote / invoice link (no login; the token is random per job).
     let pm;
     if ((pm = path.match(/^\/public\/doc\/([0-9a-f]{64})$/)) && method === "GET") return publicDoc(env, pm[1], url);
+    if (path === "/public/twilio/sms" && method === "POST") return twilioInbound(request, env, ctx);
+    if (path === "/public/twilio/status" && method === "POST") return twilioStatus(request, env);
 
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
@@ -147,7 +149,10 @@ export async function handleCrm(request, env, ctx) {
     }
     if ((m = path.match(/^\/jobs\/(\d+)\/notes$/)) && method === "POST") return addNote(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/email$/)) && method === "POST") return office() || sendJobEmail(request, env, user, +m[1]);
-    if ((m = path.match(/^\/jobs\/(\d+)\/sms$/)) && method === "POST") return logJobSms(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/sms$/)) && method === "POST") return logJobSms(request, env, user, +m[1], url);
+    if (path === "/texts" && method === "GET") return office() || listTexts(env, url);
+    if ((m = path.match(/^\/texts\/(\d+)$/)) && method === "PATCH") return office() || moveText(request, env, user, +m[1]);
+    if (path === "/texts/test" && method === "POST") return admin() || testText(request, env, user, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/files$/)) && method === "POST") return uploadFiles(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/visits$/)) && method === "POST") return office() || saveVisit(request, env, user, null, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/contacts$/)) && method === "POST") return office() || saveJobContact(request, env, +m[1], null);
@@ -215,7 +220,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
@@ -223,9 +228,11 @@ async function meta(env, user) {
   const logins = isAdmin(user) ? (await env.DB.prepare("SELECT id, name, email, role FROM users WHERE active = 1 ORDER BY name").all()).results : [];
   return json({
     statuses: STATUSES, staff, categories, badges, queues, templates, logins, tax_rates: taxRates, pay_methods: PAY_METHODS,
-    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote,
+    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, sms_notify_email: s.sms_notify_email || COMPANY.email,
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
+    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null,
+    unread_texts: isOffice(user) ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
 }
 
@@ -253,6 +260,10 @@ async function home(env, user) {
     queue_counts: queueCounts.results,
     today_visits: todayVisits,
     unscheduled_work_orders: unsched ? unsched.n : 0,
+    texts: await env.CRM_DB.prepare(
+      `SELECT m.id, m.job_id, m.from_addr, m.body, m.sent_at, j.job_no, c.name AS customer FROM crm_messages m
+       LEFT JOIN crm_jobs j ON j.id = m.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+       WHERE m.unread = 1 ORDER BY m.sent_at DESC LIMIT 8`).all().then((r) => r.results).catch(() => []),
     invoicing: { ready: inv.ready || 0, unpaid: inv.unpaid || 0, owed: Math.round((inv.owed || 0) * 100) / 100, quotes_to_send: inv.quotes_to_send || 0 },
     recent: recent.results,
   });
@@ -370,6 +381,7 @@ async function getJob(env, user, id) {
   const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
   if (!job) return bad("Job not found.", 404);
   try { await refreshJobMessages(env, job); } catch (e) { console.log("crm messages refresh", String(e)); }
+  if (isOffice(user)) { try { await env.CRM_DB.prepare("UPDATE crm_messages SET unread = 0 WHERE job_id = ? AND unread = 1").bind(id).run(); } catch {} }
   delete job.raw;
   const q = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).all().then((r) => r.results);
   const [contacts, badges, visits, notes, files, customer] = await Promise.all([
@@ -951,6 +963,7 @@ async function saveSettings(request, env, user) {
   if ("mode" in b && !isAdmin(user)) return bad("Only an admin can do that.", 403);
   if (b.mode === "sync" || b.mode === "standalone") await setSetting(env, "mode", b.mode);
   if ("invoice_terms" in b) await setSetting(env, "invoice_terms", clean(b.invoice_terms, 2000));
+  if ("sms_notify_email" in b) { const e = clean(b.sms_notify_email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); await setSetting(env, "sms_notify_email", e || null); }
   if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
   return json({ ok: true });
 }
@@ -1619,6 +1632,7 @@ async function buildDiary(env, job, { notes, files, visits, office }) {
   for (const m of msgs) {
     items.push({ type: m.channel, at: at(m.sent_at), by: m.direction === "in" ? "Customer" : m.sent_by || (m.via === "servicem8" ? "ServiceM8" : ""),
       direction: m.direction, to: m.to_addr, from: m.from_addr, subject: m.subject, body: m.body, via: m.via, opened_at: at(m.opened_at), bounced: !!m.bounced,
+      status: m.status || null, unread: !!m.unread,
       attachments: m.attachments ? JSON.parse(m.attachments) : [] });
   }
   if (office) {
@@ -1694,13 +1708,184 @@ async function sendJobEmail(request, env, user, jobId) {
   return json({ ok: true });
 }
 
-// Texts go out from the user's phone (Messages app); this records what was sent on the job.
-async function logJobSms(request, env, user, jobId) {
+// Texts: through Twilio when it's set up (real two-way texting), otherwise the user's phone sends it and this logs it.
+async function logJobSms(request, env, user, jobId, url) {
   if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
   const b = await readJson(request);
-  const to = clean(b.to, 40), body = clean(b.body, 1600);
+  const to = e164(b.to), body = clean(b.body, 1600);
   if (!to || !body) return bad("Pick who to text and write the message.");
-  await logMessage(env, jobId, { channel: "sms", to, body, sent_by: user.name, via: "phone" });
-  await sm8DiaryNote(env, jobId, `Text sent from ${user.name}'s phone (CRM) to ${to}:\n${body}`);
+  if (b.via_phone || !twilioOn(env)) {
+    await logMessage(env, jobId, { channel: "sms", to, body, sent_by: user.name, via: "phone" });
+    await sm8DiaryNote(env, jobId, `Text sent from ${user.name}'s phone (CRM) to ${to}:\n${body}`);
+    return json({ ok: true, via: "phone" });
+  }
+  const r = await twilioSend(env, to, body, url.origin);
+  if (!r.ok) return bad(r.error, 502);
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, sent_by, via, ext_id, status, sent_at)
+    VALUES (?, 'sms', 'out', ?, ?, ?, ?, 'twilio', ?, ?, ?)`).bind(jobId, to, env.TWILIO_FROM || null, body, user.name, r.sid, r.status || "queued", utcNow()).run();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+  await sm8DiaryNote(env, jobId, `Text sent by ${user.name} from the CRM to ${to}:\n${body}`);
+  return json({ ok: true, via: "twilio" });
+}
+
+/* ------------------------------------------------------------------ Twilio */
+
+const twilioOn = (env) => !!(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && (env.TWILIO_FROM || env.TWILIO_MESSAGING_SERVICE_SID));
+function e164(p) {
+  const d = String(p || "").replace(/\D/g, "");
+  if (d.length === 10) return "+1" + d;
+  if (d.length === 11 && d[0] === "1") return "+" + d;
+  return d.length >= 8 && String(p).trim().startsWith("+") ? "+" + d : "";
+}
+const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
+
+async function twilioSend(env, to, body, origin, mediaUrls = []) {
+  const form = new URLSearchParams({ To: to, Body: body, StatusCallback: `${origin}/api/crm/public/twilio/status` });
+  if (env.TWILIO_MESSAGING_SERVICE_SID) form.set("MessagingServiceSid", env.TWILIO_MESSAGING_SERVICE_SID); else form.set("From", env.TWILIO_FROM);
+  for (const m of mediaUrls) form.append("MediaUrl", m);
+  try {
+    const res = await fetch(`${env.TWILIO_API_BASE || "https://api.twilio.com"}/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/Messages.json`, {
+      method: "POST", body: form,
+      headers: { Authorization: "Basic " + btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`), "Content-Type": "application/x-www-form-urlencoded" },
+    });
+    const d = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const why = { 21610: "That number has replied STOP, so texts to it are blocked until they reply START.", 21211: "That isn't a valid phone number.",
+        21614: "That number can't receive texts (likely a landline).", 30034: "Your Twilio number isn't approved for texting yet (A2P 10DLC registration)." }[d.code];
+      return { ok: false, error: why || `Twilio didn't send it: ${d.message || res.status}` };
+    }
+    return { ok: true, sid: d.sid, status: d.status };
+  } catch (e) { return { ok: false, error: "Couldn't reach Twilio. Try again." }; }
+}
+
+// Twilio signs every webhook: base64(HMAC-SHA1(auth token, full URL + each POST param name+value, sorted by name)).
+async function twilioVerify(request, env, params) {
+  const sig = request.headers.get("X-Twilio-Signature") || "";
+  if (!sig || !env.TWILIO_AUTH_TOKEN) return false;
+  const data = request.url + [...params.keys()].sort().map((k) => k + params.get(k)).join("");
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(env.TWILIO_AUTH_TOKEN), { name: "HMAC", hash: "SHA-1" }, false, ["sign"]);
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", key, new TextEncoder().encode(data)));
+  const expected = btoa(String.fromCharCode(...mac));
+  if (expected.length !== sig.length) return false;
+  let diff = 0; for (let i = 0; i < sig.length; i++) diff |= expected.charCodeAt(i) ^ sig.charCodeAt(i);
+  return diff === 0;
+}
+const twiml = () => new Response('<?xml version="1.0" encoding="UTF-8"?><Response></Response>', { headers: { "Content-Type": "text/xml" } });
+
+// Which job is this text about? 1) the job we last texted this number from, 2) an open job with this contact number,
+// 3) the newest job for a customer with this number. Otherwise it waits in Texts → Not on a job.
+async function jobForNumber(env, phone) {
+  const n = last10(phone);
+  if (n.length < 10) return 0;
+  const D = env.CRM_DB;
+  const lastOut = await D.prepare(`SELECT job_id FROM crm_messages WHERE channel = 'sms' AND job_id > 0 AND substr(replace(replace(replace(replace(to_addr,'+',''),'-',''),' ',''),'(',''), -10) = ? ORDER BY sent_at DESC LIMIT 1`).bind(n).first();
+  if (lastOut) return lastOut.job_id;
+  const digits = (col) => `substr(replace(replace(replace(replace(replace(ifnull(${col},''),'+',''),'-',''),' ',''),'(',''),')',''), -10)`;
+  const byJob = await D.prepare(`SELECT j.id FROM crm_job_contacts x JOIN crm_jobs j ON j.id = x.job_id
+     WHERE x.active = 1 AND j.active = 1 AND (${digits("x.mobile")} = ?1 OR ${digits("x.phone")} = ?1)
+     ORDER BY j.status IN ('Quote','Work Order') DESC, j.updated_at DESC LIMIT 1`).bind(n).first();
+  if (byJob) return byJob.id;
+  const byCust = await D.prepare(`SELECT j.id FROM crm_customers c JOIN crm_jobs j ON j.customer_id = c.id
+     WHERE j.active = 1 AND (${digits("c.mobile")} = ?1 OR ${digits("c.phone")} = ?1
+       OR EXISTS (SELECT 1 FROM crm_customer_contacts cc WHERE cc.customer_id = c.id AND (${digits("cc.mobile")} = ?1 OR ${digits("cc.phone")} = ?1)))
+     ORDER BY j.updated_at DESC LIMIT 1`).bind(n).first();
+  return byCust ? byCust.id : 0;
+}
+
+async function twilioInbound(request, env, ctx) {
+  const params = new URLSearchParams(await request.text());
+  if (!(await twilioVerify(request, env, params))) return new Response("Forbidden", { status: 403 });
+  const from = e164(params.get("From")) || params.get("From") || "";
+  const body = String(params.get("Body") || "").slice(0, 5000);
+  const sid = params.get("MessageSid") || params.get("SmsSid") || null;
+  if (sid && (await env.CRM_DB.prepare("SELECT 1 FROM crm_messages WHERE ext_id = ?").bind(sid).first())) return twiml(); // Twilio retry
+  const jobId = await jobForNumber(env, from);
+  // Photos the customer texted: saved on the job (and shown in the diary).
+  const names = [];
+  const nMedia = Math.min(10, parseInt(params.get("NumMedia") || "0", 10) || 0);
+  for (let i = 0; i < nMedia; i++) {
+    const mUrl = params.get(`MediaUrl${i}`), type = params.get(`MediaContentType${i}`) || "application/octet-stream";
+    if (!mUrl || !env.CRM_FILES) continue;
+    try {
+      const res = await fetch(mUrl, { headers: { Authorization: "Basic " + btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`) }, redirect: "follow" });
+      if (!res.ok) continue;
+      const buf = await res.arrayBuffer();
+      const ext = { "image/jpeg": "jpg", "image/png": "png", "image/gif": "gif", "image/heic": "heic", "video/mp4": "mp4", "application/pdf": "pdf" }[type] || "bin";
+      const name = `Text from ${from.slice(-4)} ${nyNowString().slice(0, 16).replace(/[: ]/g, "-")}${nMedia > 1 ? "-" + (i + 1) : ""}.${ext}`;
+      const key = `${jobId ? "job-" + jobId : "texts"}/${Date.now()}-${i}-${safeName(name)}`;
+      await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: type } });
+      if (jobId) await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, 'Customer (text)')").bind(jobId, name, key, type, buf.byteLength).run();
+      names.push(name);
+    } catch (e) { console.log("twilio media", String(e)); }
+  }
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, via, ext_id, status, unread, attachments, sent_at)
+    VALUES (?, 'sms', 'in', ?, ?, ?, 'twilio', ?, 'received', 1, ?, ?)`).bind(jobId, params.get("To") || null, from, body, sid, names.length ? JSON.stringify(names) : null, utcNow()).run();
+  if (jobId) await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+  ctx.waitUntil((async () => {
+    const job = jobId ? await env.CRM_DB.prepare("SELECT j.job_no, j.site_address, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first() : null;
+    if (jobId) await sm8DiaryNote(env, jobId, `Text from customer (${from}):\n${body}${names.length ? `\n[${names.length} photo${names.length > 1 ? "s" : ""}]` : ""}`);
+    const to = (await getSetting(env, "sms_notify_email")) || COMPANY.email;
+    const origin = new URL(request.url).origin;
+    const title = job ? `Text from ${job.customer || from} · job #${job.job_no}` : `Text from ${from} (not matched to a job)`;
+    const link = { href: job ? `${origin}/crm/#/job/${jobId}` : `${origin}/crm/#/texts?view=unmatched`, label: job ? "Open the job" : "Open Texts" };
+    await sendMail(env, { to: [to], subject: title, html: mailHtml(title, [["From", from], ["Job", job ? `#${job.job_no} ${job.site_address || ""}` : "—"]], [body || "(photo)"], link),
+      text: mailText(title, [["From", from]], [body || "(photo)"], link) });
+  })().catch((e) => console.log("twilio notify", String(e))));
+  return twiml();
+}
+
+async function twilioStatus(request, env) {
+  const params = new URLSearchParams(await request.text());
+  if (!(await twilioVerify(request, env, params))) return new Response("Forbidden", { status: 403 });
+  const sid = params.get("MessageSid"), st = params.get("MessageStatus");
+  if (sid && st) await env.CRM_DB.prepare("UPDATE crm_messages SET status = ? WHERE ext_id = ? AND status IS NOT ?").bind(st, sid, st).run();
+  return new Response("", { status: 204 });
+}
+
+async function listTexts(env, url) {
+  const view = url.searchParams.get("view") || "unread";
+  const where = { unread: "m.unread = 1", unmatched: "m.job_id = 0", all: "m.via IN ('twilio','phone','servicem8')" }[view] || "m.unread = 1";
+  const rows = await env.CRM_DB.prepare(
+    `SELECT m.id, m.job_id, m.direction, m.to_addr, m.from_addr, m.body, m.sent_at, m.status, m.unread, m.via, m.sent_by, m.attachments, j.job_no, j.site_address, c.name AS customer
+     FROM crm_messages m LEFT JOIN crm_jobs j ON j.id = m.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+     WHERE m.channel = 'sms' AND ${where} ORDER BY m.sent_at DESC LIMIT 200`).all();
+  return json({ texts: rows.results, sms_enabled: twilioOn(env) });
+}
+
+async function moveText(request, env, user, id) {
+  const b = await readJson(request);
+  const m = await env.CRM_DB.prepare("SELECT * FROM crm_messages WHERE id = ?").bind(id).first();
+  if (!m) return bad("Not found.", 404);
+  if ("read" in b) await env.CRM_DB.prepare("UPDATE crm_messages SET unread = ? WHERE id = ?").bind(b.read ? 0 : 1, id).run();
+  if (b.job_no) {
+    const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE job_no = ? ORDER BY active DESC LIMIT 1").bind(intOrNull(String(b.job_no).replace(/\D/g, ""))).first();
+    if (!j) return bad(`No job #${b.job_no}.`, 404);
+    // Move this text and any other unmatched texts from the same number; their photos follow.
+    const others = (await env.CRM_DB.prepare("SELECT id, attachments FROM crm_messages WHERE job_id = 0 AND channel = 'sms' AND from_addr = ?").bind(m.from_addr).all()).results;
+    for (const o of [m, ...others.filter((x) => x.id !== m.id)]) {
+      await env.CRM_DB.prepare("UPDATE crm_messages SET job_id = ? WHERE id = ?").bind(j.id, o.id).run();
+      const files = o.attachments ? JSON.parse(o.attachments) : [];
+      for (const name of files) {
+        const list = await env.CRM_FILES.list({ prefix: "texts/" });
+        const obj = list.objects.find((x) => x.key.endsWith(safeName(name)));
+        if (obj) await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, 'Customer (text)')")
+          .bind(j.id, name, obj.key, (obj.httpMetadata && obj.httpMetadata.contentType) || null, obj.size).run();
+      }
+    }
+    await systemNote(env, j.id, user, `Text${others.length > 1 ? "s" : ""} from ${m.from_addr} moved to this job`);
+    return json({ ok: true, job_id: j.id });
+  }
+  return json({ ok: true });
+}
+
+async function testText(request, env, user, url) {
+  if (!twilioOn(env)) return bad("Twilio isn't connected yet. Add the Twilio secrets in Cloudflare first.", 400);
+  const b = await readJson(request);
+  const to = e164(b.to);
+  if (!to) return bad("Enter your mobile number.");
+  const r = await twilioSend(env, to, "Septic Specialists CRM: texting is working. Reply to this text to check replies come back.", url.origin);
+  if (!r.ok) return bad(r.error, 502);
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, sent_by, via, ext_id, status, sent_at) VALUES (0, 'sms', 'out', ?, ?, ?, ?, 'twilio', ?, ?, ?)`)
+    .bind(to, env.TWILIO_FROM || null, "Test text from the CRM", user.name, r.sid, r.status || "queued", utcNow()).run();
   return json({ ok: true });
 }
