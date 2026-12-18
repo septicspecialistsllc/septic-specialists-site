@@ -47,12 +47,30 @@
 .quick a{font-size:.84rem;font-weight:700;text-decoration:none;color:var(--forest-2);background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:6px 11px}
 .quick a:hover{background:var(--lime-soft)}
 .next{margin:0 18px 14px;background:var(--amber-soft);border-radius:12px;padding:10px 12px;font-size:.9rem;color:#6b4a00}
-.foot{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:22px;color:var(--muted);font-size:.88rem;flex-wrap:wrap}
+.hub>.foot{display:flex;gap:10px;align-items:center;justify-content:space-between;margin-top:22px;color:var(--muted);font-size:.88rem;flex-wrap:wrap}
+.idea{display:flex;align-items:center;gap:14px;margin-top:16px;background:#fff;border:1px dashed var(--line);border-radius:16px;padding:14px 16px}
+.idea .ico{width:44px;height:44px;border-radius:12px;background:var(--amber-soft);color:#8a5a00;display:flex;align-items:center;justify-content:center;flex:none}
+.idea .ico svg{width:24px;height:24px}.idea p{margin:0;color:var(--muted);font-size:.9rem}.idea b{display:block;color:var(--forest);font-size:1.02rem}
+.idea .sp{flex:1}.idea .acts{display:flex;gap:8px;flex-wrap:wrap}
+.drop{border:2px dashed var(--line);border-radius:14px;padding:16px;text-align:center;color:var(--muted);cursor:pointer;background:var(--paper)}
+.drop.over{border-color:var(--forest-2);background:var(--lime-soft)}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.thumbs .t{position:relative;width:84px;height:84px;border-radius:10px;border:1px solid var(--line);background:#fff;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:.7rem;text-align:center;padding:4px;word-break:break-all}
+.thumbs .t img{width:100%;height:100%;object-fit:cover;position:absolute;inset:0}
+.thumbs .t button{position:absolute;top:3px;right:3px;width:22px;height:22px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;line-height:22px;padding:0;z-index:1}
+.sugg{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin-bottom:10px}
+.sugg .meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center;color:var(--muted);font-size:.82rem;margin-bottom:6px}
+.sugg .pill{font-weight:700;border-radius:999px;padding:2px 9px;background:var(--paper);border:1px solid var(--line);color:var(--forest-2)}
+.sugg .pill.New{background:var(--amber-soft);color:#6b4a00}.sugg .pill.Done{background:var(--lime-soft)}
+.sugg .txt{white-space:pre-wrap}.sugg .files{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.sugg .files a{font-size:.84rem;font-weight:700;color:var(--forest-2);background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:5px 10px;text-decoration:none}
+.sugg .reply{margin-top:8px;background:var(--paper);border-radius:10px;padding:8px 10px;font-size:.9rem}
+.sugg .admin{display:flex;gap:8px;margin-top:10px;flex-wrap:wrap}.sugg .admin .i{flex:1;min-width:180px}
 .install{margin-top:14px}
 </style>
 </head>
 <body>
 <div id="app"><div class="loading"><div class="spin"></div></div></div>
-<script src="/portal/app.js?v=1"></script>
+<script src="/portal/app.js?v=2"></script>
 </body>
 </html>

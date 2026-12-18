@@ -127,6 +127,12 @@ export async function handleCrm(request, env, ctx) {
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
     if (path === "/hub" && method === "GET") return hub(env, user);
+    // Suggestions: anyone with a login can send one; admins see and answer them.
+    if (path === "/suggestions" && method === "POST") return sendSuggestion(request, env, user);
+    if (path === "/suggestions" && method === "GET") return listSuggestions(env, user);
+    const sm = path.match(/^\/suggestions\/(\d+)(?:\/files\/(\d+))?$/);
+    if (sm && !sm[2] && method === "PATCH") return isAdmin(user) ? updateSuggestion(request, env, +sm[1]) : bad("Only an admin can do that.", 403);
+    if (sm && sm[2] && method === "GET") return suggestionFile(env, user, +sm[1], +sm[2]);
     if (!canUse(user)) return bad("Your login doesn't have CRM access. Ask the office.", 403);
     const office = () => (isOffice(user) ? null : bad("Only office staff can do that.", 403));
     const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
@@ -2101,4 +2107,71 @@ async function saveParcel(request, env, user, jobId) {
   await env.CRM_DB.prepare(`INSERT INTO crm_parcels (job_id, address, data, plan) VALUES (?, ?, ?, ?)
     ON CONFLICT(job_id) DO UPDATE SET address = excluded.address, data = excluded.data, plan = excluded.plan, updated_at = datetime('now')`).bind(jobId, clean(b.address, 200), data, plan).run();
   return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ suggestions (team portal) */
+
+const SUGGEST_AREAS = ["CRM", "Permits", "Inventory", "Portal", "Phone app", "Other"];
+const SUGGEST_STATUS = ["New", "Planned", "Done", "Not now"];
+const SUGGEST_TYPES = /^(image\/|application\/pdf$|application\/msword$|application\/vnd\.openxmlformats-officedocument\.|application\/vnd\.ms-excel$|text\/plain$|text\/csv$|video\/)/;
+
+async function sendSuggestion(request, env, user) {
+  let fd; try { fd = await request.formData(); } catch { return bad("Couldn't read that suggestion."); }
+  const body = clean(fd.get("body"), 4000), area = SUGGEST_AREAS.includes(fd.get("area")) ? fd.get("area") : "Other";
+  if (!body || body.length < 3) return bad("Write your suggestion first.");
+  const files = fd.getAll("file").filter((f) => f && typeof f === "object" && f.size);
+  if (files.length > 6) return bad("Attach up to 6 files.");
+  let total = 0;
+  for (const f of files) {
+    total += f.size;
+    if (f.size > 20 * 1024 * 1024) return bad(`${f.name} is over 20 MB.`);
+    if (!SUGGEST_TYPES.test(f.type || "") && !/\.(jpe?g|png|heic|heif|webp|gif|pdf|docx?|xlsx?|txt|csv|mov|mp4)$/i.test(f.name || "")) return bad(`${f.name}: attach a photo, PDF or document.`);
+  }
+  if (total > 40 * 1024 * 1024) return bad("Those files are over 40 MB together.");
+  const stamp = Date.now(), saved = [], attachments = [];
+  for (const [i, f] of files.entries()) {
+    const name = clean(f.name, 120).replace(/[\\/:*?"<>|]+/g, "-") || `file-${i + 1}`;
+    const key = `suggestions/${stamp}-${user.id}-${i}-${name}`;
+    const buf = await f.arrayBuffer();
+    await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: f.type || "application/octet-stream" } });
+    saved.push({ key, name, type: f.type || "", size: f.size });
+    if (buf.byteLength <= 8 * 1024 * 1024 && attachments.reduce((a, x) => a + x.size, 0) + buf.byteLength <= 25 * 1024 * 1024) attachments.push({ filename: name, content: b64(buf), size: buf.byteLength });
+  }
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_suggestions (user_id, user_name, user_email, area, body, files) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(user.id || null, user.name || "", user.email || "", area, body, JSON.stringify(saved)).run();
+  // Let the office know (best effort).
+  try {
+    const to = (env.LEAD_EMAIL_TO || COMPANY.email).split(",").map((x) => x.trim()).filter(Boolean);
+    const text = `${user.name} sent a suggestion for ${area}:\n\n${body}\n\n${saved.length ? `Files: ${saved.map((f) => f.name).join(", ")}\n\n` : ""}See all suggestions: https://septicspecialistsllc.com/portal/#/suggestions`;
+    await sendMail(env, { to, replyTo: validEmail(user.email) ? user.email : COMPANY.email, subject: `Suggestion (${area}) from ${user.name}`,
+      html: `<p><b>${esc(user.name)}</b> sent a suggestion for <b>${esc(area)}</b>:</p><p style="white-space:pre-wrap">${esc(body)}</p>${saved.length ? `<p>Files: ${saved.map((f) => esc(f.name)).join(", ")}</p>` : ""}<p><a href="https://septicspecialistsllc.com/portal/#/suggestions">See all suggestions</a></p>`,
+      text, attachments: attachments.map(({ filename, content }) => ({ filename, content })) });
+  } catch (e) { console.log("suggestion email", String(e)); }
+  return json({ ok: true, id: r.meta.last_row_id });
+}
+
+async function listSuggestions(env, user) {
+  const admin = isAdmin(user);
+  const rows = (await env.CRM_DB.prepare(`SELECT id, user_name, area, body, files, status, reply, created_at FROM crm_suggestions
+    ${admin ? "" : "WHERE user_id = ?"} ORDER BY id DESC LIMIT 300`).bind(...(admin ? [] : [user.id])).all()).results;
+  return json({ admin, areas: SUGGEST_AREAS, statuses: SUGGEST_STATUS,
+    items: rows.map((r) => ({ ...r, files: (JSON.parse(r.files || "[]")).map((f, i) => ({ i, name: f.name, type: f.type, size: f.size })) })) });
+}
+
+async function updateSuggestion(request, env, id) {
+  const b = await readJson(request); if (!b) return bad("Nothing to change.");
+  const sets = [], vals = [];
+  if (b.status !== undefined) { if (!SUGGEST_STATUS.includes(b.status)) return bad("Unknown status."); sets.push("status = ?"); vals.push(b.status); }
+  if (b.reply !== undefined) { sets.push("reply = ?"); vals.push(clean(b.reply, 2000) || null); }
+  if (!sets.length) return bad("Nothing to change.");
+  await env.CRM_DB.prepare(`UPDATE crm_suggestions SET ${sets.join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...vals, id).run();
+  return json({ ok: true });
+}
+
+async function suggestionFile(env, user, id, i) {
+  const r = await env.CRM_DB.prepare("SELECT user_id, files FROM crm_suggestions WHERE id = ?").bind(id).first();
+  if (!r || (!isAdmin(user) && r.user_id !== user.id)) return bad("Not found.", 404);
+  const f = JSON.parse(r.files || "[]")[i]; if (!f) return bad("Not found.", 404);
+  const obj = await env.CRM_FILES.get(f.key); if (!obj) return bad("That file is gone.", 404);
+  return new Response(obj.body, { headers: { "Content-Type": f.type || "application/octet-stream", "Content-Disposition": `inline; filename="${f.name.replace(/"/g, "")}"`, "Cache-Control": "private, max-age=300" } });
 }
