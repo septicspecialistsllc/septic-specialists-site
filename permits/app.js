@@ -36,6 +36,9 @@
     check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 2v4M16 2v4M4 10h16M9 15l2 2 4-4"/></svg>',
     more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>',
+    chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M4 5h16v11H9l-5 4z"/></svg>',
+    clip: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M20 11.5 12.4 19a5 5 0 0 1-7.1-7.1l8-8a3.5 3.5 0 0 1 5 5l-8 8a2 2 0 0 1-2.8-2.8L15 6.6"/></svg>',
+    doc: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg>',
     up: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>',
     note: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 20h4L19 9l-4-4L4 16z"/></svg>',
     insp: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 4h16v12H5.5L4 18z"/><path d="m9 10 2 2 4-4"/></svg>',
@@ -473,12 +476,13 @@
     ].filter(Boolean).join(" · ");
     const email = i.email_status ? (i.email_status.startsWith("Sent") ? `Emailed to ${i.email_to} ${when(i.email_status.slice(5))}` : `Email not sent: ${i.email_status.replace(/^Failed: /, "")}`) : "";
     const canEdit = isStaff() || (S.me.role === "inspector" && S.me.inspector_id === i.inspector_id);
+    const chatBtn = canEdit ? `<button class="btn small ${i.msg_unread ? "primary" : "ghost"}" data-act="chat" data-id="${i.id}">${I.chat} Messages${i.msg_count ? ` (${i.msg_count})` : ""}${i.msg_unread ? ` <span class="nb">${i.msg_unread} new</span>` : ""}</button>` : "";
     return `<div class="insp"><div class="t">${esc(i.kind)}${pill(i.status)}</div>
       <div class="d">${esc(lines)}</div>
       ${i.request_notes ? `<div class="d">Request: ${esc(i.request_notes)}</div>` : ""}
       ${i.result_notes ? `<div class="d"><b>Result notes:</b> ${esc(i.result_notes)}</div>` : ""}
       ${email ? `<div class="d" style="font-size:.8rem">${esc(email)}</div>` : ""}
-      ${canEdit ? `<div class="btns"><button class="btn small ghost" data-act="updinsp" data-id="${i.id}">Update status</button>
+      ${canEdit ? `<div class="btns">${chatBtn}<button class="btn small ghost" data-act="updinsp" data-id="${i.id}">Update status</button>
         <button class="btn small ghost" data-act="upinsp" data-id="${i.id}">${I.up} Upload report</button>
         ${isStaff() && i.inspector_id ? `<button class="btn small ghost" data-act="resend" data-id="${i.id}">Email again</button>` : ""}</div>` : ""}</div>`;
   }
@@ -543,6 +547,7 @@
     if (act === "upinsp") uploadSheet(p, "inspection", +b.dataset.id);
     if (act === "reqinsp") requestSheet(p, docs);
     if (act === "updinsp") updateInspSheet(inspections.find((i) => i.id === +b.dataset.id));
+    if (act === "chat") chatSheet(+b.dataset.id);
     if (act === "resend") {
       b.disabled = true;
       try { await api(`/inspection/${b.dataset.id}/resend`, { method: "POST" }); toast("Emailed again"); showPermit(p.id); }
@@ -623,6 +628,10 @@
       <div id="noemail"></div><div id="ppiwarn"></div>
       <label class="f">Notes for the inspector</label><textarea class="i" name="notes" placeholder="Gate code, what's ready, best time to call…"></textarea>
       ${attachable.length ? `<label class="f">Send these documents</label>${attachable.map((d) => `<label class="check"><input type="checkbox" name="doc" value="${d.id}" data-cat="${d.category}" ${["permit", "soils"].includes(d.category) ? "checked" : ""}> ${esc(catLabel(d.category))}: ${esc(d.name)}${!d.stored ? " (link)" : ""}</label>`).join("")}` : ""}
+      <label class="f">Add photos or documents</label>
+      <div class="drop" data-drop tabindex="0">${I.up} Tap to add photos or documents<small>Sent with the request and kept with this inspection · drag files here too</small></div>
+      <input type="file" multiple hidden data-files accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.heic">
+      <div class="thumbs" data-thumbs></div>
       <label class="check" style="margin-top:8px"><input type="checkbox" name="send_email" checked> Email the request to the inspector now</label>`, {
       submitLabel: "Request inspection",
       submit: async (form) => {
@@ -633,12 +642,19 @@
           notes: val(form, "notes"), send_email: val(form, "send_email"),
           doc_ids: [...form.querySelectorAll("input[name=doc]:checked")].map((c) => +c.value),
         };
+        if (picked.length) {
+          const btn = form.querySelector("button[type=submit]"); btn.textContent = "Uploading…";
+          const fd = new FormData(); fd.append("category", "inspection"); picked.forEach((f) => fd.append("file", f, f.name));
+          const up = await api(`/p/${p.id}/docs`, { method: "POST", raw: fd });
+          body.attach_ids = (up.saved || []).map((x) => x.id);
+        }
         const r = await api(`/p/${p.id}/inspections`, { method: "POST", body });
         if (body.send_email && !r.emailed && body.inspector_id) toast("Saved, but the email didn't send: " + (r.emailError || ""), 5000);
         else toast(r.emailed ? "Inspection requested and emailed" : "Inspection request saved");
         S.permits = null; showPermit(p.id);
       },
     });
+    const picked = filePicker(s.el, s.el.querySelector("[data-drop]"), s.el.querySelector("[data-files]"), s.el.querySelector("[data-thumbs]"));
     const sel = s.el.elements.inspector_id;
     const warn = () => {
       const i = ins.find((x) => x.id === +sel.value);
@@ -655,6 +671,96 @@
     };
     kindSel.addEventListener("change", reqCheck); reqCheck();
     s.el.addEventListener("click", (e) => { const n = e.target.closest("[data-need]"); if (n) { s.close(); uploadSheet(p, n.dataset.need); } });
+  }
+  // Pick photos/documents: tap, drag-and-drop or paste; shows thumbnails; returns the live array of files.
+  function filePicker(root, drop, input, thumbs, max = 10) {
+    const files = [];
+    const draw = () => {
+      thumbs.innerHTML = files.map((f, i) => `<div class="t">${/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" alt="">` : `<span>${esc(f.name)}</span>`}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join("");
+    };
+    const add = (list) => {
+      for (const f of list) {
+        if (files.length >= max) { toast(`Up to ${max} files at a time.`); break; }
+        if (f.size > 50 * 1024 * 1024) { toast(`${f.name} is over 50 MB.`, 4000); continue; }
+        files.push(f);
+      }
+      draw();
+    };
+    drop.addEventListener("click", () => input.click());
+    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
+    input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
+    ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
+    ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
+    drop.addEventListener("drop", (e) => add([...e.dataTransfer.files]));
+    root.addEventListener("paste", (e) => { const fs = [...((e.clipboardData && e.clipboardData.files) || [])]; if (fs.length) { e.preventDefault(); add(fs); } });
+    thumbs.addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (b) { files.splice(+b.dataset.rm, 1); draw(); } });
+    files.clear = () => { files.length = 0; draw(); };
+    return files;
+  }
+
+  // Two-way conversation on one inspection request (office <-> inspector), with photos and documents.
+  async function chatSheet(inspId) {
+    let d;
+    try { d = await api(`/inspection/${inspId}/messages`); } catch (e) { toast(e.message, 4000); return; }
+    const ins = d.inspection;
+    const s = sheet(`${ins.kind} · messages`, `
+      <div class="chathead">${esc([ins.address, ins.permit_no, ins.inspector_name ? "Inspector: " + ins.inspector_name : ""].filter(Boolean).join(" · "))} ${pill(ins.status)}</div>
+      <div class="chat" data-thread></div>
+      <div class="composer">
+        <div class="thumbs" data-thumbs></div>
+        <div class="crow"><button type="button" class="iconbtn attach" data-drop title="Add photos or documents" aria-label="Add photos or documents">${I.clip}</button>
+          <input type="file" multiple hidden data-files accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv,.heic">
+          <textarea class="i" rows="1" data-msg placeholder="${isStaff() ? "Message the inspector…" : "Message Septic Specialists…"}"></textarea>
+          <button type="button" class="btn primary" data-send>Send</button></div>
+        <div class="mini">${isStaff() ? (ins.inspector_name ? `${esc(ins.inspector_name)} gets an email for each message.` : "No inspector picked yet.") : "The office gets an email for each message."}</div></div>`);
+    s.el.classList.add("chatsheet");
+    const thread = s.el.querySelector("[data-thread]"), ta = s.el.querySelector("[data-msg]"), send = s.el.querySelector("[data-send]");
+    const files = filePicker(s.el, s.el.querySelector("[data-drop]"), s.el.querySelector("[data-files]"), s.el.querySelector("[data-thumbs]"));
+    const fileHtml = (f) => /^image\//.test(f.mime || "")
+      ? `<a class="ph" href="/api/permits/doc/${f.id}" target="_blank" rel="noopener"><img src="/api/permits/doc/${f.id}" alt="${esc(f.name)}" loading="lazy"></a>`
+      : `<a class="fl" href="/api/permits/doc/${f.id}" target="_blank" rel="noopener">${I.doc} ${esc(f.name)}</a>`;
+    const draw = (data) => {
+      const atBottom = thread.scrollHeight - thread.scrollTop - thread.clientHeight < 60;
+      const i = data.inspection;
+      const req = `<div class="msg sys"><div class="bub"><b>${esc(i.kind)} requested</b>${i.requested_by ? ` by ${esc(i.requested_by)}` : ""} · ${when(i.created_at)}
+        ${i.preferred_date ? `<br>Preferred date: ${day(i.preferred_date)}` : ""}${i.scheduled_date ? `<br>Scheduled: ${day(i.scheduled_date)}` : ""}
+        ${i.request_notes ? `<div class="txt">${esc(i.request_notes)}</div>` : ""}
+        ${data.request_files.length ? `<div class="files">${data.request_files.map(fileHtml).join("")}</div>` : ""}</div></div>`;
+      thread.innerHTML = req + (data.messages.length ? data.messages.map((m) => `<div class="msg ${m.mine ? "me" : "them"}">
+          <div class="mwho">${m.mine ? "You" : esc(m.user_name || "")}${!m.mine && m.role === "inspector" ? " · inspector" : !m.mine && m.role !== "inspector" ? " · Septic Specialists" : ""} · ${when(m.created_at)}</div>
+          <div class="bub">${m.body ? `<div class="txt">${esc(m.body)}</div>` : ""}${m.files.length ? `<div class="files">${m.files.map(fileHtml).join("")}</div>` : ""}</div></div>`).join("")
+        : `<div class="empty" style="padding:18px 6px">No messages yet. Ask a question or send a photo; it all stays with this inspection.</div>`);
+      if (atBottom || !draw.done) thread.scrollTop = thread.scrollHeight;
+      draw.done = true;
+    };
+    draw(d);
+    const grow = () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; };
+    ta.addEventListener("input", grow);
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && matchMedia("(pointer:fine)").matches) { e.preventDefault(); send.click(); } });
+    send.addEventListener("click", async () => {
+      const body = ta.value.trim();
+      if (!body && !files.length) { ta.focus(); return; }
+      send.disabled = true; send.textContent = files.length ? "Uploading…" : "Sending…";
+      const fd = new FormData(); fd.append("body", body); files.forEach((f) => fd.append("file", f, f.name));
+      try {
+        await api(`/inspection/${inspId}/messages`, { method: "POST", raw: fd });
+        ta.value = ""; grow(); files.clear();
+        draw(await api(`/inspection/${inspId}/messages`)); thread.scrollTop = thread.scrollHeight;
+      } catch (e) { toast(e.message, 4000); }
+      finally { send.disabled = false; send.textContent = "Send"; }
+    });
+    // Check for replies while the conversation is open.
+    const timer = setInterval(async () => {
+      if (!document.body.contains(s.el)) { clearInterval(timer); refreshAfterChat(); return; }
+      try { draw(await api(`/inspection/${inspId}/messages`)); } catch {}
+    }, 15000);
+    const watch = new MutationObserver(() => { if (!document.body.contains(s.el)) { watch.disconnect(); clearInterval(timer); refreshAfterChat(); } });
+    watch.observe(document.body, { childList: true });
+    if (location.hash.includes("chat=")) history.replaceState(null, "", location.hash.replace(/[?&]chat=\d+/, ""));
+    function refreshAfterChat() {
+      if (refreshAfterChat.done) return; refreshAfterChat.done = true;
+      if (currentRoute() === "insp") showInspections(); else if (S.current && S.current.permit) showPermit(S.current.permit.id);
+    }
   }
   function updateInspSheet(i) {
     const o = S.meta.options;
@@ -700,10 +806,11 @@
       const hay = [i.address, i.permit_no, i.county, i.kind, i.status, i.inspector_name, i.request_notes, i.result_notes, i.system_type].join(" ").toLowerCase();
       return q.split(/\s+/).every((w) => hay.includes(w));
     };
-    const row = (i) => `<a class="pc" href="#/p/${i.permit_id}"><div class="row1"><div class="addr">${esc(i.address || i.permit_no || "Permit")}</div>${pill(i.status)}</div>
+    const row = (i) => `<a class="pc" href="#/p/${i.permit_id}${i.msg_unread ? "?chat=" + i.id : ""}"><div class="row1"><div class="addr">${esc(i.address || i.permit_no || "Permit")}</div>${pill(i.status)}</div>
       <div class="sub">${esc([i.kind, i.permit_no, i.county, i.inspector_name].filter(Boolean).join(" · "))}</div>
       <div class="sub">${esc([i.scheduled_date ? "Scheduled " + day(i.scheduled_date) : "", i.preferred_date && !i.scheduled_date ? "Preferred " + day(i.preferred_date) : "", i.result_date ? "Result " + day(i.result_date) : "", "Requested " + when(i.created_at)].filter(Boolean).join(" · "))}</div>
-      ${i.request_notes ? `<div class="last">${esc(i.request_notes)}</div>` : ""}</a>`;
+      ${i.request_notes ? `<div class="last">${esc(i.request_notes)}</div>` : ""}
+      ${i.msg_count ? `<div class="sub"><span class="msgchip ${i.msg_unread ? "new" : ""}">${I.chat} ${i.msg_unread ? `${i.msg_unread} new message${i.msg_unread > 1 ? "s" : ""}` : `${i.msg_count} message${i.msg_count > 1 ? "s" : ""}`}</span></div>` : ""}</a>`;
     const listHtml = () => { const l = all.filter(matches); return l.length ? l.map(row).join("") : `<div class="empty">${f.q ? "Nothing matches your search." : f.view === "Archived" ? "Nothing archived." : "No inspections here."}</div>`; };
     $app.innerHTML = shell("insp", `
       <div class="pagehead"><h1>Inspections</h1><div class="search"><span>${I.search}</span><input class="i" id="iq" type="search" placeholder="Search address, permit #, county…" value="${esc(f.q)}"></div></div>
@@ -829,7 +936,12 @@
     window.scrollTo(0, 0);
     try {
       const r = currentRoute();
-      if (r === "permit") return await showPermit(+h.split("/")[2]);
+      if (r === "permit") {
+        const pid = parseInt(h.split("/")[2], 10), chat = (h.match(/[?&]chat=(\d+)/) || [])[1];
+        await showPermit(pid);
+        if (chat && S.current && S.current.permit && S.current.permit.id === pid) chatSheet(+chat);
+        return;
+      }
       if (r === "insp") return await showInspections();
       if (r === "more") return showMore();
       if (r === "inspectors") return await showInspectors();

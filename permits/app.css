@@ -182,3 +182,37 @@ table.t th{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-s
 @keyframes sp{to{transform:rotate(360deg)}}
 .card h3 .btn,.card h3 .act{font-family:'Archivo',system-ui,sans-serif}
 @media (max-width:600px){.pagehead .search{flex-basis:100%}.pagehead h1{font-size:1.4rem}}
+
+/* attachments on inspection requests + inspection messages */
+.drop{display:flex;flex-direction:column;align-items:center;gap:4px;border:2px dashed var(--line);border-radius:12px;padding:14px;text-align:center;color:var(--forest-2);font-weight:700;cursor:pointer;background:var(--paper)}
+.drop svg{width:22px;height:22px}.drop small{font-weight:500;color:var(--muted);font-size:.8rem}
+.drop.over{border-color:var(--forest-2);background:var(--lime-soft)}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:8px}.thumbs:empty{display:none}
+.thumbs .t{position:relative;width:72px;height:72px;border-radius:10px;border:1px solid var(--line);background:#fff;overflow:hidden;display:flex;align-items:center;justify-content:center;font-size:.68rem;text-align:center;padding:4px;word-break:break-all}
+.thumbs .t img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.thumbs .t button{position:absolute;top:3px;right:3px;width:22px;height:22px;border-radius:50%;border:0;background:rgba(0,0,0,.6);color:#fff;cursor:pointer;line-height:22px;padding:0;z-index:1}
+.btn svg{width:16px;height:16px;vertical-align:-3px}
+.btn .nb{background:#fff;color:var(--forest);border-radius:999px;padding:0 7px;font-size:.75rem;margin-left:4px}
+.msgchip{display:inline-flex;align-items:center;gap:5px;font-weight:700;font-size:.8rem;color:var(--forest-2);background:var(--paper);border:1px solid var(--line);border-radius:999px;padding:2px 9px}
+.msgchip svg{width:14px;height:14px}.msgchip.new{background:var(--red);border-color:var(--red);color:#fff}
+.sheet.chatsheet{width:min(640px,100%);display:flex;flex-direction:column}
+.sheet.chatsheet .body{display:flex;flex-direction:column;min-height:0;flex:1}
+.chathead{display:flex;gap:8px;align-items:center;flex-wrap:wrap;color:var(--muted);font-size:.88rem;margin-bottom:8px}
+.chat{flex:1;min-height:200px;max-height:52vh;overflow-y:auto;background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
+.msg{display:flex;flex-direction:column;max-width:85%}
+.msg.me{align-self:flex-end;align-items:flex-end}.msg.them{align-self:flex-start}.msg.sys{align-self:stretch;max-width:100%}
+.msg .mwho{font-size:.74rem;color:var(--muted);margin:0 4px 2px}
+.msg .bub{border-radius:14px;padding:8px 11px;background:#fff;border:1px solid var(--line);font-size:.94rem}
+.msg.me .bub{background:var(--forest);color:#fff;border-color:var(--forest)}
+.msg.sys .bub{background:var(--water-soft,#E6F2F8);border-color:transparent;font-size:.88rem}
+.msg .txt{white-space:pre-wrap;word-break:break-word}.msg.sys .txt{margin-top:4px}
+.msg .files{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;align-items:flex-start}
+.msg .ph img{width:120px;height:120px;object-fit:cover;border-radius:10px;display:block;background:#eee}
+.msg .fl{display:inline-flex;gap:5px;align-items:center;font-size:.84rem;font-weight:700;background:var(--paper);color:var(--forest-2);border:1px solid var(--line);border-radius:999px;padding:5px 10px;text-decoration:none}
+.msg.me .fl{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.3)}
+.msg .fl svg{width:14px;height:14px}
+.composer{margin-top:10px}.composer .crow{display:flex;gap:6px;align-items:flex-end}
+.composer textarea.i{min-height:46px;resize:none;flex:1}
+.composer .attach{flex:none;width:46px;height:46px;border:1px solid var(--line);background:#fff}
+.composer .attach svg{width:20px;height:20px}
+.composer .mini{font-size:.78rem;color:var(--muted);margin-top:6px}

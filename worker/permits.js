@@ -236,6 +236,10 @@ export async function handlePermits(request, env, ctx) {
     }
     if ((m = path.match(/^\/inspection\/(\d+)$/)) && method === "PATCH") return updateInspection(request, env, user, +m[1], url, ctx);
     if ((m = path.match(/^\/inspection\/(\d+)\/resend$/)) && method === "POST") return resendInspection(env, user, +m[1], url);
+    if ((m = path.match(/^\/inspection\/(\d+)\/messages$/))) {
+      if (method === "GET") return inspectionThread(env, user, +m[1]);
+      if (method === "POST") return postInspectionMessage(request, env, user, +m[1], url, ctx);
+    }
     if (path === "/inspectors") {
       if (method === "GET") return listInspectors(env);
       if (method === "POST") return saveInspector(request, env, user, null);
@@ -424,7 +428,7 @@ async function getPermit(env, user, id) {
     env.DB.prepare("SELECT * FROM notes WHERE permit_id = ? ORDER BY id DESC").bind(id).all(),
     env.DB.prepare("SELECT id, permit_id, inspection_id, category, name, external_url, mime, size, uploaded_by, created_at, (r2_key IS NOT NULL) AS stored FROM documents WHERE permit_id = ? ORDER BY id DESC").bind(id).all(),
     env.DB.prepare(`SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, ins.email AS inspector_email
-                    FROM inspections i LEFT JOIN inspectors ins ON ins.id = i.inspector_id WHERE i.permit_id = ? ORDER BY i.id DESC`).bind(id).all(),
+                    , ${msgCounts(user)} FROM inspections i LEFT JOIN inspectors ins ON ins.id = i.inspector_id WHERE i.permit_id = ? ORDER BY i.id DESC`).bind(id).all(),
   ]);
   return json({ permit, notes: notes.results, docs: docs.results, inspections: inspections.results });
 }
@@ -637,10 +641,13 @@ async function requestInspection(request, env, user, id, url) {
     "INSERT INTO inspections (permit_id, kind, inspector_id, status, preferred_date, request_notes, requested_by) VALUES (?, ?, ?, 'Requested', ?, ?, ?)"
   ).bind(id, kind, inspectorId, insp.preferred_date, insp.request_notes, user.name).run();
   const inspId = r.meta.last_row_id;
+  // Photos/documents picked in the request form were uploaded just before; tie them to this inspection.
+  const newIds = (Array.isArray(b.attach_ids) ? b.attach_ids : []).map(Number).filter(Boolean).slice(0, 30);
+  if (newIds.length) await env.DB.prepare(`UPDATE documents SET inspection_id = ? WHERE permit_id = ? AND inspection_id IS NULL AND id IN (${newIds.map(() => "?").join(",")})`).bind(inspId, id, ...newIds).run();
 
   let emailResult = { ok: false, error: "not sent" };
   if (b.send_email !== false && inspector && validEmail(inspector.email)) {
-    const ids = (Array.isArray(b.doc_ids) ? b.doc_ids : []).map(Number).filter(Boolean);
+    const ids = [...new Set([...(Array.isArray(b.doc_ids) ? b.doc_ids : []), ...newIds].map(Number).filter(Boolean))];
     const docs = ids.length
       ? (await env.DB.prepare(`SELECT * FROM documents WHERE permit_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(id, ...ids).all()).results
       : [];
@@ -660,7 +667,7 @@ async function listInspections(env, user) {
   const binds = [];
   if (!isStaff(user)) { where.push("i.inspector_id = ?"); binds.push(user.inspector_id || -1); }
   const rows = (await env.DB.prepare(
-    `SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, p.address, p.permit_no, p.county, p.system_type, p.status AS permit_status,
+    `SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, p.address, p.permit_no, p.county, p.system_type, p.status AS permit_status, ${msgCounts(user)},
        ${isStaff(user) ? "p.archived" : `(p.archived = 1 OR EXISTS (SELECT 1 FROM user_archived ua WHERE ua.permit_id = p.id AND ua.user_id = ${+user.id}))`} AS archived
      FROM inspections i JOIN permits p ON p.id = i.permit_id LEFT JOIN inspectors ins ON ins.id = i.inspector_id
      ${where.length ? "WHERE " + where.join(" AND ") : ""}
@@ -1013,3 +1020,88 @@ async function exportCsv(env, user) {
 
 // Shared with the Inventory app (worker/inventory.js): same logins, same email setup.
 export { currentUser, sendMail, mailHtml, mailText, json, bad, clean, nn, oneLine, validEmail, esc, sameOrigin, readJson, randomToken };
+
+/* ------------------------------------------------------------------ inspection messages (office <-> inspector) */
+
+// SQL columns: how many messages an inspection has, and how many this user hasn't read (sent by someone else).
+function msgCounts(user) {
+  const uid = +user.id || 0;
+  return `(SELECT COUNT(*) FROM inspection_messages mm WHERE mm.inspection_id = i.id) AS msg_count,
+    (SELECT COUNT(*) FROM inspection_messages mm WHERE mm.inspection_id = i.id AND COALESCE(mm.user_id, 0) != ${uid}
+       AND mm.id > COALESCE((SELECT rr.last_id FROM inspection_reads rr WHERE rr.inspection_id = i.id AND rr.user_id = ${uid}), 0)) AS msg_unread`;
+}
+async function inspForUser(env, user, inspId) {
+  const insp = await env.DB.prepare(`SELECT i.*, ins.name AS inspector_name, ins.email AS inspector_email, p.address, p.permit_no, p.county
+    FROM inspections i JOIN permits p ON p.id = i.permit_id LEFT JOIN inspectors ins ON ins.id = i.inspector_id WHERE i.id = ?`).bind(inspId).first();
+  if (!insp) return null;
+  if (!isStaff(user) && !(user.role === "inspector" && user.inspector_id && user.inspector_id === insp.inspector_id)) return null;
+  return insp;
+}
+async function inspectionThread(env, user, inspId) {
+  const insp = await inspForUser(env, user, inspId);
+  if (!insp) return bad("Not found", 404);
+  const [msgs, docs] = await Promise.all([
+    env.DB.prepare("SELECT id, user_id, user_name, role, body, created_at FROM inspection_messages WHERE inspection_id = ? ORDER BY id").bind(inspId).all(),
+    env.DB.prepare("SELECT id, message_id, category, name, mime, size, uploaded_by, created_at, external_url, (r2_key IS NOT NULL) AS stored FROM documents WHERE inspection_id = ? ORDER BY id").bind(inspId).all(),
+  ]);
+  const messages = msgs.results.map((m) => ({ ...m, mine: m.user_id === user.id, files: docs.results.filter((d) => d.message_id === m.id) }));
+  const last = messages.length ? messages[messages.length - 1].id : 0;
+  if (last) await env.DB.prepare(`INSERT INTO inspection_reads (user_id, inspection_id, last_id) VALUES (?, ?, ?)
+    ON CONFLICT(user_id, inspection_id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`).bind(user.id, inspId, last).run();
+  return json({
+    inspection: { id: insp.id, permit_id: insp.permit_id, kind: insp.kind, status: insp.status, address: insp.address, permit_no: insp.permit_no, county: insp.county,
+      inspector_name: insp.inspector_name, preferred_date: insp.preferred_date, scheduled_date: insp.scheduled_date, request_notes: insp.request_notes, requested_by: insp.requested_by, created_at: insp.created_at },
+    request_files: docs.results.filter((d) => !d.message_id), messages,
+  });
+}
+async function postInspectionMessage(request, env, user, inspId, url, ctx) {
+  const insp = await inspForUser(env, user, inspId);
+  if (!insp) return bad("Not found", 404);
+  let form; try { form = await request.formData(); } catch { return bad("That message didn't come through. Try again."); }
+  const body = clean(form.get("body"), 4000);
+  const files = form.getAll("file").filter((f) => f && typeof f === "object" && "arrayBuffer" in f && f.size);
+  if (!body && !files.length) return bad("Type a message or add a photo or document.");
+  if (files.length > 10) return bad("Send up to 10 files at a time.");
+  if (files.length && !env.DOCS) return bad("File storage isn't turned on yet.", 503);
+  for (const f of files) if (f.size > MAX_FILE) return bad(`${f.name} is over 50 MB.`);
+  const r = await env.DB.prepare("INSERT INTO inspection_messages (inspection_id, permit_id, user_id, user_name, role, body) VALUES (?, ?, ?, ?, ?, ?)")
+    .bind(inspId, insp.permit_id, user.id, user.name, user.role, body || null).run();
+  const msgId = r.meta.last_row_id;
+  const saved = [];
+  for (const f of files) {
+    const name = safeName(f.name), mime = f.type || "application/octet-stream";
+    const key = `permit-${insp.permit_id}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+    await env.DOCS.put(key, f.stream(), { httpMetadata: { contentType: mime } });
+    await env.DB.prepare("INSERT INTO documents (permit_id, inspection_id, message_id, category, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, 'inspection', ?, ?, ?, ?, ?)")
+      .bind(insp.permit_id, inspId, msgId, name, key, mime, f.size, user.name).run();
+    saved.push({ name, key, size: f.size });
+  }
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO inspection_reads (user_id, inspection_id, last_id) VALUES (?, ?, ?) ON CONFLICT(user_id, inspection_id) DO UPDATE SET last_id = MAX(last_id, excluded.last_id)`).bind(user.id, inspId, msgId),
+    env.DB.prepare("UPDATE permits SET updated_at = datetime('now') WHERE id = ?").bind(insp.permit_id),
+  ]);
+  // Email the other side so nothing is missed (in the background).
+  const send = async () => {
+    const fromOffice = isStaff(user);
+    const to = fromOffice ? (validEmail(insp.inspector_email) ? [insp.inspector_email] : []) : String(env.PERMITS_NOTIFY_TO || env.LEAD_EMAIL_TO || "").split(",").map((x) => x.trim()).filter(validEmail);
+    if (!to.length) return;
+    const link = `${url.origin}/permits/#/p/${insp.permit_id}?chat=${inspId}`;
+    const rows = [["Inspection", insp.kind], ["Permit #", insp.permit_no], ["Address", insp.address], ["From", user.name]];
+    const paras = [body || "(sent a file)"];
+    if (saved.length) paras.push("Files: " + saved.map((f) => f.name).join(", "));
+    paras.push(fromOffice ? "Open the inspection in Permit Progress to reply, so the whole conversation stays together." : "Reply in Permit Progress so the whole conversation stays with the inspection.");
+    const attachments = [];
+    let total = 0;
+    for (const f of saved) {
+      if (total + f.size > MAX_ATTACH) continue;
+      const obj = await env.DOCS.get(f.key); if (!obj) continue;
+      const buf = await obj.arrayBuffer(); total += buf.byteLength; attachments.push({ filename: f.name, content: b64(buf) });
+    }
+    const button = { href: link, label: "Open the conversation" };
+    await sendMail(env, { to, replyTo: validEmail(user.email) ? user.email : undefined, subject: `Message about ${insp.kind} – ${insp.address || insp.permit_no || "permit"}`,
+      html: mailHtml(`New message: ${insp.kind}`, rows, paras, button), text: mailText(`New message: ${insp.kind}`, rows, paras, button), attachments });
+  };
+  const p = send().catch((e) => console.log("insp message email", String(e)));
+  if (ctx && ctx.waitUntil) ctx.waitUntil(p); else await p;
+  return json({ ok: true, id: msgId });
+}
