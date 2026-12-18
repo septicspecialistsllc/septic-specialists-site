@@ -521,8 +521,15 @@
           sm8 = r;
           const have = new Set((detail ? detail.docs : []).map((x) => x.name));
           const atts = r.attachments.filter((a) => !have.has(a.name));
+          // Scanner files ("20261215160526.pdf", "Scan_0012.pdf") don't say "permit" in the name. If nothing on the
+          // job looks like a permit and this permit has no permit file yet, treat the newest scan as the permit.
+          const hasPermitFile = (detail ? detail.docs : []).some((x) => x.category === "permit");
+          if (!hasPermitFile && !atts.some((a) => a.suggest === "permit")) {
+            const scan = atts.find((a) => /^(pdf|jpe?g|png)$/.test(a.ext || "") && /^(\d[\d _-]{5,}|scan|img|image|doc|document|file|cam)/i.test(a.name));
+            if (scan) { scan.suggest = "permit"; scan.guess = true; }
+          }
           sbox.innerHTML = atts.length ? `<div class="mini" style="margin-bottom:6px">Tick the files to copy into this permit. Permit-looking files are ticked for you.</div>` + atts.map((a) => `
-            <div class="sm8row"><label class="check"><input type="checkbox" data-att="${esc(a.uuid)}" ${a.suggest !== "other" ? "checked" : ""}><span>${esc(a.name)}<small class="mini"> ${esc(String(a.date || "").slice(0, 10))}</small></span></label>
+            <div class="sm8row"><label class="check"><input type="checkbox" data-att="${esc(a.uuid)}" ${a.suggest !== "other" ? "checked" : ""}><span>${esc(a.name)}<small class="mini"> ${esc(String(a.date || "").slice(0, 10))}${a.guess ? " · looks like a scanned permit" : ""}</small></span></label>
               <select class="i" data-attcat="${esc(a.uuid)}">${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), a.suggest)}</select></div>`).join("")
             : `<div class="none">${r.attachments.length ? "Every file on the ServiceM8 job is already in this permit." : "No files on the ServiceM8 job."}</div>`;
         }).catch((e) => { sbox.innerHTML = `<div class="none">${esc(e.message)}</div>`; });
