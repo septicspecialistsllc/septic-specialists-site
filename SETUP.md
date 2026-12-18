@@ -126,7 +126,10 @@ files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
 - **Home**: jobs still to schedule, today's visits, ready to invoice, money owed, recent jobs.
 - **Jobs**: search by job #, name, address, phone or email; filter by status, category, queue, badge. New job from a template, for an existing or new customer.
 - **Job page**: status dropdown (Quote / Work Order / Completed / Unsuccessful), quote & invoice (line items, tax, payments, email), queue + assigned + due-back date, badges, contacts, schedule, notes & diary,
-  files & photos, and the job's **permit** (from Permit Progress, or "Start permit") and **materials** (Inventory lists and pulls).
+  files & photos, and the job's **permit** and **materials**. Both open in a pop-up on the job: **Permit** adds or edits the job's
+  Permit Progress record (details, documents, request inspection, note) or links an existing one; **Materials** builds the job's
+  Inventory material list (search items, templates, quantities, notes). **Save & back to job** writes straight to Permit Progress /
+  Inventory and returns to the job. Inventory looks jobs up in the CRM first (ServiceM8 as fallback).
 - **Dispatch board**: one row per person, 7am–6pm, plus a week view. Click an empty spot or drag a job from "To schedule" to book it.
   Booking a quote turns it into a work order. Staff colours and who shows on the board: More → Staff.
 - **Customers**: search, customer page with all their jobs and contacts.

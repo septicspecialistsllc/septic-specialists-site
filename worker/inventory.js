@@ -607,7 +607,20 @@ async function jobSummary(env, j) {
     address: oneLine(j.job_address, 200) || "", description: String(j.job_description || "").trim().slice(0, 600), status: j.status,
   };
 }
+// The CRM (CRM_DB) keeps a copy of every ServiceM8 job, so look there first; ServiceM8 is the fallback.
+async function crmJobCard(env, uuid) {
+  if (!env.CRM_DB) return null;
+  try {
+    const j = await env.CRM_DB.prepare(
+      `SELECT j.job_no, j.site_address, j.description, j.status, c.name AS customer FROM crm_jobs j
+       LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.sm8_uuid = ? AND j.active = 1 LIMIT 1`).bind(uuid).first();
+    return j ? { uuid, no: String(j.job_no || ""), customer: j.customer || "", address: oneLine(j.site_address, 200) || "",
+      description: String(j.description || "").trim().slice(0, 600), status: j.status } : null;
+  } catch { return null; }
+}
 async function jobCard(env, uuid) {
+  const local = await crmJobCard(env, uuid);
+  if (local) return local;
   return cached(`job-${uuid}`, 120, async () => {
     const j = (await sm8Get(env, `job.json?%24filter=${f(`uuid eq '${uuid}'`)}`))[0];
     return j && String(j.active) !== "0" ? jobSummary(env, j) : null;
@@ -727,7 +740,6 @@ async function saveList(request, env, user, id) {
     await env.INV_DB.batch(stmts);
     return json({ ok: true, id });
   }
-  if (!env.SERVICEM8_API_KEY) return bad("ServiceM8 isn't connected.", 503);
   const uuid = String(b.job_uuid || "").toLowerCase();
   const job = /^[0-9a-f-]{36}$/.test(uuid) ? await jobCard(env, uuid) : null;
   if (!job) return bad("Pick the ServiceM8 job.");

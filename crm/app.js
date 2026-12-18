@@ -61,15 +61,15 @@
     trash: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/></svg>',
   };
 
-  async function api(path, { method = "GET", body, raw, auth } = {}) {
-    const res = await fetch((auth ? "/api/permits" : "/api/crm") + path, {
+  async function api(path, { method = "GET", body, raw, auth, base } = {}) {
+    const res = await fetch((base || (auth ? "/api/permits" : "/api/crm")) + path, {
       method, credentials: "same-origin",
       headers: body && !raw ? { "Content-Type": "application/json" } : {},
       body: raw || (body ? JSON.stringify(body) : undefined),
     });
     let data = {};
     try { data = await res.json(); } catch {}
-    if (res.status === 401 && !auth) { S.me = null; authScreen("login"); throw new Error(data.error || "Please log in."); }
+    if (res.status === 401 && !auth && !base) { S.me = null; authScreen("login"); throw new Error(data.error || "Please log in."); }
     if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status}).`);
     if (data.warnings && data.warnings.length) setTimeout(() => toast(data.warnings.join(" "), 6000), 300);
     return data;
@@ -80,6 +80,8 @@
     document.body.appendChild(t);
     setTimeout(() => t.remove(), ms);
   }
+  const apiP = (path, o = {}) => api(path, { ...o, base: "/api/permits" });   // Permit Progress
+  const apiI = (path, o = {}) => api(path, { ...o, base: "/api/inventory" }); // Inventory
   const loading = () => `<div class="loading"><div class="spin"></div></div>`;
 
   function sheet(title, inner, { submit, submitLabel = "Save", danger, onOpen, wide, extraFoot = "" } = {}) {
@@ -342,15 +344,15 @@
         <div class="mini">${[tel(c.mobile), tel(c.phone), c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""].filter(Boolean).join(" · ")}</div></div>
         ${edit ? `<button class="iconbtn" data-contact="${c.id}" aria-label="Edit">${I.edit}</button>` : ""}</div>`).join("") : `<div class="none">No contacts.</div>`;
     const permitCard = d.permit
-      ? `<div class="card linkcard"><h3>Permit<a class="btn small ghost act" href="/permits/#/p/${d.permit.id}">Open in Permits</a></h3>
+      ? `<div class="card linkcard${edit ? " click" : ""}" ${edit ? "data-permit-open" : ""}><h3>Permit${edit ? `<button class="btn small ghost act" data-permit-open>${I.edit} Open</button>` : ""}</h3>
           <dl class="kv"><dt>Permit #</dt><dd>${esc(d.permit.permit_no || "—")}</dd><dt>Status</dt><dd>${esc(d.permit.status || "—")}</dd>
           <dt>Inspection</dt><dd>${esc(d.permit.inspection_stage || "—")}</dd><dt>System</dt><dd>${esc(d.permit.system_type || "—")}${d.permit.county ? ` · ${esc(d.permit.county)}` : ""}</dd></dl>
           ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}</div>`
-      : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit linked.</div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-new>Start permit</button><button class="btn small ghost" data-permit-link>Link existing permit #</button></div></div>` : "";
-    const mats = d.materials;
-    const matCard = mats ? `<div class="card linkcard inv"><h3>Materials<a class="btn small ghost act" href="/inventory/#/lists">Open Inventory</a></h3>
-        ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.</div>`}
+      : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit on this job yet.</div>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Add permit</button></div></div>` : "";
+    const mats = d.materials || (edit ? { lists: [], pulls: [] } : null);
+    const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
+        ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.${!j.sm8_uuid ? " (Needs the job to be in ServiceM8.)" : ""}</div>`}
         ${mats.pulls.length ? `<table class="t" style="margin-top:8px"><tr><th>Pulled</th><th>Qty</th><th>By</th></tr>${mats.pulls.slice(0, 12).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.qty)} ${esc(p.unit || "")}</td><td class="mini">${esc(p.user_name || "")}</td></tr>`).join("")}</table>` : ""}</div>` : "";
     const visitsHtml = d.visits.length ? d.visits.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
         <div class="when">${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
@@ -425,11 +427,8 @@
     if (ed) ed.addEventListener("click", () => editJob(j, reload));
     $app.querySelectorAll("[data-contact]").forEach((b) => b.addEventListener("click", () => contactSheet(id, d.contacts.find((c) => c.id === +b.dataset.contact), reload)));
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
-    const pn = $app.querySelector("[data-permit-new]");
-    if (pn) pn.addEventListener("click", async () => { try { const r = await api(`/jobs/${id}/permit`, { method: "POST", body: { create: true } }); toast("Permit started"); location.href = `/permits/#/p/${r.permit_id}`; } catch (e) { toast(e.message); } });
-    const pl = $app.querySelector("[data-permit-link]");
-    if (pl) pl.addEventListener("click", () => sheet("Link a permit", `<label class="f">Permit Progress record number</label><input class="i" name="pid" inputmode="numeric" placeholder="The number in the permit's web address, e.g. 42">`, {
-      submit: async (f) => { await api(`/jobs/${id}/permit`, { method: "POST", body: { permit_id: f.pid } }); reload(); } }));
+    $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
+    const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
   }
 
   function editJob(j, done) {
@@ -464,6 +463,171 @@
       },
     });
   }
+
+  /* ---------- permit pop-up (Permit Progress, tied to this job) ---------- */
+  let permitMeta = null;
+  async function permitPopup(j, d, done) {
+    if (!permitMeta) permitMeta = await apiP("/meta");
+    const O = permitMeta.options, inspectors = permitMeta.inspectors.filter((x) => x.active);
+    let detail = d.permit ? await apiP(`/p/${d.permit.id}`) : null;
+    let p = detail ? detail.permit : null;
+    const contact = d.contacts.find((c) => c.type === "JOB") || d.contacts[0] || {};
+    const v = p || { address: j.site_address || "", job_no: String(j.job_no || ""), status: "Not Started", customer_name: j.customer || [contact.first, contact.last].filter(Boolean).join(" "),
+      customer_phone: contact.mobile || contact.phone || "", customer_email: contact.email || "" };
+    const field = (name, label, html) => `<div><label class="f">${label}</label>${html}</div>`;
+    const sel = (name, list, val, blank) => `<select class="i" name="${name}">${opts(list, val ?? "", blank)}</select>`;
+    const inp = (name, val, attrs = "") => `<input class="i" name="${name}" value="${esc(val ?? "")}" ${attrs}>`;
+    const docsHtml = () => {
+      const docs = detail ? detail.docs : [];
+      return O.docCategories.map((c) => { const list = docs.filter((x) => x.category === c.id); return list.length ? `<div class="mini" style="margin-top:6px"><b>${esc(c.label)}:</b> ${list.map((x) =>
+        `<a href="${x.external_url ? esc(x.external_url) : `/api/permits/doc/${x.id}`}" target="_blank" rel="noopener">${esc(x.name)}</a>`).join(", ")}</div>` : ""; }).join("") || `<div class="none">No documents yet.</div>`;
+    };
+    const inspHtml = () => {
+      const list = detail ? detail.inspections : [];
+      return list.length ? list.map((x) => `<div class="mini" style="margin-top:4px">${esc(x.kind)} · <b>${esc(x.status)}</b>${x.scheduled_date ? " · " + esc(x.scheduled_date) : ""}${x.inspector_name ? " · " + esc(x.inspector_name) : ""}</div>`).join("") : `<div class="none">No inspections yet.</div>`;
+    };
+    const pending = []; // files picked before the permit exists
+    sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Add permit · job #${j.job_no}`, `
+      ${p ? "" : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div><div data-findbox class="hidden"><div class="search"><span>${I.search}</span><input class="i" data-pq placeholder="Permit #, address or customer"></div><div data-pres style="margin-top:6px"></div></div>`}
+      <div class="grid2">${field("permit_no", "Permit #", inp("permit_no", v.permit_no, 'placeholder="e.g. AP1234567"'))}${field("status", "Status", sel("status", O.statuses, v.status))}</div>
+      ${field("address", "Address", inp("address", v.address))}
+      <div class="grid2">${field("system_type", "System", sel("system_type", O.systems, v.system_type, "—"))}${field("county", "County", sel("county", O.counties, v.county, "—"))}</div>
+      <div class="grid2">${field("inspection_stage", "Inspections", sel("inspection_stage", O.stages.filter(Boolean), v.inspection_stage, "—"))}${field("permit_date", "Permit date", inp("permit_date", v.permit_date, 'type="date"'))}</div>
+      <div class="grid2">${field("inspector_type", "Inspector type", sel("inspector_type", O.inspectorTypes, v.inspector_type, "—"))}${field("inspector_id", "Inspector", sel("inspector_id", inspectors, v.inspector_id, "—"))}</div>
+      <label class="f">Documents</label><div data-docs>${docsHtml()}</div>
+      <div class="upl"><select class="i" data-cat>${opts(O.docCategories.map((c) => ({ id: c.id, name: c.label })), "permit")}</select>
+        <label class="btn small ghost">${I.cam} Add files<input type="file" data-files multiple accept="image/*,application/pdf,.doc,.docx" hidden></label></div>
+      <div class="mini" data-pend></div>
+      ${p ? `<label class="f">Inspections</label><div data-insp>${inspHtml()}</div>
+        <button type="button" class="btn small ghost" data-req style="margin-top:8px">${I.plus} Request inspection</button>
+        <div data-reqbox class="hidden reqbox"><div class="grid2">${field("r_kind", "Inspection", `<select class="i" data-rk>${opts(O.inspectionKinds, "1st Inspection")}</select>`)}
+          ${field("r_insp", "Inspector", `<select class="i" data-ri>${opts(inspectors, v.inspector_id || "", "Pick one")}</select>`)}</div>
+          <div class="grid2">${field("r_date", "Preferred date", '<input class="i" type="date" data-rd>')}<div></div></div>
+          ${field("r_notes", "Notes for the inspector", '<input class="i" data-rn>')}
+          <button type="button" class="btn small dark" data-rsend style="margin-top:8px">Send request</button></div>` : ""}
+      <label class="f">Add a note</label><textarea class="i" name="note" placeholder="Optional"></textarea>
+      <p class="mini" style="margin-top:8px">${p ? `Saved straight to Permit Progress. <a href="/permits/#/p/${p.id}" target="_blank" rel="noopener">Open the full permit</a>` : "This creates the permit in Permit Progress and ties it to this job."}</p>`, {
+      wide: true, submitLabel: "Save & back to job",
+      onOpen: (form, close) => {
+        const pend = form.querySelector("[data-pend]");
+        form.querySelector("[data-files]").addEventListener("change", async (e) => {
+          const files = [...e.target.files]; e.target.value = "";
+          if (!files.length) return;
+          const cat = form.querySelector("[data-cat]").value;
+          if (!p) { files.forEach((f) => pending.push({ f, cat })); pend.textContent = `Will upload when you save: ${pending.map((x) => x.f.name).join(", ")}`; return; }
+          const fd = new FormData(); fd.append("category", cat); files.forEach((f) => fd.append("file", f));
+          pend.textContent = "Uploading…";
+          try { await apiP(`/p/${p.id}/docs`, { method: "POST", raw: fd }); detail = await apiP(`/p/${p.id}`); form.querySelector("[data-docs]").innerHTML = docsHtml(); pend.textContent = "Uploaded."; }
+          catch (err) { pend.textContent = err.message; }
+        });
+        const find = form.querySelector("[data-find]");
+        if (find) {
+          let all = null;
+          find.addEventListener("click", async () => { form.querySelector("[data-findbox]").classList.remove("hidden"); all = all || (await apiP("/list")).permits; form.querySelector("[data-pq]").focus(); });
+          form.querySelector("[data-pq]").addEventListener("input", (e) => {
+            const q = e.target.value.trim().toLowerCase(); const res = form.querySelector("[data-pres]");
+            if (q.length < 2 || !all) { res.innerHTML = ""; return; }
+            const hits = all.filter((x) => [x.permit_no, x.address, x.customer_name, x.job_no].some((t) => String(t || "").toLowerCase().includes(q))).slice(0, 8);
+            res.innerHTML = hits.map((x) => `<button type="button" class="chip" data-pid="${x.id}" style="margin:0 6px 6px 0">${esc(x.permit_no || "No #")} · ${esc((x.address || "").slice(0, 40))}</button>`).join("") || `<span class="mini">No match.</span>`;
+            res.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", async () => {
+              try { await api(`/jobs/${j.id}/permit`, { method: "POST", body: { permit_id: +b.dataset.pid } }); close(); toast("Permit linked to this job"); done(); } catch (err) { toast(err.message); }
+            }));
+          });
+        }
+        const req = form.querySelector("[data-req]");
+        if (req) {
+          req.addEventListener("click", () => form.querySelector("[data-reqbox]").classList.toggle("hidden"));
+          form.querySelector("[data-rsend]").addEventListener("click", async (e) => {
+            const btn = e.target; btn.disabled = true;
+            try {
+              const r = await apiP(`/p/${p.id}/inspections`, { method: "POST", body: { kind: form.querySelector("[data-rk]").value, inspector_id: form.querySelector("[data-ri]").value || null,
+                preferred_date: form.querySelector("[data-rd]").value, notes: form.querySelector("[data-rn]").value } });
+              const who = form.querySelector("[data-ri]").value;
+              toast(r.emailed ? "Inspection requested and emailed to the inspector" : !who ? "Inspection logged (no inspector picked, so nothing was emailed)" : `Inspection logged, but the email didn't go out: ${r.emailError}`, 5000);
+              detail = await apiP(`/p/${p.id}`); form.querySelector("[data-insp]").innerHTML = inspHtml(); form.querySelector("[data-reqbox]").classList.add("hidden");
+            } catch (err) { toast(err.message, 5000); }
+            btn.disabled = false;
+          });
+        }
+      },
+      submit: async (f) => {
+        const body = {};
+        for (const k of ["permit_no", "status", "address", "system_type", "county", "inspection_stage", "permit_date", "inspector_type", "inspector_id"]) body[k] = f[k] ?? "";
+        let id = p && p.id;
+        if (id) await apiP(`/p/${id}`, { method: "PATCH", body });
+        else {
+          Object.assign(body, { job_no: v.job_no, customer_name: v.customer_name, customer_phone: v.customer_phone, customer_email: v.customer_email, sm8_job_uuid: j.sm8_uuid || undefined, pending: true });
+          id = (await apiP("/list", { method: "POST", body })).id;
+          await api(`/jobs/${j.id}/permit`, { method: "POST", body: { permit_id: id } });
+          const byCat = {};
+          pending.forEach((x) => (byCat[x.cat] ||= []).push(x.f));
+          for (const [cat, files] of Object.entries(byCat)) { const fd = new FormData(); fd.append("category", cat); files.forEach((x) => fd.append("file", x)); await apiP(`/p/${id}/docs`, { method: "POST", raw: fd }); }
+        }
+        if (f.note && f.note.trim()) await apiP(`/p/${id}/notes`, { method: "POST", body: { body: f.note } });
+        toast(p ? "Permit saved" : "Permit added to this job");
+        done();
+      },
+    });
+  }
+
+  /* ---------- materials pop-up (Inventory job list, tied to this job) ---------- */
+  async function materialsPopup(j, d, done) {
+    if (!j.sm8_uuid) return toast("This job isn't in ServiceM8 yet, so Inventory can't attach a list to it.", 5000);
+    const [it, tp] = await Promise.all([apiI("/items"), apiI("/templates").catch(() => ({ templates: [] }))]);
+    const items = it.items, templates = tp.templates || [];
+    const open = (d.materials.lists || []).find((l) => l.status === "Open" || l.status === "Short") || null;
+    const cur = open ? await apiI(`/lists/${open.id}`) : null;
+    const lines = new Map(); // item_id -> qty
+    if (cur) cur.lines.forEach((l) => lines.set(l.item_id, Number(l.qty)));
+    const itemOf = (id) => items.find((x) => x.id === id) || (cur && cur.lines.find((l) => l.item_id === id) && { id, name: cur.lines.find((l) => l.item_id === id).name, unit: "", qty: 0 });
+    const linesHtml = () => lines.size ? [...lines].map(([id, q]) => { const x = itemOf(id) || { name: "Item " + id, unit: "" }; const short = Number(x.qty) < q;
+      return `<div class="mline"><div class="bd"><b>${esc(x.name)}</b><div class="mini ${short ? "overdue" : ""}">${esc(n0(x.qty))} ${esc(x.unit || "")} on hand${x.location_name ? " · " + esc(x.location_name) : ""}${x.bin ? " · " + esc(x.bin) : ""}${short ? " · not enough" : ""}</div></div>
+        <input class="i q" inputmode="decimal" data-q="${id}" value="${esc(n0(q))}"><span class="mini">${esc(x.unit || "")}</span><button type="button" class="iconbtn" data-rm="${id}" aria-label="Remove">${I.trash}</button></div>`; }).join("")
+      : `<div class="none">No materials on this list yet. Search above or use a template.</div>`;
+    sheet(`${open ? "Material list" : "Add materials"} · job #${j.job_no}`, `
+      ${templates.length ? `<label class="f" style="margin-top:0">Templates</label><div>${templates.map((t) => `<button type="button" class="chip" data-t="${t.id}" style="margin:0 6px 6px 0">${I.plus.replace("<svg", '<svg width="14" height="14"')} ${esc(t.name)}</button>`).join("")}</div>` : ""}
+      <label class="f">Add an item</label><div class="search"><span>${I.search}</span><input class="i" data-iq placeholder="Search inventory" autocomplete="off"></div><div data-ires style="margin-top:6px"></div>
+      <label class="f">On this list</label><div data-lines>${linesHtml()}</div>
+      <div class="grid2"><div><label class="f">List name</label><input class="i" name="title" value="${esc(cur ? cur.list.title || "" : "")}" placeholder="e.g. Drainfield install"></div><div></div></div>
+      <label class="f">Notes for the crew</label><textarea class="i" name="notes">${esc(cur ? cur.list.notes || "" : "")}</textarea>
+      <p class="mini" style="margin-top:8px">Installers pick from this list in Inventory and the pulls show on this job. <a href="/inventory/#/lists" target="_blank" rel="noopener">Open Inventory</a></p>`, {
+      wide: true, submitLabel: "Save & back to job",
+      onOpen: (form) => {
+        const box = form.querySelector("[data-lines]");
+        const redraw = () => { box.innerHTML = linesHtml(); wire(); };
+        const wire = () => {
+          box.querySelectorAll("[data-q]").forEach((x) => x.addEventListener("input", () => { const n = Number(x.value); if (n > 0) lines.set(+x.dataset.q, n); }));
+          box.querySelectorAll("[data-rm]").forEach((x) => x.addEventListener("click", () => { lines.delete(+x.dataset.rm); redraw(); }));
+        };
+        wire();
+        form.querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => {
+          const t = templates.find((x) => x.id === +b.dataset.t);
+          t.lines.forEach((l) => lines.set(l.item_id, (lines.get(l.item_id) || 0) + Number(l.qty)));
+          redraw(); toast(`Added ${t.name}`);
+        }));
+        const q = form.querySelector("[data-iq]"), res = form.querySelector("[data-ires]");
+        q.addEventListener("input", () => {
+          const t = q.value.trim().toLowerCase();
+          if (t.length < 2) { res.innerHTML = ""; return; }
+          const hits = items.filter((x) => [x.name, x.category, ...(x.codes || [])].some((v) => String(v || "").toLowerCase().includes(t))).slice(0, 10);
+          res.innerHTML = hits.map((x) => `<button type="button" class="chip" data-add="${x.id}" style="margin:0 6px 6px 0">${esc(x.name)} <b>${esc(n0(x.qty))}</b></button>`).join("") || `<span class="mini">Nothing in inventory matches.</span>`;
+          res.querySelectorAll("[data-add]").forEach((b) => b.addEventListener("click", () => {
+            const id = +b.dataset.add; lines.set(id, (lines.get(id) || 0) + 1); redraw(); q.value = ""; res.innerHTML = "";
+            const inp = box.querySelector(`[data-q="${id}"]`); if (inp) { inp.focus(); inp.select(); }
+          }));
+        });
+      },
+      submit: async (f) => {
+        const body = { title: f.title, notes: f.notes, lines: [...lines].map(([item_id, qty]) => ({ item_id, qty })) };
+        if (!body.lines.length) throw new Error("Add at least one item.");
+        if (open) await apiI(`/lists/${open.id}`, { method: "PATCH", body });
+        else await apiI("/lists", { method: "POST", body: { ...body, job_uuid: j.sm8_uuid } });
+        toast("Material list saved");
+        done();
+      },
+    });
+  }
+  const n0 = (v) => (v === null || v === undefined || v === "" ? "" : String(Math.round(Number(v) * 1000) / 1000));
 
   /* ---------- invoice card on the job page ---------- */
   const taxName = (id) => { const t = byId(S.meta.tax_rates, id); return t ? `${t.rate}%` : "—"; };

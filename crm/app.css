@@ -306,3 +306,12 @@ table.tots tr.big td{font-weight:800;font-size:1.05rem;color:var(--forest);borde
 table.tots tr.owe td{color:var(--red)}
 .invbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
 a.chip{text-decoration:none}
+.card.click{cursor:pointer}
+.card.click:hover{box-shadow:0 0 0 2px var(--lime-soft),var(--shadow)}
+.upl{display:flex;gap:8px;align-items:center;margin-top:8px}
+.upl select{max-width:240px;min-height:40px;padding:7px 10px}
+.reqbox{border:1px solid var(--line);border-radius:12px;padding:4px 12px 12px;margin-top:8px;background:var(--paper)}
+.mline{display:flex;align-items:center;gap:8px;padding:8px 0;border-top:1px solid var(--line)}
+.mline:first-child{border-top:0}
+.mline .bd{flex:1;min-width:0}
+.mline input.q{width:80px;min-height:40px;padding:7px 9px;text-align:right}
