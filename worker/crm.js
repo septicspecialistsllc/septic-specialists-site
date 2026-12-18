@@ -2023,27 +2023,38 @@ async function propertyLookup(env, url) {
       street = [c.preDirection, c.preType, c.streetName, c.suffixType, c.suffixDirection].filter(Boolean).join(" ");
     }
   } catch (e) { console.log("geocode", String(e)); }
+  if (!point) { // backup: Esri's public geocoder
+    try {
+      const g = await getJsonT(`${env.GEOCODER2_URL || "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates"}?${new URLSearchParams({ SingleLine: address, f: "json", outSR: "4326", maxLocations: "1", countryCode: "USA", outFields: "StAddr" })}`, 7000);
+      const c = g && g.candidates && g.candidates[0];
+      if (c && c.score >= 80) { point = [c.location.x, c.location.y]; matched = c.address; street = String((c.attributes && c.attributes.StAddr) || "").replace(/^\s*\d+[A-Z]?\s+/i, ""); }
+    } catch (e) { console.log("geocode2", String(e)); }
+  }
   // 2) Which parcel? First by the county's site address, then by the map point.
   const num = (address.match(/^\s*(\d+[A-Z]?)\b/i) || [])[1];
   const word = (address.replace(/^\s*\d+[A-Z]?\s+/i, "").replace(/^(N|S|E|W|NE|NW|SE|SW|North|South|East|West)\s+/i, "").match(/^[A-Za-z0-9']+/) || [])[0];
   const zip = (address.match(/\b(3[234]\d{3})\b/) || [])[1];
-  const q = (params) => getJsonT(`${parcelsUrl}?${new URLSearchParams({ outFields: PARCEL_FIELDS, returnGeometry: "true", outSR: "4326", f: "json", ...params })}`, 9000);
-  let feats = [];
-  try {
-    if (num && word) {
-      let where = `PHY_ADDR1 LIKE '${sqlq(num)} %${sqlq(word.toUpperCase())}%'`;
-      if (zip) where += ` AND PHY_ZIPCD = ${+zip}`;
-      feats = (await q({ where, resultRecordCount: "25" })).features || [];
-    }
-    if (!feats.length && point) {
+  const q = async (params) => { const r = await getJsonT(`${parcelsUrl}?${new URLSearchParams({ outFields: PARCEL_FIELDS, returnGeometry: "true", outSR: "4326", f: "json", ...params })}`, 15000); if (r && r.error) throw new Error("GIS: " + (r.error.message || "error")); return r; };
+  // The map-point search uses the layer's spatial index and is fast; a text search on the site address
+  // has to scan the whole state (millions of parcels), so it's only a last resort, kept to one ZIP code.
+  let feats = [], lastErr = null;
+  if (point) {
+    try {
       feats = (await q({ geometry: `${point[0]},${point[1]}`, geometryType: "esriGeometryPoint", inSR: "4326", spatialRel: "esriSpatialRelIntersects",
-        distance: "40", units: "esriSRUnit_Meter", where: "1=1", resultRecordCount: "25" })).features || [];
-      if (num) { const exact = feats.filter((f) => String(f.attributes.PHY_ADDR1 || "").startsWith(num + " ")); if (exact.length) feats = exact; }
-    }
-  } catch (e) {
-    console.log("parcel query", String(e));
-    return bad("The state's parcel map didn't answer. Try again in a minute.", 502);
+        distance: "60", units: "esriSRUnit_Meter", where: "1=1", resultRecordCount: "40" })).features || [];
+      if (num) { const exact = feats.filter((f) => String(f.attributes.PHY_ADDR1 || "").trim().startsWith(num + " ")); if (exact.length) feats = exact; }
+    } catch (e) { lastErr = e; console.log("parcel point query", String(e)); }
   }
+  if (!feats.length && num && word && (zip || matched)) {
+    try {
+      const z = zip || (String(matched).match(/\b(3[234]\d{3})\b/) || [])[1];
+      if (z) {
+        const where = `PHY_ZIPCD = ${+z} AND PHY_ADDR1 LIKE '${sqlq(num)} ${sqlq(word.toUpperCase())}%'`;
+        feats = (await q({ where, resultRecordCount: "25" })).features || [];
+      }
+    } catch (e) { lastErr = e; console.log("parcel text query", String(e)); }
+  }
+  if (!feats.length && lastErr) return bad(String(lastErr).includes("Abort") ? "The state's parcel map is slow right now. Try Look up again in a minute." : "The state's parcel map didn't answer. Try again in a minute.", 502);
   feats = feats.filter((f) => mainRing(f.geometry));
   if (!feats.length) return bad(`Couldn't find a parcel for "${address}". Check the house number and street, or add the ZIP code.`, 404);
   // Several matches (same address in two counties, or a split lot): take the one nearest the map point.
