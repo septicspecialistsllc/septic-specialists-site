@@ -607,7 +607,7 @@
       <div class="propin">
         <div class="lookrow"><input class="i" data-paddr value="${esc((parcel && parcel.address) || v.address || j.site_address || "")}" placeholder="Property address, e.g. 1234 Main St, Jacksonville FL 32207">
           <button type="button" class="btn small dark" data-plook>${I.search} Look up</button></div>
-        <div data-pinfo></div><div data-plan></div></div></div>`;
+        <div data-pinfo></div><div data-app></div><div data-plan></div></div></div>`;
     sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Start a new permit · job #${j.job_no}`, `
       ${p ? `<div class="chg"><span>Wrong permit on this job?</span><button type="button" class="btn small ghost" data-find>Change permit</button></div>`
           : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div>`}
@@ -743,13 +743,16 @@
             await api(`/jobs/${j.id}/parcel`, { method: "PUT", body: { ...parcel, plan } });
             if (wantPlan) {
               const created = p && p.created_at ? p.created_at.slice(0, 10) : today();
-              const bytes = await sitePlanPdf(parcel, plan, mdY(created));
-              const name = `Site plan - ${(parcel.parcel.site_street || parcel.address || "property").replace(/[\\/:*?"<>|]+/g, "-")} - ${created}.pdf`;
+              const kind = plan && plan.app ? plan.app.kind : "";
+              const bytes = kind ? await applicationPdf(parcel, plan, mdY(created)) : await sitePlanPdf(parcel, plan, mdY(created));
+              const where = (parcel.parcel.site_street || parcel.address || "property").replace(/[\\/:*?"<>|]+/g, "-");
+              const name = kind ? `DEP 4015 application - ${kind} - ${where} - ${created}.pdf` : `Site plan - ${where} - ${created}.pdf`;
               const fd = new FormData(); fd.append("category", "application"); fd.append("file", new Blob([bytes], { type: "application/pdf" }), name);
               await apiP(`/p/${id}/docs`, { method: "POST", raw: fd });
-              const fj = new FormData(); fj.append("file", new Blob([bytes], { type: "application/pdf" }), name); fj.append("form_name", "Site plan");
+              const fj = new FormData(); fj.append("file", new Blob([bytes], { type: "application/pdf" }), name); fj.append("form_name", kind ? `DEP 4015 application (${kind})` : "Site plan");
               await api(`/jobs/${j.id}/files`, { method: "POST", raw: fj });
-              planMsg = " · site plan saved to the permit and the job";
+              planMsg = kind ? ` · ${kind} application packet saved to the permit and the job` : " · site plan saved to the permit and the job";
+              if (kind) await apiP(`/p/${id}/notes`, { method: "POST", body: { body: `Application for: ${kind}` } }).catch(() => {});
             }
           } catch (e) { planMsg = ` · the site plan didn't save (${e.message})`; }
         }
@@ -785,8 +788,68 @@
   }
 
   /* ---------- property lookup & site plan (used by the permit pop-up) ---------- */
-  const defaultPlan = (pc) => ({ show_existing: true, proposed: { on: !(pc.buildings || []).length, width: 40, depth: 50, setback: 25, offset: 0 } });
+  const defaultPlan = (pc) => ({ show_existing: true, proposed: { on: !(pc.buildings || []).length, width: 40, depth: 50, setback: 25, offset: 0 }, app: defaultApp(pc) });
+  // Lot / block / subdivision out of a county legal description ("13-10 25-2S-26E SAN JOSE ESTATES LOT 12 BLK 4 ...").
+  function parseLegal(legal) {
+    const L = String(legal || "").toUpperCase().replace(/\s+/g, " ").trim();
+    const lot = (L.match(/\bLOTS?\s+([0-9A-Z]+(?:\s*(?:,|&|AND|TO|THRU)\s*[0-9A-Z]+)*)/) || [])[1] || "";
+    const block = (L.match(/\b(?:BLK|BLOCK|BL)\s+([0-9A-Z]+)\b/) || [])[1] || "";
+    let sub = L.replace(/^(?:[\d\-\/]+\s+)+/, "").replace(/\b\d{1,2}-\d{1,2}[NS]-\d{1,2}[EW]\b/g, " ").replace(/^(?:[\d\-\/]+\s+)+/, "").trim();
+    sub = sub.split(/\b(?:LOTS?|BLK|BLOCK|PT|PART|PARCEL|TRACT|OR\s*\d|O\/R|RECD|BEING|IN\s+(?:SEC|SECTION))\b/)[0].replace(/[\s,;-]+$/, "").trim();
+    if (/^(SEC|SECTION|BEG|COM|N|S|E|W)\b/.test(sub) || sub.length < 3) sub = "";
+    return { lot, block, subdivision: sub };
+  }
+  function defaultApp(pc) {
+    const a = (pc && pc.parcel) || {}, lg = parseLegal(a.legal);
+    const uc = String(a.use_code ?? "").padStart(3, "0");
+    const residential = !a.use_code || /^00\d$/.test(uc);
+    return { kind: "New System", lot: lg.lot, block: lg.block, subdivision: lg.subdivision, use: residential ? "Residential" : "Commercial",
+      establishment: residential ? "Single Family Residence" : "", bedrooms: "", occupants: "", sqft: a.living_sqft ? String(a.living_sqft) : "", sewer: "No", directions: "" };
+  }
+  const APP_KINDS = ["New System", "Repair", "Abandonment", "Existing System"];
+  const needsPage7 = (k) => k === "Repair" || k === "Existing System";
   const agentInfo = () => S.meta.agent || { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
+  // Fill one page of the state's DEP 4015 form, flatten it, and copy it into `out`.
+  async function fillDep(PDFLib, out, url, set) {
+    const res = await fetch(url); if (!res.ok) throw new Error("Couldn't load the DEP 4015 form.");
+    const pdf = await PDFLib.PDFDocument.load(new Uint8Array(await res.arrayBuffer()));
+    const f = pdf.getForm(), font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
+    const T = (name, v) => { if (v === undefined || v === null || v === "") return; try { const fl = f.getTextField(name); let t = toPdfText(v); const m = fl.getMaxLength(); if (m && t.length > m) t = t.slice(0, m); fl.setText(t); } catch (e) { console.warn(name, e); } };
+    const C = (name) => { try { f.getCheckBox(name).check(); } catch (e) { console.warn(name, e); } };
+    const R = (name, opt) => { try { f.getRadioGroup(name).select(opt); } catch (e) { try { const fl = f.getField(name); fl.acroField.setValue(PDFLib.PDFName.of(opt)); } catch (e2) { console.warn(name, e2); } } };
+    set(T, C, R);
+    try { f.updateFieldAppearances(font); f.flatten(); } catch (e) { console.warn("flatten", e); }
+    for (const pg of pdf.getPages()) {
+      const annots = pg.node.lookup(PDFLib.PDFName.of("Annots"));
+      if (!(annots instanceof PDFLib.PDFArray)) continue;
+      for (let i = annots.size() - 1; i >= 0; i--) { const r = annots.get(i); if (r instanceof PDFLib.PDFRef && !pdf.context.lookup(r)) annots.remove(i); }
+      if (annots.size() === 0) pg.node.delete(PDFLib.PDFName.of("Annots"));
+    }
+    (await out.copyPages(pdf, pdf.getPageIndices())).forEach((pg) => out.addPage(pg));
+  }
+  // Application packet: DEP 4015 page 1 (+ page 7 for repairs and existing systems) + the site plan.
+  async function applicationPdf(pc, plan, date) {
+    const { PDFLib } = await pdfLibs();
+    const out = await PDFLib.PDFDocument.create();
+    const a = pc.parcel, ap = plan.app, ag = agentInfo();
+    const acres = a.lot_sqft ? (a.lot_sqft / 43560).toFixed(2) : "";
+    await fillDep(PDFLib, out, "/crm/forms/dep-4015-page1.pdf", (T, C, R) => {
+      C(ap.kind);
+      T("Applicant", a.owner); T("Email", ag.email); T("Agent", ag.name); T("Telephone", ag.phone); T("Mailing Address 1", a.owner_address);
+      T("Lot", ap.lot); T("Block", ap.block); T("Subdivision", ap.subdivision); T("Property Id", a.parcel_id); T("Property Size", acres);
+      R("Is Sewer Available As Per 3810065 FS", ap.sewer === "Yes" ? "Yes_2" : "No_2");
+      T("Property Address", a.site_address); T("Directions To Property", ap.directions);
+      C(ap.use === "Commercial" ? "Commercial" : "Residential");
+      T("Type of Establishment1", ap.establishment); T("No of Occupants1", ap.occupants); T("No of Bedrooms1", ap.bedrooms); T("Building Area Sqft1", ap.sqft);
+      T("DATE", date);
+    });
+    if (needsPage7(ap.kind)) await fillDep(PDFLib, out, "/crm/forms/dep-4015-page7.pdf", (T) => {
+      T("Applicant_5", a.owner); T("Contractor  Agent", ag.name); T("Lot_2", ap.lot); T("Block_3", ap.block); T("Subdivision_3", ap.subdivision); T("ID", a.parcel_id);
+      T("Submitted By", ag.submitted_by); T("TitleLicense", ag.title); T("Date_3", date);
+    });
+    await window.SitePlan.toPdf(PDFLib, out, window.SitePlan.layout(pc, plan, ag, date));
+    return out.save();
+  }
   async function sitePlanPdf(pc, plan, date) {
     const { PDFLib } = await pdfLibs();
     const doc = await PDFLib.PDFDocument.create();
@@ -805,8 +868,31 @@
         ${kv("County", a.county)}${kv("Parcel ID", a.parcel_id)}${kv("Legal description", a.legal)}${kv("Sec / Twp / Rng", [a.section, a.township, a.range].filter(Boolean).join(" / "))}
         ${kv("Lot size", a.lot_sqft ? `${Number(a.lot_sqft).toLocaleString()} sq ft · ${(a.lot_sqft / 43560).toFixed(2)} acres` : "")}${kv("Year built", a.year_built ? String(a.year_built) : "")}
         ${kv("Agent", `${ag.name} · ${ag.phone} · ${ag.email}`)}${kv("Submitted by", `${ag.submitted_by}, ${ag.title} · ${ctl.date()}`)}</dl>
-        <div class="mini">${esc(a.source)}${a.tax_year ? ` · ${a.tax_year} tax roll (a sale since then may not show yet)` : ""}${pc.others ? ` · ${pc.others} other parcel${pc.others > 1 ? "s" : ""} matched; this is the closest` : ""}</div>`;
-      drawPlan();
+        <div class="mini" style="margin-bottom:4px">${esc(a.source)}${a.tax_year ? ` · ${a.tax_year} tax roll (a sale since then may not show yet)` : ""}${pc.others ? ` · ${pc.others} other parcel${pc.others > 1 ? "s" : ""} matched; this is the closest` : ""}</div>`;
+      drawApp(); drawPlan();
+    }
+    function drawApp() {
+      const cur = ctl.get(); if (!cur.plan) ctl.set(cur.parcel, defaultPlan(cur.parcel));
+      const pl = ctl.get().plan; if (!pl.app) pl.app = defaultApp(cur.parcel);
+      const ap = pl.app, box = form.querySelector("[data-app]");
+      const fi = (k, l, attrs = "") => `<div><label class="f">${l}</label><input class="i" data-ak="${k}" value="${esc(ap[k] ?? "")}" ${attrs}></div>`;
+      box.innerHTML = `<label class="f">Application for (DEP 4015)</label>
+        <div class="kinds">${APP_KINDS.map((k) => `<label class="kind ${ap.kind === k ? "on" : ""}"><input type="radio" name="_appkind" value="${k}" ${ap.kind === k ? "checked" : ""}> ${k}</label>`).join("")}</div>
+        <div class="mini" data-apages></div>
+        <div class="grid3">${fi("lot", "Lot")}${fi("block", "Block")}${fi("subdivision", "Subdivision")}</div>
+        <div class="grid4">
+          <div><label class="f">Building</label><select class="i" data-ak="use">${opts(["Residential", "Commercial"], ap.use)}</select></div>
+          ${fi("bedrooms", "Bedrooms", 'inputmode="numeric"')}${fi("sqft", "Building sq ft", 'inputmode="numeric"')}
+          <div><label class="f">Sewer available?</label><select class="i" data-ak="sewer">${opts(["No", "Yes"], ap.sewer)}</select></div></div>
+        <div class="grid2">${fi("establishment", "Type of establishment")}${fi("occupants", "Occupants", 'inputmode="numeric"')}</div>
+        ${fi("directions", "Directions to property (optional)")}`;
+      const pages = () => { box.querySelector("[data-apages]").textContent = `Packet: application page 1${needsPage7(ap.kind) ? " + page 7 (existing system / repair evaluation)" : ""} + site plan.`; };
+      pages();
+      box.querySelectorAll("[name=_appkind]").forEach((r) => r.addEventListener("change", () => {
+        ap.kind = r.value; box.querySelectorAll(".kind").forEach((l) => l.classList.toggle("on", l.querySelector("input").checked)); pages();
+      }));
+      box.querySelectorAll("[data-ak]").forEach((x) => x.addEventListener("input", () => (ap[x.dataset.ak] = x.value)));
+      box.querySelectorAll("select[data-ak]").forEach((x) => x.addEventListener("change", () => (ap[x.dataset.ak] = x.value)));
     }
     function drawPlan() {
       const { parcel: pc, plan } = ctl.get(); const pl = plan || defaultPlan(pc); const pr = pl.proposed || {};
@@ -822,7 +908,7 @@
           <div><label class="f">From front line (ft)</label><input class="i" type="number" min="0" step="1" data-ps value="${pr.setback ?? 25}"></div>
           <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div></div>
         <div data-pfit></div><div class="planprev"></div>
-        <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save this site plan (PDF) to the permit and the job when I save</label>`;
+        <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
       let sides = 4;
       const preview = () => {
@@ -834,7 +920,7 @@
           : L.overlaps ? `<div class="note-info" style="margin-top:8px">The proposed house overlaps an existing building. If it's replacing it, untick "Show the existing building".</div>` : "";
       };
       const upd = () => {
-        const cur = ctl.get(); const np = { ...(cur.plan || defaultPlan(cur.parcel)) };
+        const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel);
         if (q("[data-pe]")) np.show_existing = q("[data-pe]").checked;
         np.proposed = { on: q("[data-pp]").checked, width: +q("[data-pw]").value || 40, depth: +q("[data-pd]").value || 50, setback: q("[data-ps]").value === "" ? 25 : +q("[data-ps]").value || 0, offset: +q("[data-po]").value || 0 };
         q("[data-pdims]").classList.toggle("hidden", !np.proposed.on);
@@ -844,7 +930,7 @@
       planBox.querySelectorAll("[data-pw],[data-pd],[data-ps],[data-po]").forEach((x) => x.addEventListener("input", upd));
       q("[data-psave]").addEventListener("change", (e) => (form.dataset.psave = e.target.checked ? "1" : "0"));
       q("[data-pturn]").addEventListener("click", () => {
-        const cur = ctl.get(); const np = { ...(cur.plan || defaultPlan(cur.parcel)) };
+        const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel);
         np.front_side = (Number.isInteger(np.front_side) ? np.front_side : -1) + 1; if (np.front_side >= sides) np.front_side = 0;
         ctl.set(cur.parcel, np); preview();
       });
@@ -857,7 +943,9 @@
       try {
         const r = await api(`/property?address=${encodeURIComponent(addr)}`);
         const pc = { address: addr, parcel: r.parcel, ring: r.ring, buildings: r.buildings, point: r.point, street: r.street, matched: r.matched, others: r.others };
-        form.dataset.psave = "1"; ctl.set(pc, defaultPlan(pc), true); ctl.onParcel(r.parcel); showInfo();
+        const prevKind = ctl.get().plan && ctl.get().plan.app && ctl.get().plan.app.kind;
+        const np = defaultPlan(pc); if (prevKind) np.app.kind = prevKind;
+        form.dataset.psave = "1"; ctl.set(pc, np, true); ctl.onParcel(r.parcel); showInfo();
       } catch (e) { info.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
     }
     form.querySelector("[data-plook]").addEventListener("click", look);
