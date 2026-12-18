@@ -24,6 +24,15 @@ import { handleCrm, syncChanges } from "./crm.js";
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
 const PHONE = "(904) 980-0493";
+// Wording shown next to the SMS checkbox; see SMS_CONSENT.md for the exact text of each version.
+const SMS_CONSENT_VERSION = "sms-consent-v1 (2026-12-17)";
+function smsConsentLine(data, request, where) {
+  const yes = String(data.sms_consent || "").toLowerCase() === "yes";
+  if (!yes) return "SMS consent: NO – do not send marketing or automated texts";
+  const at = new Date().toLocaleString("en-US", { timeZone: TZ });
+  const ip = (request && request.headers.get("CF-Connecting-IP")) || "unknown";
+  return `SMS consent: YES – checked the box on the ${where} (${SMS_CONSENT_VERSION}), ${at}, IP ${ip}`;
+}
 
 export default {
   async fetch(request, env, ctx) {
@@ -131,6 +140,7 @@ async function handleLead(request, env, ctx) {
     details: clean(data.message || data.details, 2000),
     preferred_time: clean(data.preferred_time, 200),
     language: clean(data.language, 20),
+    sms: smsConsentLine(data, request, "website estimate form"),
   };
   if (!lead.phone || lead.phone.replace(/\D/g, "").length < 7)
     return json({ error: "Please include a phone number." }, 400);
@@ -158,6 +168,7 @@ async function deliverLead(env, lead, source) {
     lead.preferred_time ? `Preferred time: ${lead.preferred_time}` : null,
     lead.language ? `Language: ${lead.language}` : null,
     `Details: ${lead.details || "-"}`,
+    lead.sms || "SMS consent: not collected (no checkbox) – do not send marketing or automated texts",
   ].filter(Boolean);
   const text = lines.join("\n");
 
@@ -528,6 +539,7 @@ async function bookPumpOut(env, ctx, input, source) {
     dosing: clean(input.dosing_tank, 5).toLowerCase(),
     slot: clean(input.slot, 20),
     notes: clean(input.notes, 1000),
+    sms: clean(input._sms_line, 300) || "SMS consent: not collected (no checkbox) – do not send marketing or automated texts",
   };
   if (b.id && recentBookings.has(b.id)) return recentBookings.get(b.id);
 
@@ -564,6 +576,7 @@ async function bookPumpOut(env, ctx, input, source) {
     `Requested: ${when}`,
     `Tank size: ${tankText}`,
     `Dosing tank: ${dosingText}`,
+    b.sms,
     `Customer: ${b.name} · ${b.phone}${b.email ? " · " + b.email : ""}`,
     b.notes ? `Notes: ${b.notes}` : null,
     `Source: ${source} (septicspecialistsllc.com)`,
@@ -621,6 +634,7 @@ async function bookPumpOut(env, ctx, input, source) {
     `Address: ${b.address}`,
     `Tank size: ${tankText}`,
     `Dosing tank: ${dosingText}`,
+    b.sms,
     `Notes: ${b.notes || "-"}`,
     `Source: ${source}`,
   ].join("\n");
@@ -691,6 +705,7 @@ async function handleBookPumping(request, env, ctx) {
   let data;
   try { data = await request.json(); } catch { return json({ error: "Bad request" }, 400); }
   if (data.website) return json({ ok: true }); // honeypot
+  data._sms_line = smsConsentLine(data, request, "online booking form");
   const r = await bookPumpOut(env, ctx, data, "Online booking page");
   return json(r.body, r.status);
 }
@@ -866,6 +881,7 @@ async function runTool(env, ctx, name, input) {
       return { openings: slots.slice(0, 14).map((x) => ({ slot: x.id, when: `${x.day}, ${x.label}`, needs_confirmation: x.needs_confirmation, reason: x.confirm || undefined })), more_available: slots.length > 14 };
     }
     if (name === "book_pump_out") {
+      delete input._sms_line;
       const r = await bookPumpOut(env, ctx, input, "Website chat");
       return r.body;
     }

@@ -379,3 +379,8 @@ nav.main a.nav-book{display:none}
 header.site .wrap{width:min(1400px,96vw)}
 @media (min-width:1001px) and (max-width:1500px){nav.main{gap:.95rem}}
 .slot-hol{display:inline-block;margin-left:.4rem;font-size:.78rem;font-weight:700;color:var(--earth);background:var(--earth-soft);padding:.15rem .55rem;border-radius:999px}
+/* SMS opt-in consent */
+.form label.sms-consent{display:flex;gap:.7rem;align-items:flex-start;font-weight:400;font-size:.84rem;line-height:1.5;color:var(--muted);background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:.8rem .9rem;cursor:pointer}
+.form label.sms-consent input{flex:0 0 auto;width:20px;height:20px;margin-top:.1rem;padding:0;accent-color:var(--forest-2)}
+.form label.sms-consent b{color:var(--forest)}
+.form label.sms-consent a{color:var(--forest-2);font-weight:600}
