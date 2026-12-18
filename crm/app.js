@@ -489,7 +489,10 @@
     const pending = []; // files picked before the permit exists
     let sm8 = null;      // ServiceM8 job card + its files
     sheet(p ? `Permit${p.permit_no ? " " + p.permit_no : ""} · job #${j.job_no}` : `Add permit · job #${j.job_no}`, `
-      ${p ? "" : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div><div data-findbox class="hidden"><div class="search"><span>${I.search}</span><input class="i" data-pq placeholder="Permit #, address or customer"></div><div data-pres style="margin-top:6px"></div></div>`}
+      ${p ? `<div class="chg"><span>Wrong permit on this job?</span><button type="button" class="btn small ghost" data-find>Change permit</button></div>`
+          : `<div class="note-info" style="margin-top:0">Already have this permit in Permit Progress? <button type="button" class="linkbtn" data-find>Find it and link it</button></div>`}
+      <div data-findbox class="hidden findbox"><div class="search"><span>${I.search}</span><input class="i" data-pq placeholder="Search permits: permit #, address, customer or job #"></div><div data-pres style="margin-top:6px"></div>
+        ${p ? `<div class="chgbtns"><button type="button" class="btn small ghost" data-newinstead>${I.plus} Start a new permit instead</button><button type="button" class="btn small danger" data-nopermit>Remove permit from this job</button></div>` : ""}</div>
       <div class="grid2">${field("permit_no", "Permit #", inp("permit_no", v.permit_no, 'placeholder="e.g. AP1234567"'))}${field("status", "Status", sel("status", O.statuses, v.status))}</div>
       ${field("address", "Address", inp("address", v.address))}
       <div class="grid2">${field("system_type", "System", sel("system_type", O.systems, v.system_type, "—"))}${field("county", "County", sel("county", O.counties, v.county, "—"))}</div>
@@ -536,14 +539,28 @@
         const find = form.querySelector("[data-find]");
         if (find) {
           let all = null;
-          find.addEventListener("click", async () => { form.querySelector("[data-findbox]").classList.remove("hidden"); all = all || (await apiP("/list")).permits; form.querySelector("[data-pq]").focus(); });
+          find.addEventListener("click", async () => { form.querySelector("[data-findbox]").classList.toggle("hidden"); all = all || (await apiP("/list")).permits; form.querySelector("[data-pq]").focus(); });
+          const nw = form.querySelector("[data-newinstead]");
+          if (nw) nw.addEventListener("click", async () => {
+            if (!confirm(`Unlink ${p.permit_no || "this permit"} from job #${j.job_no} and start a new permit?`)) return;
+            try { await api(`/jobs/${j.id}/permit`, { method: "POST", body: { none: true, old_permit_id: p.id } }); close(); done(); setTimeout(() => permitPopup({ ...j, permit_id: 0 }, { ...d, permit: null }, done), 350); }
+            catch (err) { toast(err.message); }
+          });
+          const np = form.querySelector("[data-nopermit]");
+          if (np) np.addEventListener("click", async () => {
+            if (!confirm(`Remove ${p.permit_no || "this permit"} from job #${j.job_no}? The permit stays in Permit Progress.`)) return;
+            try { await api(`/jobs/${j.id}/permit`, { method: "POST", body: { none: true, old_permit_id: p.id } }); close(); toast("Permit removed from this job"); done(); } catch (err) { toast(err.message); }
+          });
           form.querySelector("[data-pq]").addEventListener("input", (e) => {
             const q = e.target.value.trim().toLowerCase(); const res = form.querySelector("[data-pres]");
             if (q.length < 2 || !all) { res.innerHTML = ""; return; }
-            const hits = all.filter((x) => [x.permit_no, x.address, x.customer_name, x.job_no].some((t) => String(t || "").toLowerCase().includes(q))).slice(0, 8);
-            res.innerHTML = hits.map((x) => `<button type="button" class="chip" data-pid="${x.id}" style="margin:0 6px 6px 0">${esc(x.permit_no || "No #")} · ${esc((x.address || "").slice(0, 40))}</button>`).join("") || `<span class="mini">No match.</span>`;
+            const hits = all.filter((x) => (!p || x.id !== p.id) && [x.permit_no, x.address, x.customer_name, x.job_no].some((t) => String(t || "").toLowerCase().includes(q))).slice(0, 8);
+            res.innerHTML = hits.map((x) => `<button type="button" class="pick" data-pid="${x.id}"><b>${esc(x.permit_no || "No permit #")}</b> · ${esc(x.address || "")}
+              <small>${esc([x.customer_name, x.job_no ? "job #" + x.job_no : "", x.status, x.archived ? "archived" : ""].filter(Boolean).join(" · "))}</small></button>`).join("") || `<span class="mini">No match.</span>`;
             res.querySelectorAll("[data-pid]").forEach((b) => b.addEventListener("click", async () => {
-              try { await api(`/jobs/${j.id}/permit`, { method: "POST", body: { permit_id: +b.dataset.pid } }); close(); toast("Permit linked to this job"); done(); } catch (err) { toast(err.message); }
+              const x = all.find((y) => y.id === +b.dataset.pid);
+              if (p && !confirm(`Change this job's permit from ${p.permit_no || "the current one"} to ${x.permit_no || x.address || "the one you picked"}?`)) return;
+              try { await api(`/jobs/${j.id}/permit`, { method: "POST", body: { permit_id: x.id, old_permit_id: p ? p.id : null } }); close(); toast(p ? "Permit changed" : "Permit linked to this job"); done(); } catch (err) { toast(err.message); }
             }));
           });
         }

@@ -367,11 +367,17 @@ async function getJob(env, user, id) {
   // Permit Progress: linked permit, else one that names this ServiceM8 job / job number.
   let permit = null;
   try {
-    permit = await env.DB.prepare(
-      `SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits
-       WHERE id = ? OR (sm8_job_uuid IS NOT NULL AND sm8_job_uuid = ?) OR (job_no IS NOT NULL AND trim(replace(job_no,'#','')) = ?)
-       ORDER BY id = ? DESC, archived ASC LIMIT 1`
-    ).bind(job.permit_id || -1, job.sm8_uuid || "-", String(job.job_no || "-"), job.permit_id || -1).first();
+    // permit_id set = the office picked it (wins); 0 = they said "no permit" (don't guess);
+    // empty = find it by the ServiceM8 job or job number.
+    if (job.permit_id > 0) {
+      permit = await env.DB.prepare("SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits WHERE id = ?").bind(job.permit_id).first();
+    } else if (job.permit_id !== 0) {
+      permit = await env.DB.prepare(
+        `SELECT id, permit_no, status, inspection_stage, county, system_type, archived FROM permits
+         WHERE (sm8_job_uuid IS NOT NULL AND sm8_job_uuid = ?) OR (job_no IS NOT NULL AND trim(replace(job_no,'#','')) = ?)
+         ORDER BY archived ASC, id DESC LIMIT 1`
+      ).bind(job.sm8_uuid || "-", String(job.job_no || "-")).first();
+    }
     if (permit) permit.inspections = (await env.DB.prepare("SELECT kind, status, scheduled_date, result_date FROM inspections WHERE permit_id = ? ORDER BY id DESC LIMIT 6").bind(permit.id).all()).results;
   } catch (e) { console.log("crm permit lookup", String(e)); }
 
@@ -676,13 +682,31 @@ async function linkPermit(request, env, user, jobId) {
     permitId = r.meta.last_row_id;
     await env.DB.prepare("INSERT INTO notes (permit_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(permitId, `Permit started from CRM job #${job.job_no}`, user.name).run();
   }
+  let newPermit = null;
   if (permitId) {
-    const p = await env.DB.prepare("SELECT id FROM permits WHERE id = ?").bind(permitId).first();
-    if (!p) return bad("Permit not found.", 404);
+    newPermit = await env.DB.prepare("SELECT id, permit_no, sm8_job_uuid, job_no FROM permits WHERE id = ?").bind(permitId).first();
+    if (!newPermit) return bad("Permit not found.", 404);
+  } else if (!b.none) return bad("Pick a permit.");
+  // The permit this job showed before (if it's being swapped out): unhook it from this job.
+  const oldId = intOrNull(b.old_permit_id);
+  if (oldId && oldId !== permitId) {
+    const old = await env.DB.prepare("SELECT id, sm8_job_uuid, job_no FROM permits WHERE id = ?").bind(oldId).first();
+    if (old) {
+      if (job.sm8_uuid && old.sm8_job_uuid === job.sm8_uuid) await env.DB.prepare("UPDATE permits SET sm8_job_uuid = NULL WHERE id = ?").bind(oldId).run();
+      if (old.job_no && String(old.job_no).replace(/\D/g, "") === String(job.job_no)) await env.DB.prepare("UPDATE permits SET job_no = NULL WHERE id = ?").bind(oldId).run();
+      await env.DB.prepare("INSERT INTO notes (permit_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(oldId, `Unlinked from CRM job #${job.job_no} (wrong permit)`, user.name).run();
+    }
   }
-  await env.CRM_DB.prepare("UPDATE crm_jobs SET permit_id = ?, updated_at = datetime('now') WHERE id = ?").bind(permitId, jobId).run();
-  if (permitId) await systemNote(env, jobId, user, b.create ? "Permit record started in Permit Progress" : "Linked to a Permit Progress permit");
-  return json({ ok: true, permit_id: permitId });
+  if (newPermit && !b.create) {
+    if (job.sm8_uuid && !newPermit.sm8_job_uuid) await env.DB.prepare("UPDATE permits SET sm8_job_uuid = ? WHERE id = ?").bind(job.sm8_uuid, permitId).run();
+    if (!newPermit.job_no && job.job_no) await env.DB.prepare("UPDATE permits SET job_no = ? WHERE id = ?").bind(String(job.job_no), permitId).run();
+    await env.DB.prepare("INSERT INTO notes (permit_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(permitId, `Linked to CRM job #${job.job_no}`, user.name).run();
+  }
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET permit_id = ?, updated_at = datetime('now') WHERE id = ?").bind(permitId || 0, jobId).run();
+  await systemNote(env, jobId, user, b.create ? "Permit record started in Permit Progress"
+    : !permitId ? "Permit removed from this job"
+    : oldId && oldId !== permitId ? `Permit changed to ${newPermit.permit_no || "#" + permitId}` : `Linked to permit ${newPermit.permit_no || "#" + permitId}`);
+  return json({ ok: true, permit_id: permitId || null });
 }
 
 /* ------------------------------------------------------------------ pipeline & schedule */
