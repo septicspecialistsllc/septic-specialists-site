@@ -80,86 +80,11 @@
     document.getElementById("lo").addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
   }
 
-  /* ---------- suggestions ---------- */
-  const AREAS = ["CRM", "Permits", "Inventory", "Portal", "Phone app", "Other"];
-  const X = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 6l12 12M18 6 6 18"/></svg>';
-  const fmtSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " KB");
-  function suggest() {
-    const files = [];
-    const scrim = document.createElement("div"); scrim.className = "scrim";
-    scrim.innerHTML = `<form class="sheet" novalidate><div class="sh"><h2>Make a suggestion</h2><button type="button" class="iconbtn" data-close aria-label="Close">${X}</button></div>
-      <div class="body">
-        <label class="f">What is it about?</label><select class="i" name="area">${AREAS.map((a) => `<option>${a}</option>`).join("")}</select>
-        <label class="f">Your suggestion</label><textarea class="i" name="body" rows="5" placeholder="What would make your day easier? What's missing, confusing or broken?"></textarea>
-        <label class="f">Photos or documents (optional)</label>
-        <div class="drop" tabindex="0">Tap to add a photo, screenshot, PDF or document<br><small>or drag files here · up to 6 files, 20 MB each</small></div>
-        <input type="file" multiple hidden accept="image/*,video/*,.pdf,.doc,.docx,.xls,.xlsx,.txt,.csv">
-        <div class="thumbs"></div></div>
-      <div class="errbox"></div>
-      <div class="foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Send suggestion</button></div></form>`;
-    const close = () => { scrim.remove(); document.body.style.overflow = ""; };
-    scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
-    const form = scrim.querySelector("form"), input = form.querySelector("input[type=file]"), drop = form.querySelector(".drop"), thumbs = form.querySelector(".thumbs"), box = form.querySelector(".errbox");
-    const draw = () => {
-      thumbs.innerHTML = files.map((f, i) => `<div class="t">${/^image\//.test(f.type) ? `<img src="${URL.createObjectURL(f)}" alt="">` : esc(f.name)}<button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join("");
-    };
-    const add = (list) => {
-      box.innerHTML = "";
-      for (const f of list) {
-        if (files.length >= 6) { box.innerHTML = `<div class="err">Up to 6 files.</div>`; break; }
-        if (f.size > 20 * 1024 * 1024) { box.innerHTML = `<div class="err">${esc(f.name)} is over 20 MB (${fmtSize(f.size)}).</div>`; continue; }
-        files.push(f);
-      }
-      draw();
-    };
-    drop.addEventListener("click", () => input.click());
-    drop.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); input.click(); } });
-    input.addEventListener("change", () => { add([...input.files]); input.value = ""; });
-    ["dragenter", "dragover"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.add("over"); }));
-    ["dragleave", "drop"].forEach((ev) => drop.addEventListener(ev, (e) => { e.preventDefault(); drop.classList.remove("over"); }));
-    drop.addEventListener("drop", (e) => add([...e.dataTransfer.files]));
-    form.addEventListener("paste", (e) => { const fs = [...(e.clipboardData && e.clipboardData.files || [])]; if (fs.length) { e.preventDefault(); add(fs); } });
-    thumbs.addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (b) { files.splice(+b.dataset.rm, 1); draw(); } });
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault(); box.innerHTML = "";
-      const body = form.body.value.trim();
-      if (body.length < 3) { box.innerHTML = `<div class="err">Write your suggestion first.</div>`; return; }
-      const btn = form.querySelector("button[type=submit]"); btn.disabled = true; btn.textContent = files.length ? "Uploading…" : "Sending…";
-      const fd = new FormData(); fd.append("area", form.area.value); fd.append("body", body); files.forEach((f) => fd.append("file", f, f.name));
-      try {
-        const res = await fetch("/api/crm/suggestions", { method: "POST", body: fd, credentials: "same-origin" });
-        const d = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(d.error || `Something went wrong (${res.status}).`);
-        form.querySelector(".body").innerHTML = `<div class="note-info" style="font-size:1rem">Thanks! Your suggestion was sent to the office.</div>`;
-        form.querySelector(".foot").innerHTML = `<a class="btn ghost" href="#/suggestions" data-close>My suggestions</a><button type="button" class="btn primary" data-close>Done</button>`;
-      } catch (err) { box.innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; btn.textContent = "Send suggestion"; }
-    });
-    document.body.appendChild(scrim); document.body.style.overflow = "hidden";
-    setTimeout(() => form.body.focus(), 50);
-  }
-
   async function showSuggestions() {
-    $app.innerHTML = `<div class="empty">Loading…</div>`;
-    let d; try { d = await api("/api/crm/suggestions"); } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
-    const when = (s) => new Date(s.replace(" ", "T") + "Z").toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    const card = (x) => `<div class="sugg" data-id="${x.id}"><div class="meta"><span class="pill ${esc(x.status.replace(/\s/g, ""))}">${esc(x.status)}</span><span class="pill">${esc(x.area || "Other")}</span>
-        ${d.admin ? `<b>${esc(x.user_name)}</b>` : ""}<span>${when(x.created_at)}</span></div>
-      <div class="txt">${esc(x.body)}</div>
-      ${x.files.length ? `<div class="files">${x.files.map((f) => `<a href="/api/crm/suggestions/${x.id}/files/${f.i}" target="_blank" rel="noopener">${/^image\//.test(f.type) ? "📷" : "📄"} ${esc(f.name)}</a>`).join("")}</div>` : ""}
-      ${x.reply && !d.admin ? `<div class="reply"><b>Office:</b> ${esc(x.reply)}</div>` : ""}
-      ${d.admin ? `<div class="admin"><select class="i" data-st style="max-width:150px">${d.statuses.map((s) => `<option ${s === x.status ? "selected" : ""}>${s}</option>`).join("")}</select>
-        <input class="i" data-rp placeholder="Reply they'll see (optional)" value="${esc(x.reply || "")}"><button class="btn small primary" data-save>Save</button></div>` : ""}</div>`;
-    $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><a class="btn ghost small" href="#/">‹ Back</a></header>
-      <div class="hub"><h1>${d.admin ? "Suggestions" : "My suggestions"}</h1><p class="lead">${d.admin ? "Everything the team has sent. Set a status and reply so they know it was heard." : "What you've sent and what the office said."}</p>
-        <button class="btn primary" id="sg" style="margin-bottom:14px">Make a suggestion</button>
-        ${d.items.length ? d.items.map(card).join("") : `<div class="empty">No suggestions yet.</div>`}</div>`;
-    document.getElementById("sg").addEventListener("click", () => suggest());
-    $app.querySelectorAll("[data-save]").forEach((b) => b.addEventListener("click", async () => {
-      const c = b.closest(".sugg");
-      try { await api(`/api/crm/suggestions/${c.dataset.id}`, { method: "PATCH", body: { status: c.querySelector("[data-st]").value, reply: c.querySelector("[data-rp]").value } }); b.textContent = "Saved ✓"; setTimeout(() => showSuggestions(), 700); }
-      catch (e) { alert(e.message); }
-    }));
+    $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><a class="btn ghost small" href="#/">‹ Back</a></header><div class="hub" id="sgl"></div>`;
+    window.Suggest.list(document.getElementById("sgl"));
   }
+  const suggest = () => window.Suggest.open();
 
   async function boot() {
     try {

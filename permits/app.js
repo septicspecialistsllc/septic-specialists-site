@@ -106,7 +106,7 @@
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/permits/icon-192.png" alt=""></a><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
       <nav><a href="#/" class="${active === "list" ? "on" : ""}">Permits</a><a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
       <span class="who">${esc(S.me.name)}</span></header>
-      <main class="${mainClass}">${content}</main>
+      <main class="${mainClass}">${content}${S.me.role === "inspector" && (active === "list" || active === "insp") && content !== loading() && window.Suggest ? window.Suggest.card("#/suggestions") : ""}</main>
       <nav class="tabs">${tab("#/", "list", I.list, "Permits")}${tab("#/inspections", "insp", I.check, "Inspections")}${tab("#/more", "more", I.more, "More")}</nav>`;
   }
   const loading = () => `<div class="loading"><div class="spin"></div></div>`;
@@ -725,6 +725,8 @@
         ${isStaff() ? `<a class="row" href="#/inspectors"><span>Inspectors<br><small>Names and emails for inspection requests</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/users"><span>Logins<br><small>Office staff, crew and inspector accounts</small></span>›</a>` : ""}
         ${isStaff() ? `<a class="row" href="/api/permits/export.csv"><span>Export to spreadsheet<br><small>Download all permits as a CSV file</small></span>↓</a>` : ""}
+        ${window.Suggest ? `<button class="row" data-suggest><span>Make a suggestion<br><small>Ideas to make Permit Progress better · add a photo or document</small></span>›</button>
+        <a class="row" href="#/suggestions"><span>${isAdmin() ? "All suggestions" : "My suggestions"}<br><small>${isAdmin() ? "What the team has sent, with status and replies" : "What you've sent and the office's reply"}</small></span>›</a>` : ""}
         <button class="row" data-act="pw"><span>Change password</span>›</button>
         ${!standalone ? `<button class="row" data-act="install"><span>Add to home screen<br><small>Use Permit Progress like an app on your phone</small></span>›</button>` : ""}
         <button class="row" data-act="logout" style="color:var(--red)"><span>Log out</span></button>
@@ -816,6 +818,7 @@
     if (h.startsWith("/more")) return "more";
     if (h.startsWith("/inspectors")) return "inspectors";
     if (h.startsWith("/users")) return "users";
+    if (h.startsWith("/suggestions")) return "suggestions";
     return "list";
   }
   async function route() {
@@ -831,6 +834,7 @@
       if (r === "more") return showMore();
       if (r === "inspectors") return await showInspectors();
       if (r === "users") return await showUsers();
+      if (r === "suggestions") { $app.innerHTML = shell("more", `<div id="sgl"></div>`); return window.Suggest.list(document.getElementById("sgl")); }
       return await showList();
     } catch (e) { if (S.me) toast(e.message, 4000); }
   }
