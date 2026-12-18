@@ -327,3 +327,34 @@ a.chip{text-decoration:none}
 .pick:hover{background:var(--lime-soft)}
 .pick small{display:block;color:var(--muted)}
 .chgbtns{display:flex;gap:8px;flex-wrap:wrap;margin-top:8px}
+.composer{margin-bottom:10px}
+.ctabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.ctabs button,.ctabs label{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);background:#fff;border-radius:999px;padding:7px 12px;font-weight:700;font-size:.86rem;cursor:pointer;color:var(--forest-2)}
+.ctabs button.on{background:var(--forest);border-color:var(--forest);color:#fff}
+.ctabs svg{width:16px;height:16px}
+.dfilter{display:flex;gap:6px;flex-wrap:wrap;margin:6px 0 10px}
+.dfilter .chip{font-size:.8rem;padding:5px 10px}
+ul.dl{list-style:none;margin:0;padding:0}
+.di{display:flex;gap:10px;padding:10px 0;border-top:1px solid var(--line)}
+.di:first-child{border-top:0}
+.dic{flex:none;width:30px;height:30px;border-radius:50%;background:var(--paper);display:flex;align-items:center;justify-content:center;color:var(--muted)}
+.dic svg{width:16px;height:16px}
+.dbd{flex:1;min-width:0}
+.dbd .by{font-size:.8rem;color:var(--muted);margin-bottom:3px}
+.dbd .by b{color:var(--ink)}
+.dbd .body{white-space:pre-wrap;word-break:break-word}
+.di.system .body{color:var(--muted);font-size:.92rem}
+.di.email .dic{background:var(--water-soft);color:var(--water)}
+.di.sms .dic{background:var(--lime-soft);color:var(--forest-2)}
+.di.file .dic{background:var(--earth-soft);color:var(--earth)}
+.di.approved .dic{background:var(--forest);color:#fff}
+.di.approved .by b{color:var(--forest-2)}
+.di.inbound .dbd{background:#FFF8E6;border-radius:10px;padding:8px 10px}
+.di.inbound .by b{color:#8a5a00}
+.subj{font-weight:700;margin:2px 0}
+.body.msg{background:var(--paper);border-radius:10px;padding:8px 10px;margin-top:4px;font-size:.93rem}
+.di.inbound .body.msg{background:#fff}
+.body.clip{max-height:9.5em;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
+.ph img{max-width:min(320px,100%);max-height:240px;border-radius:10px;border:1px solid var(--line);display:block;margin-top:4px}
+.di .doc{margin-top:4px}
+.attpick{display:grid;gap:2px;max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:10px;padding:6px 10px}

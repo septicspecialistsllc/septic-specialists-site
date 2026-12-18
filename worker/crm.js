@@ -32,11 +32,12 @@ const PAY_METHODS = ["Card", "Check", "Cash", "ACH / Bank transfer", "Financing"
 const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 980-0493", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
 const PALETTE = ["#2E5A12", "#2F7FA8", "#A86A00", "#B4382B", "#6B4FA0", "#0E8A7A", "#C2551E", "#5A6652", "#8A6A3F", "#3D6FD1", "#9A3D7A", "#4D8B1F", "#1F6E5A", "#7A5C00", "#B0476A"];
 // Import order matters: later resources look up earlier ones by ServiceM8 uuid.
-const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "taxrate", "material", "company", "companycontact", "job", "jobcontact", "jobactivity", "jobmaterial", "jobpayment", "note", "attachment"];
+const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "taxrate", "material", "company", "companycontact", "job", "jobcontact", "jobactivity", "jobmaterial", "jobpayment", "note", "attachment", "sms", "email"];
+const SYNC_SKIP = new Set(["sms", "email"]); // no "changed since" filter: refreshed per job when it's opened instead
 const RES_LABEL = {
   staff: "Staff", category: "Categories", badge: "Badges", queue: "Queues", jobtemplate: "Job templates", company: "Customers",
   companycontact: "Customer contacts", job: "Jobs", jobcontact: "Job contacts", jobactivity: "Schedule", note: "Notes", attachment: "File list",
-  taxrate: "Tax rates", material: "Materials (price list)", jobmaterial: "Job line items", jobpayment: "Payments",
+  sms: "Texts", email: "Emails", taxrate: "Tax rates", material: "Materials (price list)", jobmaterial: "Job line items", jobpayment: "Payments",
 };
 
 const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
@@ -52,6 +53,18 @@ const okDateTime = (s) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(String
 const okDate = (s) => /^\d{4}-\d{2}-\d{2}$/.test(String(s || ""));
 const sm8Date = (s) => (!s || String(s).startsWith("0000") ? null : String(s));
 const fullName = (c) => [c.first, c.last].filter(Boolean).join(" ").trim();
+
+// ServiceM8 times are Jacksonville local; the CRM's own timestamps are UTC. Convert local → UTC "YYYY-MM-DD HH:MM:SS".
+function nyToUtc(s) {
+  if (!s || String(s).startsWith("0000")) return null;
+  const guess = Date.parse(String(s).slice(0, 19).replace(" ", "T") + "Z");
+  if (isNaN(guess)) return null;
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(guess)).map((x) => [x.type, x.value]));
+  const asLocal = Date.parse(`${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}:${p.second}Z`);
+  return new Date(guess - (asLocal - guess)).toISOString().slice(0, 19).replace("T", " ");
+}
+const utcNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 
 function nyNowString() {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
@@ -133,6 +146,8 @@ export async function handleCrm(request, env, ctx) {
       return j ? json({ id: j.id }) : bad(`No job #${m[1]}.`, 404);
     }
     if ((m = path.match(/^\/jobs\/(\d+)\/notes$/)) && method === "POST") return addNote(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/email$/)) && method === "POST") return office() || sendJobEmail(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/sms$/)) && method === "POST") return logJobSms(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/files$/)) && method === "POST") return uploadFiles(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/visits$/)) && method === "POST") return office() || saveVisit(request, env, user, null, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/contacts$/)) && method === "POST") return office() || saveJobContact(request, env, +m[1], null);
@@ -353,6 +368,7 @@ async function getJob(env, user, id) {
   if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
   const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
   if (!job) return bad("Job not found.", 404);
+  await refreshJobMessages(env, job);
   delete job.raw;
   const q = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).all().then((r) => r.results);
   const [contacts, badges, visits, notes, files, customer] = await Promise.all([
@@ -403,7 +419,8 @@ async function getJob(env, user, id) {
   } else {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token"]) delete job[k];
   }
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, permit, materials, billing, can_edit: isOffice(user) });
+  const diary = await buildDiary(env, job, { notes, files, visits, office: isOffice(user) });
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, permit, materials, billing, can_edit: isOffice(user) });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -956,7 +973,13 @@ async function importStep(request, env) {
   const cursor = /^[0-9a-f-]{8,40}$|^-1$/i.test(String(b.cursor || "-1")) ? String(b.cursor || "-1") : "-1";
   const since = b.since && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(b.since) ? b.since : null;
   if (b.resource === RESOURCES[0] && cursor === "-1") await setSetting(env, "import_max_edit", null);
-  const r = await importPage(env, b.resource, cursor, since);
+  let r;
+  try { r = await importPage(env, b.resource, cursor, since); }
+  catch (e) {
+    if (!SYNC_SKIP.has(b.resource)) throw e;
+    // Message history isn't switched on for this ServiceM8 account/key: skip it, don't stop the import.
+    r = { resource: b.resource, count: 0, next_cursor: null, skipped: String(e.message || e).slice(0, 160) };
+  }
   // Newest ServiceM8 change seen anywhere in this import = where the hourly sync picks up.
   const seen = await getSetting(env, "import_max_edit");
   if (r.max_edit && (!seen || r.max_edit > seen)) await setSetting(env, "import_max_edit", r.max_edit);
@@ -973,8 +996,9 @@ async function importStep(request, env) {
 async function importPage(env, resource, cursor, since) {
   const filters = [];
   if (resource === "note" || resource === "attachment") filters.push("related_object eq 'job'");
+  if (resource === "sms" || resource === "email") filters.push("related_object eq job"); // these two take unquoted values (per ServiceM8 docs)
   if (resource === "jobactivity") filters.push("activity_was_scheduled eq 1");
-  if (since) filters.push(`edit_date gt '${since}'`);
+  if (since && resource !== "sms" && resource !== "email") filters.push(`edit_date gt '${since}'`);
   const qs = `cursor=${encodeURIComponent(cursor)}${filters.length ? "&%24filter=" + encodeURIComponent(filters.join(" and ")) : ""}`;
   const res = await sm8(env, "GET", `${resource}.json?${qs}`);
   const next = res.headers.get("x-next-cursor");
@@ -985,6 +1009,16 @@ async function importPage(env, resource, cursor, since) {
   const sub = (table) => `(SELECT id FROM ${table} WHERE sm8_uuid = ?)`;
   let maxEdit = null;
   const takeEdit = (x) => { if (x.edit_date && (!maxEdit || x.edit_date > maxEdit)) maxEdit = x.edit_date; };
+  // Jobs: remember each job's status before this page, to log status changes made in ServiceM8.
+  const prev = new Map();
+  if (resource === "job") {
+    const ids = list.map((x) => x && x.uuid).filter(Boolean);
+    for (let k = 0; k < ids.length; k += 90) {
+      const chunk = ids.slice(k, k + 90);
+      const rows = await D.prepare(`SELECT id, sm8_uuid, status FROM crm_jobs WHERE sm8_uuid IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all();
+      for (const r of rows.results) prev.set(r.sm8_uuid, r);
+    }
+  }
   let i = 0;
   for (const x of list) {
     if (!x || !x.uuid) continue;
@@ -1042,6 +1076,10 @@ async function importPage(env, resource, cursor, since) {
           ON CONFLICT(sm8_uuid) DO UPDATE SET amount=excluded.amount, method=excluded.method, note=excluded.note, paid_at=excluded.paid_at, active=excluded.active`)
           .bind(x.uuid, numOrNull(x.amount) || 0, x.method || null, x.note || null, (sm8Date(x.timestamp) || nyNowString()).slice(0, 10), active, x.job_uuid || ""));
         break;
+      case "sms":
+      case "email":
+        stmts.push(messageUpsert(D, resource, x));
+        break;
       case "company":
         stmts.push(D.prepare(`INSERT INTO crm_customers (sm8_uuid, name, is_individual, email, phone, address, billing_address, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, is_individual=excluded.is_individual, email=ifnull(excluded.email, crm_customers.email),
@@ -1059,6 +1097,12 @@ async function importPage(env, resource, cursor, since) {
             .bind(x.email || null, x.phone || null, x.mobile || null, x.company_uuid || ""));
         break;
       case "job": {
+        const before = prev.get(x.uuid);
+        if (before && x.status && before.status !== x.status) {
+          const approved = before.status === "Quote" && x.status === "Work Order";
+          stmts.push(D.prepare("INSERT INTO crm_notes (job_id, body, author, kind, created_at) VALUES (?, ?, 'ServiceM8', 'system', ?)")
+            .bind(before.id, `Status: ${before.status} → ${x.status}${approved ? " · quote approved" : ""} (in ServiceM8)`, nyToUtc(x.edit_date) || utcNow()));
+        }
         let badges = [];
         try { badges = JSON.parse(x.badges || "[]"); } catch {}
         const raw = { ...x }; // keep everything ServiceM8 had
@@ -1135,6 +1179,7 @@ export async function syncChanges(env) {
   let newest = since;
   const out = {};
   for (const res of RESOURCES) {
+    if (SYNC_SKIP.has(res)) continue;
     let cursor = "-1", n = 0, pages = 0;
     const full = !(await getSetting(env, "done_" + res)); // added after the first import: bring it all in once
     do {
@@ -1480,6 +1525,159 @@ async function sendDoc(request, env, user, jobId, url) {
   const today = nyNowString().slice(0, 10);
   if (type === "invoice") await env.CRM_DB.prepare("UPDATE crm_jobs SET invoice_sent = 1, invoice_date = ifnull(invoice_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
   else await env.CRM_DB.prepare("UPDATE crm_jobs SET quote_sent = 1, quote_date = ifnull(quote_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
-  await systemNote(env, jobId, user, `${title} emailed to ${to.join(", ")} (${money(d.totals.total)})`);
+  await logMessage(env, jobId, { channel: "email", to: to.join(", "), from: COMPANY.email, subject: `${title} from Septic Specialists`,
+    body: `${paras.join("\n\n")}\n\n${btn.label}: ${link}`, sent_by: user.name, via: "crm" });
+  await sm8DiaryNote(env, jobId, `${title} emailed from the CRM by ${user.name} to ${to.join(", ")} (${money(d.totals.total)})`);
   return json({ ok: true, link });
+}
+
+/* ------------------------------------------------------------------ diary, texts & emails */
+
+const stripHtml = (h) => String(h || "").replace(/<style[\s\S]*?<\/style>/gi, "").replace(/<br\s*\/?>/gi, "\n").replace(/<\/(p|div|tr|li|h\d)>/gi, "\n")
+  .replace(/<[^>]+>/g, "").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#39;|&apos;/g, "'").replace(/&quot;/g, '"')
+  .replace(/\n{3,}/g, "\n\n").trim();
+
+function messageUpsert(D, kind, x) {
+  const isSms = kind === "sms";
+  const body = isSms ? x.message : (x.message_text || stripHtml(x.message_html));
+  return D.prepare(`INSERT INTO crm_messages (sm8_uuid, job_id, channel, direction, to_addr, from_addr, cc, subject, body, sent_by, via, opened_at, bounced, sent_at)
+      SELECT ?, j.id, ?, ?, ?, ?, ?, ?, ?, (SELECT name FROM crm_staff WHERE sm8_uuid = ?), 'servicem8', ?, ?, ? FROM crm_jobs j WHERE j.sm8_uuid = ?
+      ON CONFLICT(sm8_uuid) DO UPDATE SET opened_at = excluded.opened_at, bounced = excluded.bounced, body = excluded.body`)
+    .bind(x.uuid, kind, x.direction === "inbound" ? "in" : "out", isSms ? x.to_phone || null : x.to_email || null, isSms ? x.from_phone || null : x.from_email || null,
+      isSms ? null : x.cc_email || null, isSms ? null : x.subject || null, String(body || "").slice(0, 20000), x.sent_by_staff_uuid || "",
+      !isSms && sm8Date(x.first_opened_at) ? nyToUtc(x.first_opened_at) : null, !isSms && (x.bounced == 1 || x.bounced === true) ? 1 : 0,
+      nyToUtc(x.timestamp) || utcNow(), x.related_object_uuid || "");
+}
+
+// Pull this job's texts and emails from ServiceM8 when the job is opened (quick; skipped if ServiceM8 says no).
+async function refreshJobMessages(env, job) {
+  if (!job.sm8_uuid || !(await syncOn(env))) return;
+  const off = await getSetting(env, "msg_api_off_until");
+  if (off && off > utcNow()) return;
+  const D = env.CRM_DB, stmts = [];
+  for (const kind of ["sms", "email"]) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 4000);
+      const res = await fetch((env.SERVICEM8_API_BASE || "https://api.servicem8.com/api_1.0/") + `${kind}.json?%24filter=${encodeURIComponent(`related_object_uuid eq ${job.sm8_uuid}`)}`,
+        { headers: { "X-API-Key": env.SERVICEM8_API_KEY, Accept: "application/json" }, signal: ctl.signal });
+      clearTimeout(t);
+      if (res.status === 400 || res.status === 401 || res.status === 403) {
+        console.log("crm messages api off", kind, res.status, (await res.text()).slice(0, 160));
+        await setSetting(env, "msg_api_off_until", new Date(Date.now() + 6 * 3600e3).toISOString().slice(0, 19).replace("T", " "));
+        return;
+      }
+      if (!res.ok) continue;
+      const rows = await res.json();
+      for (const x of Array.isArray(rows) ? rows : []) if (x && x.uuid) stmts.push(messageUpsert(D, kind, x));
+    } catch (e) { console.log("crm messages fetch", kind, String(e)); }
+  }
+  if (stmts.length) await runBatches(env, stmts);
+}
+
+async function buildDiary(env, job, { notes, files, visits, office }) {
+  const items = [];
+  const at = (utc) => (utc ? utc.replace(" ", "T") + "Z" : null);
+  for (const n of notes) {
+    if (!office && /^Payment |^Invoice #|^Quote #/.test(n.body)) continue;
+    if (n.kind === "system" && /^Added (file|\d+ files)/.test(n.body)) continue; // the photo/file itself is in the diary
+    items.push({ type: n.kind === "system" ? "system" : "note", at: at(n.kind === "sm8" ? nyToUtc(n.created_at) : n.created_at), by: n.author, body: n.body, sm8: n.kind === "sm8" });
+  }
+  for (const f of files) {
+    const sm8 = f.uploaded_by === "ServiceM8";
+    const ext = (f.name.split(".").pop() || "").toLowerCase();
+    const image = /^image\//.test(f.mime || "") || ["jpg", "jpeg", "png", "gif", "webp", "heic"].includes(ext);
+    items.push({ type: "file", at: at(sm8 ? nyToUtc(f.created_at) : f.created_at), by: f.uploaded_by, file_id: f.id, name: f.name, image, heic: ext === "heic" });
+  }
+  for (const v of visits) {
+    if (v.created_by !== "ServiceM8") continue; // CRM bookings already have a diary line
+    items.push({ type: "booking", at: at(nyToUtc(v.start_at)), by: v.staff, start_at: v.start_at, end_at: v.end_at, staff: v.staff, done: !!v.checked_out_at });
+  }
+  const msgs = (await env.CRM_DB.prepare("SELECT * FROM crm_messages WHERE job_id = ? ORDER BY sent_at DESC LIMIT 300").bind(job.id).all()).results;
+  for (const m of msgs) {
+    items.push({ type: m.channel, at: at(m.sent_at), by: m.direction === "in" ? "Customer" : m.sent_by || (m.via === "servicem8" ? "ServiceM8" : ""),
+      direction: m.direction, to: m.to_addr, from: m.from_addr, subject: m.subject, body: m.body, via: m.via, opened_at: at(m.opened_at), bounced: !!m.bounced,
+      attachments: m.attachments ? JSON.parse(m.attachments) : [] });
+  }
+  if (office) {
+    const pays = (await env.CRM_DB.prepare("SELECT * FROM crm_payments WHERE job_id = ? AND active = 1 AND recorded_by = 'ServiceM8'").bind(job.id).all()).results;
+    for (const p of pays) items.push({ type: "system", at: at(nyToUtc(p.paid_at + " 12:00:00")), by: "ServiceM8", body: `Payment received: $${Number(p.amount).toFixed(2)}${p.method ? " (" + p.method + ")" : ""}${p.note ? " · " + p.note : ""}` });
+  }
+  items.sort((a, b) => String(b.at || "").localeCompare(String(a.at || "")));
+  return items;
+}
+
+async function fileBytes(env, f) {
+  if (!f.r2_key && f.sm8_uuid && env.SERVICEM8_API_KEY) {
+    const res = await sm8(env, "GET", `Attachment/${f.sm8_uuid}.file`);
+    const buf = await res.arrayBuffer();
+    const key = `job-${f.job_id}/sm8-${f.sm8_uuid}-${safeName(f.name)}`;
+    const mime = MIME[(f.name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
+    await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: mime } });
+    await env.CRM_DB.prepare("UPDATE crm_files SET r2_key = ?, mime = ?, size = ? WHERE id = ?").bind(key, mime, buf.byteLength, f.id).run();
+    return buf;
+  }
+  const obj = f.r2_key ? await env.CRM_FILES.get(f.r2_key) : null;
+  return obj ? obj.arrayBuffer() : null;
+}
+function b64(buf) {
+  const bytes = new Uint8Array(buf); let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+async function logMessage(env, jobId, m) {
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, cc, subject, body, sent_by, via, attachments, sent_at)
+    VALUES (?, ?, 'out', ?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(jobId, m.channel, m.to || null, m.from || null, m.cc || null, m.subject || null, m.body || null,
+    m.sent_by || null, m.via, m.attachments && m.attachments.length ? JSON.stringify(m.attachments) : null, utcNow()).run();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+}
+
+// Leave a copy in the ServiceM8 job diary too, while both run side by side.
+async function sm8DiaryNote(env, jobId, text) {
+  const job = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (job && job.sm8_uuid) await pushSM8(env, "POST", "note.json", { related_object: "job", related_object_uuid: job.sm8_uuid, note: text });
+}
+
+async function sendJobEmail(request, env, user, jobId) {
+  const b = await readJson(request);
+  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  const to = String(b.to || "").split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
+  if (!to.length || !to.every(validEmail)) return bad("Enter a valid email address to send to.");
+  const subject = clean(b.subject, 200);
+  const body = clean(b.body, 10000);
+  if (!subject) return bad("Add a subject.");
+  if (!body) return bad("Write a message.");
+  const ids = Array.isArray(b.file_ids) ? b.file_ids.map(intOrNull).filter(Boolean).slice(0, 10) : [];
+  const attachments = [], names = [];
+  let total = 0;
+  for (const fid of ids) {
+    const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ? AND job_id = ?").bind(fid, jobId).first();
+    if (!f) continue;
+    const buf = await fileBytes(env, f);
+    if (!buf) continue;
+    total += buf.byteLength;
+    if (total > 15 * 1024 * 1024) return bad("Those attachments are over 15 MB together. Pick fewer files.");
+    attachments.push({ filename: f.name, content: b64(buf) }); names.push(f.name);
+  }
+  const html = `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.55;color:#1B2416;max-width:640px">${esc(body).replace(/\n/g, "<br>")}
+    <p style="margin-top:22px;color:#5A6652;font-size:13px">${esc(user.name)}<br>${esc(COMPANY.name)} · ${esc(COMPANY.phone)}<br>${esc(COMPANY.web)}</p></div>`;
+  const text = `${body}\n\n${user.name}\n${COMPANY.name} · ${COMPANY.phone}\n${COMPANY.web}`;
+  const cc = b.copy_me && validEmail(user.email) ? [user.email] : undefined;
+  const r = await sendMail(env, { to, cc, replyTo: COMPANY.email, subject, html, text, attachments });
+  if (!r.ok) return bad("The email didn't go out: " + r.error, 502);
+  await logMessage(env, jobId, { channel: "email", to: to.join(", "), from: COMPANY.email, cc: cc ? cc.join(", ") : null, subject, body, sent_by: user.name, via: "crm", attachments: names });
+  await sm8DiaryNote(env, jobId, `Email sent from the CRM by ${user.name} to ${to.join(", ")}\nSubject: ${subject}\n\n${body}${names.length ? `\n\nAttached: ${names.join(", ")}` : ""}`);
+  return json({ ok: true });
+}
+
+// Texts go out from the user's phone (Messages app); this records what was sent on the job.
+async function logJobSms(request, env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const b = await readJson(request);
+  const to = clean(b.to, 40), body = clean(b.body, 1600);
+  if (!to || !body) return bad("Pick who to text and write the message.");
+  await logMessage(env, jobId, { channel: "sms", to, body, sent_by: user.name, via: "phone" });
+  await sm8DiaryNote(env, jobId, `Text sent from ${user.name}'s phone (CRM) to ${to}:\n${body}`);
+  return json({ ok: true });
 }

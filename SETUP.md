@@ -141,6 +141,17 @@ files and photos: R2 bucket `crm-files` (binding `CRM_FILES`).
   (the customer gets a link to a printable page; sent from info@ through Resend), **Record payment**, **View / print**.
   The wording at the bottom of quotes and invoices: **More → Quote & invoice wording**. Tables: `crm-db/002-invoicing.sql`.
 
+- **Diary** (job page): one timeline, newest first, like ServiceM8's: notes, photos (shown as pictures) and files, bookings,
+  status changes (a quote turning into a work order is shown as **Quote approved**), payments, quotes/invoices sent, and every
+  text and email on the job, including **customer replies** and when an email was **opened**. Filter: texts & emails / photos & files / notes.
+  Texts and emails come from ServiceM8's job message history (`sms.json` / `email.json`, refreshed each time the job is opened;
+  also part of the full import). Status changes made in ServiceM8 are picked up by the hourly sync.
+- **Email from the job**: pick a contact, write, attach the job's photos/files; sent through Resend from info@ with the user's name,
+  replies go to the info@ inbox. Logged in the diary and copied as a note to the ServiceM8 job.
+- **Text from the job**: opens the phone's Messages app with the number and message filled in, and logs it in the diary (and ServiceM8).
+  ServiceM8's own sending API only works for registered ServiceM8 add-ons (OAuth), not this API key.
+  Table: `crm-db/003-messages.sql`.
+
 ### Running side by side with ServiceM8
 
 - More → ServiceM8 → **Start import** copies staff, categories, badges, queues, job templates, customers and contacts, every job, the schedule,

@@ -45,6 +45,8 @@
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
     jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
     board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>',
+    mail: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>',
+    sms: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 5h16v11H9l-5 4z"/></svg>',
     money: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/><path d="M10 9h2"/></svg>',
     cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
     people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3.5 5.5"/></svg>',
@@ -358,9 +360,6 @@
         <div class="when">${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
         ${!v.checked_out_at && (edit || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
-    const filesHtml = d.files.length ? d.files.map((f) => `<div class="doc"><div class="ic">${esc((f.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</div>
-        <a class="name" href="/api/crm/files/${f.id}" target="_blank" rel="noopener">${esc(f.name)}<small>${esc(f.uploaded_by || "")} · ${esc(when(f.created_at))}</small></a></div>`).join("") : `<div class="none">No files yet.</div>`;
-    const notesHtml = d.notes.length ? `<ul class="tl">${d.notes.map((n) => `<li class="${n.kind === "system" ? "system" : ""}"><div class="by">${esc(n.author || "")} · ${esc(n.kind === "sm8" ? localWhen(n.created_at) : when(n.created_at))}</div><div class="body">${esc(n.body)}</div></li>`).join("")}</ul>` : `<div class="none">No notes yet.</div>`;
 
     $app.innerHTML = shell(isOffice() ? "jobs" : "home", `<a class="back" href="${isOffice() ? "#/jobs" : "#/"}">${I.left} ${isOffice() ? "Jobs" : "My jobs"}</a>
       <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener">${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
@@ -375,8 +374,14 @@
         </div>
         ${d.billing ? invoiceCard(j, d.billing) : ""}
         <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}</div>
-        <div class="card"><h3>Notes & diary</h3>
-          <div class="addnote"><textarea class="i" id="note" placeholder="Add a note"></textarea><button class="btn dark" data-note>Add</button></div>${notesHtml}</div>
+        <div class="card diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
+          <div class="composer">
+            <div class="ctabs"><button class="on" data-ct="note">${I.edit} Note</button><label>${I.cam} Photo / file<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label>
+              ${edit ? `<button data-ct="email">${I.mail} Email</button>` : ""}<button data-ct="sms">${I.sms} Text</button></div>
+            <div class="addnote"><textarea class="i" id="note" placeholder="Add a note to the diary"></textarea><button class="btn dark" data-note>Add</button></div>
+          </div>
+          <div class="dfilter">${[["all", "All"], ["msg", "Texts & emails"], ["file", "Photos & files"], ["note", "Notes"]].map(([k, l]) => `<button class="chip ${k === "all" ? "on" : ""}" data-df="${k}">${l}</button>`).join("")}</div>
+          <div data-diary>${diaryHtml(d.diary)}</div></div>
       </div><div>
         ${edit ? `<div class="card"><h3>Queue & badges</h3>
           <label class="f" style="margin-top:0">Queue</label><select class="i" id="queue">${opts(S.meta.queues.filter((x) => x.active || x.id === j.queue_id), j.queue_id || "", "Not in a queue")}</select>
@@ -386,7 +391,6 @@
         </div>` : q ? `<div class="card"><h3>Queue</h3><b>${esc(q.name)}</b></div>` : ""}
         <div class="card"><h3>Contacts${edit ? `<button class="btn small ghost act" data-contact-new>${I.plus} Add</button>` : ""}</h3>${contactHtml}</div>
         ${permitCard}${matCard}
-        <div class="card"><h3>Files & photos<span class="count">${d.files.length}</span><label class="btn small ghost act">${I.cam} Add<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label></h3>${filesHtml}</div>
         ${d.customer && edit ? `<div class="card"><h3>Customer<a class="btn small ghost act" href="#/customer/${d.customer.id}">Open</a></h3><b>${esc(d.customer.name)}</b>
           <div class="mini">${[tel(d.customer.mobile), tel(d.customer.phone), d.customer.email ? esc(d.customer.email) : ""].filter(Boolean).join(" · ")}</div></div>` : ""}
       </div></div>`);
@@ -417,6 +421,10 @@
       toast("Uploading…");
       try { await api(`/jobs/${id}/files`, { method: "POST", raw: fd }); toast("Uploaded"); reload(); } catch (err) { toast(err.message); }
     });
+    $app.querySelectorAll("[data-ct=email]").forEach((b) => b.addEventListener("click", () => emailSheet(j, d, reload)));
+    $app.querySelectorAll("[data-ct=sms]").forEach((b) => b.addEventListener("click", () => smsSheet(j, d, reload)));
+    wireDiary(d.diary);
+    $app.querySelectorAll("[data-ct=note]").forEach((b) => b.addEventListener("click", () => document.getElementById("note").focus()));
     $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { id: j.id, job_no: j.job_no, customer: j.customer } }, reload)));
     $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => bookSheet({ visit: d.visits.find((v) => v.id === +b.dataset.visit), job: j }, reload)));
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
@@ -459,6 +467,96 @@
       submit: async (f) => {
         if (c.id) await api(`/contacts/${c.id}`, { method: "PATCH", body: f });
         else await api(`/jobs/${jobId}/contacts`, { method: "POST", body: f });
+        done();
+      },
+    });
+  }
+
+  /* ---------- diary (ServiceM8-style job history) ---------- */
+  const DICON = { note: "edit", system: "board", file: "file", booking: "cal", email: "mail", sms: "sms" };
+  function diaryGroup(it) { return it.type === "email" || it.type === "sms" ? "msg" : it.type === "file" ? "file" : it.type === "note" ? "note" : "other"; }
+  function diaryItem(it, i) {
+    const t = when(it.at);
+    let title = "", body = "", cls = it.type;
+    if (it.type === "note") { title = it.sm8 ? "Note (ServiceM8)" : "Note"; body = `<div class="body">${esc(it.body)}</div>`; }
+    else if (it.type === "system") {
+      const approved = /quote approved/i.test(it.body);
+      title = approved ? "Quote approved" : /^Status/.test(it.body) ? "Status changed" : /^(Scheduled|Rescheduled|Removed booking)/.test(it.body) ? "Booking"
+        : /emailed/.test(it.body) ? "Sent" : /^Payment/.test(it.body) ? "Payment" : /^Checked (in|out)/.test(it.body) ? "On site" : "Update";
+      if (approved) cls += " approved";
+      body = `<div class="body">${esc(it.body)}</div>`;
+    } else if (it.type === "file") {
+      title = it.image ? "Photo" : "File";
+      body = it.image && !it.heic ? `<a href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener" class="ph"><img loading="lazy" src="/api/crm/files/${it.file_id}" alt="${esc(it.name)}"></a><div class="mini">${esc(it.name)}</div>`
+        : `<a class="doc" href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener"><div class="ic">${esc((it.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</div><span class="name">${esc(it.name)}</span></a>`;
+    } else if (it.type === "booking") {
+      title = "Booking";
+      body = `<div class="body">${esc(it.staff || "Unassigned")} · ${esc(localWhen(it.start_at))}–${hm(it.end_at)}${it.done ? " · done" : ""}</div>`;
+    } else if (it.type === "email" || it.type === "sms") {
+      const inbound = it.direction === "in";
+      const what = it.type === "sms" ? "Text" : "Email";
+      title = inbound ? `${what} reply from customer` : `${what} sent${it.via === "phone" ? " from phone" : ""}`;
+      if (inbound) cls += " inbound";
+      const meta = inbound ? `From ${esc(it.from || "customer")}` : `To ${esc(it.to || "")}`;
+      const long = (it.body || "").length > 420;
+      body = `<div class="mini">${meta}${it.type === "email" && !inbound ? (it.bounced ? ' · <b class="overdue">bounced</b>' : it.opened_at ? ` · opened ${esc(when(it.opened_at))}` : "") : ""}</div>
+        ${it.subject ? `<div class="subj">${esc(it.subject)}</div>` : ""}
+        <div class="body msg ${long ? "clip" : ""}" data-msg="${i}">${esc(it.body || "")}</div>${long ? `<button class="linkbtn" data-more="${i}">Show all</button>` : ""}
+        ${it.attachments && it.attachments.length ? `<div class="mini">📎 ${it.attachments.map(esc).join(", ")}</div>` : ""}`;
+    }
+    return `<li class="di ${cls}" data-g="${diaryGroup(it)}"><div class="dic">${I[DICON[it.type]] || I.edit}</div><div class="dbd"><div class="by"><b>${esc(title)}</b> · ${esc(it.by || "")} · ${esc(t)}</div>${body}</div></li>`;
+  }
+  const diaryHtml = (items) => items.length ? `<ul class="dl">${items.map(diaryItem).join("")}</ul>` : `<div class="none">Nothing in the diary yet.</div>`;
+  function wireDiary() {
+    $app.querySelectorAll("[data-df]").forEach((b) => b.addEventListener("click", () => {
+      $app.querySelectorAll("[data-df]").forEach((x) => x.classList.toggle("on", x === b));
+      $app.querySelectorAll(".dl > li").forEach((li) => li.classList.toggle("hidden", b.dataset.df !== "all" && li.dataset.g !== b.dataset.df));
+    }));
+    $app.querySelectorAll("[data-more]").forEach((b) => b.addEventListener("click", () => { $app.querySelector(`[data-msg="${b.dataset.more}"]`).classList.remove("clip"); b.remove(); }));
+  }
+  const e164 = (p) => { const d = String(p || "").replace(/\D/g, ""); return d.length === 10 ? "+1" + d : d.length === 11 && d[0] === "1" ? "+" + d : d ? "+" + d : ""; };
+  function emailSheet(j, d, done) {
+    const people = d.contacts.filter((c) => c.email).map((c) => ({ value: c.email, label: `${[c.first, c.last].filter(Boolean).join(" ") || c.email} · ${c.email} (${c.type.toLowerCase()})` }));
+    if (d.customer && d.customer.email && !people.some((p) => p.value === d.customer.email)) people.push({ value: d.customer.email, label: `${d.customer.name} · ${d.customer.email}` });
+    const files = d.files;
+    sheet(`Email · job #${j.job_no}`, `
+      <label class="f" style="margin-top:0">To</label>${people.length ? `<select class="i" data-pick>${opts(people, people[0].value)}<option value="">Someone else…</option></select>` : ""}
+      <input class="i ${people.length ? "hidden" : ""}" name="to" type="email" value="${esc(people.length ? people[0].value : "")}" placeholder="name@example.com" style="margin-top:6px">
+      <label class="f">Subject</label><input class="i" name="subject" value="${esc(`Job #${j.job_no}${j.site_address ? " · " + j.site_address.split(",")[0] : ""}`)}">
+      <label class="f">Message</label><textarea class="i" name="body" rows="7" placeholder="Hi ${esc((d.contacts[0] && d.contacts[0].first) || "")},"></textarea>
+      ${files.length ? `<label class="f">Attach from this job</label><div class="attpick">${files.map((f) => `<label class="check"><input type="checkbox" name="f_${f.id}"> ${esc(f.name)}</label>`).join("")}</div>` : ""}
+      <label class="check"><input type="checkbox" name="copy_me" checked> Send me a copy</label>
+      <p class="mini">Sent from info@septicspecialistsllc.com with your name at the bottom. Replies go to the info@ inbox.</p>`, {
+      wide: true, submitLabel: "Send email",
+      onOpen: (form) => { const pk = form.querySelector("[data-pick]"); if (pk) pk.addEventListener("change", () => { const to = form.querySelector("[name=to]"); to.value = pk.value; to.classList.toggle("hidden", !!pk.value); if (!pk.value) to.focus(); }); },
+      submit: async (f) => {
+        const file_ids = Object.keys(f).filter((k) => k.startsWith("f_")).map((k) => +k.slice(2));
+        await api(`/jobs/${j.id}/email`, { method: "POST", body: { to: f.to, subject: f.subject, body: f.body, file_ids, copy_me: !!f.copy_me } });
+        toast("Email sent"); done();
+      },
+    });
+  }
+  function smsSheet(j, d, done) {
+    const people = d.contacts.filter((c) => c.mobile || c.phone).map((c) => ({ value: e164(c.mobile || c.phone), label: `${[c.first, c.last].filter(Boolean).join(" ") || "Contact"} · ${c.mobile || c.phone} (${c.type.toLowerCase()})` }));
+    const phone = matchMedia("(pointer:coarse)").matches;
+    sheet(`Text · job #${j.job_no}`, `
+      <label class="f" style="margin-top:0">To</label>${people.length ? `<select class="i" data-pick>${opts(people, people[0].value)}<option value="">Another number…</option></select>` : ""}
+      <input class="i ${people.length ? "hidden" : ""}" name="to" type="tel" value="${esc(people.length ? people[0].value : "")}" placeholder="(904) 555-1234" style="margin-top:6px">
+      <label class="f">Message</label><textarea class="i" name="body" rows="5" maxlength="1600" placeholder="Hi, this is Septic Specialists…"></textarea><div class="mini" data-count>0 / 160</div>
+      <p class="mini">${phone ? "Opens your phone's Messages app with this filled in. Tap send there." : "Opens your computer's messaging app (on a Mac: Messages; on Windows: Phone Link). If nothing opens, send it from your phone."}
+        It's saved in the diary. Replies come to your phone, not the CRM.</p>`, {
+      submitLabel: "Open Messages & save",
+      onOpen: (form) => {
+        const pk = form.querySelector("[data-pick]"); if (pk) pk.addEventListener("change", () => { const to = form.querySelector("[name=to]"); to.value = pk.value; to.classList.toggle("hidden", !!pk.value); if (!pk.value) to.focus(); });
+        const ta = form.querySelector("[name=body]"), c = form.querySelector("[data-count]");
+        ta.addEventListener("input", () => { const n = ta.value.length; c.textContent = `${n} / ${n > 160 ? Math.ceil(n / 153) * 153 + " (" + Math.ceil(n / 153) + " texts)" : 160}`; });
+      },
+      submit: async (f) => {
+        const to = e164(f.to);
+        if (!to || to.length < 11) throw new Error("Enter a phone number.");
+        if (!f.body.trim()) throw new Error("Write a message.");
+        location.href = `sms:${to}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(f.body)}`;
+        await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body: f.body } });
         done();
       },
     });
