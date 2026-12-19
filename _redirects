@@ -5,3 +5,4 @@
 /login      /portal/          302
 /driver   /driver/   301
 /receipts /driver/   302
+/staff    /staff/   301

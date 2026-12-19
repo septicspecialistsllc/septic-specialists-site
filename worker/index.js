@@ -20,6 +20,7 @@
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { handleCrm, syncChanges } from "./crm.js";
+import { handleStaff, gate as staffGate } from "./staff.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
@@ -41,6 +42,12 @@ export default {
     if (url.pathname === "/api/chat") return handleChat(request, env, ctx);
     if (url.pathname === "/api/pump-slots") return handlePumpSlots(request, env);
     if (url.pathname === "/api/book-pumping") return handleBookPumping(request, env, ctx);
+    if (url.pathname === "/api/staff" || url.pathname.startsWith("/api/staff/")) return handleStaff(request, env, ctx);
+    // App access set in the Staff app (a login can have CRM, Permits, Inventory or Truck receipts switched off).
+    if (/^\/api\/(permits|inventory|crm)(\/|$)/.test(url.pathname)) {
+      const denied = await staffGate(request, env);
+      if (denied) return denied;
+    }
     if (url.pathname === "/api/permits" || url.pathname.startsWith("/api/permits/")) return handlePermits(request, env, ctx);
     if (url.pathname === "/api/inventory" || url.pathname.startsWith("/api/inventory/")) return handleInventory(request, env, ctx);
     if (url.pathname === "/api/crm" || url.pathname.startsWith("/api/crm/")) return handleCrm(request, env, ctx);
