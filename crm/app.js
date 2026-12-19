@@ -954,11 +954,20 @@
           <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div>
           <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "PROPOSED HOUSE")}" placeholder="PROPOSED HOUSE"></div></div>
         <label class="f">Add to the site plan</label>
-        <div class="featctl">${Object.entries(window.SitePlan.FEATURES).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
-          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : k === "nwell" ? "Neighbor's well (outside the lot)" : "Shed"}</label>
+        <div class="featctl">${Object.entries(window.SitePlan.FEATURES).filter(([, d]) => !d.many).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
+          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
               <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
             <span class="fdist mini" data-fdist="${k}"></span></div>`; }).join("")}</div>
+        <label class="f">Neighboring lots</label>
+        <div class="nlist">${(pl.features || []).map((f, i) => f.type === "nwell" ? `<div class="nrow" data-ni="${i}">
+            <b>Neighbor well</b><input class="i" data-nlabel placeholder="NEIGHBOR WELL" value="${esc(f.label || "")}" aria-label="Wording">
+            <label class="check"><input type="checkbox" data-noff ${f.off ? "checked" : ""}> Off the page</label>
+            <span class="${f.off ? "" : "hidden"}" data-ndistwrap><input class="i" type="number" min="0" step="1" data-ndist value="${esc(f.dist ?? "")}" placeholder="ft" aria-label="Distance in feet"> ft to the septic</span>
+            <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button><span class="fdist mini" data-fdisti="${i}"></span></div>`
+          : f.type === "nowell" ? `<div class="nrow" data-ni="${i}"><b>Note</b><input class="i" data-nlabel value="${esc(f.label || "VACANT LOT - NO WELL")}" aria-label="Note text">
+            <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button></div>` : "").join("")}</div>
+        <div class="nadd"><button type="button" class="btn small ghost" data-nadd="nwell">${I.plus} Neighbor well</button><button type="button" class="btn small ghost" data-nadd="nowell">${I.plus} Vacant lot – no well</button></div>
         <label class="check" style="margin-top:4px"><input type="checkbox" data-pdist ${pl.show_dists !== false ? "checked" : ""}> Show distances to the lot line and the house on the plan</label>
         <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length ? "Drag the items on the drawing to move them." : ""}</div>
         <div data-pfit></div><div class="planprev"></div>
@@ -972,6 +981,10 @@
         sides = L.sides;
         q(".planprev").innerHTML = window.SitePlan.toSvg(L);
         frame = L.frame;
+        planBox.querySelectorAll("[data-fdisti]").forEach((el) => {
+          const f = (L.feats || []).find((x) => x.i === +el.dataset.fdisti);
+          el.textContent = !f ? "" : f.off ? (f.to_septic !== null ? `${ftx(f.to_septic)} to ${f.septic_name} (typed in)` : "Place a septic tank or drain field to show the distance") : [f.to_lot !== null ? `${ftx(f.to_lot)} to lot line` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
+        });
         planBox.querySelectorAll("[data-fdist]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
           el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot || f.outside_ok ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
@@ -993,6 +1006,20 @@
       q("[data-psave]").addEventListener("change", (e) => (form.dataset.psave = e.target.checked ? "1" : "0"));
       // Well / meter / tanks / drain field / shed: tick to add, size, turn, and drag on the drawing.
       const feats = () => { const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel); np.features = np.features || []; return { cur, np }; };
+      // Neighbor wells and "vacant lot – no well" notes: add as many as needed.
+      planBox.querySelectorAll("[data-nadd]").forEach((b) => b.addEventListener("click", () => {
+        const { cur, np } = feats(); np.features.push(b.dataset.nadd === "nwell" ? { type: "nwell", w: 4, h: 4 } : { type: "nowell", label: "VACANT LOT - NO WELL" });
+        ctl.set(cur.parcel, np); drawPlan();
+      }));
+      planBox.querySelectorAll(".nrow").forEach((row) => {
+        const i = +row.dataset.ni, get = () => feats().np.features[i];
+        row.querySelector("[data-nrm]").addEventListener("click", () => { const { cur, np } = feats(); np.features.splice(i, 1); ctl.set(cur.parcel, np); drawPlan(); });
+        row.querySelector("[data-nlabel]").addEventListener("input", (e) => { get().label = e.target.value.trim(); preview(); });
+        const off = row.querySelector("[data-noff]");
+        if (off) off.addEventListener("change", () => { get().off = off.checked; row.querySelector("[data-ndistwrap]").classList.toggle("hidden", !off.checked); preview(); });
+        const dist = row.querySelector("[data-ndist]");
+        if (dist) dist.addEventListener("input", () => { get().dist = dist.value === "" ? null : +dist.value; preview(); });
+      });
       q("[data-pdist]").addEventListener("change", (e) => { const { cur, np } = feats(); np.show_dists = e.target.checked; ctl.set(cur.parcel, np); preview(); });
       planBox.querySelectorAll("input[data-feat]").forEach((cb) => cb.addEventListener("change", () => {
         const { cur, np } = feats(), k = cb.dataset.feat, d = window.SitePlan.FEATURES[k];

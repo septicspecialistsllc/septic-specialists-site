@@ -419,3 +419,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .planprev svg{touch-action:none}.planprev .spfeat{cursor:move}.planprev .spfeat.dragging{opacity:.7}
 .planprev .spfeat:hover rect{fill:rgba(141,198,63,.12)}
 .fdist{flex-basis:100%;margin:-4px 0 2px 28px;color:var(--forest-2)}.fdist:empty{display:none}
+.nlist{display:flex;flex-direction:column;gap:6px}
+.nrow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:6px 8px}
+.nrow .i{height:36px;padding:6px 8px;width:auto;flex:1;min-width:140px}.nrow [data-ndist]{width:80px;flex:none;min-width:0}
+.nrow .fdist{margin:0;flex-basis:100%}
+.nadd{display:flex;gap:8px;flex-wrap:wrap;margin-top:6px}

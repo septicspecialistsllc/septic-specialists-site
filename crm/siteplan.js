@@ -15,7 +15,8 @@
     dosing: { label: "DOSING TANK", short: "DT", w: 6, h: 8 },
     drainfield: { label: "DRAIN FIELD", short: "DF", w: 20, h: 40, dash: [5, 3] },
     shed: { label: "SHED", short: "SHED", w: 10, h: 12 },
-    nwell: { label: "NEIGHBOR WELL", short: "NW", w: 4, h: 4, round: true, min: 9, outside: true },
+    nwell: { label: "NEIGHBOR WELL", short: "NW", w: 4, h: 4, round: true, min: 9, outside: true, many: true },
+    nowell: { label: "VACANT LOT - NO WELL", textOnly: true, outside: true, many: true },
   };
   function toFeet(ring) {
     const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length, lon0 = ring.reduce((s, p) => s + p[0], 0) / ring.length;
@@ -135,11 +136,14 @@
     // Fit to a standard engineer's scale.
     // A neighbor's well sits outside the lot: start it just off the left side, and keep it in the drawing.
     const lx = lot.map((p) => p[0]), ly = lot.map((p) => p[1]);
-    for (const f of plan.features || []) if (f.type === "nwell") {
-      if (f.x === undefined || f.y === undefined) { f.x = Math.round(Math.min(...lx) - 25); f.y = Math.round((Math.min(...ly) + Math.max(...ly)) / 2); }
+    let nIdx = 0;
+    for (const f of plan.features || []) if (FEATURES[f.type] && FEATURES[f.type].outside) {
+      // Neighbor wells start off the left side, notes off the right; each new one a little further up.
+      if (f.x === undefined || f.y === undefined) { const n = nIdx; f.x = Math.round(f.type === "nowell" ? Math.max(...lx) + 30 : Math.min(...lx) - 25); f.y = Math.round((Math.min(...ly) + Math.max(...ly)) / 2 + (n % 4) * 25 - 25); }
+      nIdx++;
       f.x = Math.min(Math.max(f.x, Math.min(...lx) - 150), Math.max(...lx) + 150); f.y = Math.min(Math.max(f.y, -30), Math.max(...ly) + 150);
     }
-    const all = lot.concat(house || [], ...blds, (plan.features || []).filter((f) => f.type === "nwell").map((f) => [f.x, f.y]));
+    const all = lot.concat(house || [], ...blds, (plan.features || []).filter((f) => FEATURES[f.type] && FEATURES[f.type].outside).map((f) => [f.x, f.y]));
     const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys, -24), maxY = Math.max(...ys);
     const availW = DRAW.x1 - DRAW.x0 - 70, availH = DRAW.y1 - DRAW.y0 - 90;
@@ -210,6 +214,16 @@
     }
     (plan.features || []).forEach((f, i) => {
       const def = FEATURES[f.type]; if (!def) return;
+      if (def.textOnly) { // a note such as "VACANT LOT - NO WELL", with a dashed box around it
+        const c = pg([f.x, f.y]), t = (f.label || def.label).toUpperCase(), size = 7, tw = t.length * size * 0.6 + 10, th = size + 8, start = out.length;
+        out.push({ t: "hit", a: [c[0] - tw / 2 - 4, c[1] - th / 2 - 4], b: [c[0] + tw / 2 + 4, c[1] + th / 2 + 4] });
+        const x0 = c[0] - tw / 2, x1 = c[0] + tw / 2, y0 = c[1] - th / 2, y1 = c[1] + th / 2;
+        [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]].forEach(([a, b]) => line(a, b, 0.6, [3, 2]));
+        text(c, t, size, { bold: true });
+        for (let j = start; j < out.length; j++) out[j].fid = i;
+        feats.push({ i, type: f.type, x: f.x, y: f.y, outside_ok: true, to_lot: null, to_house: null, to_septic: null });
+        return;
+      }
       const w = (f.rot ? +f.h || def.h : +f.w || def.w), h = (f.rot ? +f.w || def.w : +f.h || def.h);
       const c = pg([f.x, f.y]), pw = Math.max(w * k, def.min || 0), ph = Math.max(h * k, def.min || 0);
       const start = out.length;
@@ -220,7 +234,7 @@
         [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]].forEach(([a, b]) => line(a, b, 1.1, def.dash));
         if (f.type === "drainfield") for (const t of [1, 3]) { const yy = f.rot ? null : y0 + (ph * t) / 4, xx = f.rot ? x0 + (pw * t) / 4 : null; if (yy !== null) line([x0 + 3, yy], [x1 - 3, yy], 0.4, [2, 2]); else line([xx, y0 + 3], [xx, y1 - 3], 0.4, [2, 2]); }
       }
-      const name = f.label || def.label, size = 6.5;
+      const name = (f.label || def.label) + (f.off ? " (OFF PAGE)" : ""), size = 6.5;
       const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
       if (fitsInside) text([c[0], c[1]], name, size, { bold: true });
       else text([c[0], c[1] + ph / 2 + 6], def.round || f.type === "meter" ? name : name, size, { bold: true });
@@ -248,7 +262,7 @@
           let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
           text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang });
         };
-        dim(toLot); dim(toHouse);
+        if (!f.off) dim(toLot); dim(toHouse);
       }
       let toSeptic = null;
       if (f.type === "well" || f.type === "meter" || f.type === "nwell") {
@@ -256,6 +270,8 @@
           if (!SEPTIC.includes(o.type) || o.x === undefined) continue;
           const g = measure(outline(o)); if (g && (!toSeptic || g.d < toSeptic.d)) toSeptic = { ...g, name: FEATURES[o.type].label.toLowerCase() };
         }
+        // A well too far away to draw: its marker sits at the edge and the distance is the one typed in.
+        if (f.off && toSeptic) toSeptic = { ...toSeptic, d: +f.dist || 0, typed: true };
         if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
           const a = pg(toSeptic.p), b = pg(toSeptic.q);
           if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
@@ -263,12 +279,12 @@
             const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
             line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
             let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d), 6.5, { angle: ang, bold: true });
+            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
           }
         }
       }
       for (let j = start; j < out.length; j++) out[j].fid = i;
-      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
