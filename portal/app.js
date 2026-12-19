@@ -8,6 +8,7 @@
     crm: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
     permits: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4h6v3H9zM7 5H5v16h14V5h-2M9 12l2 2 4-4M9 17h6"/></svg>',
     inventory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>',
+    truck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 6h11v10H2zM13 9h4l4 4v3h-8z"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -68,6 +69,8 @@
       ${office ? `<div class="quick"><a href="/inventory/#/">Scan</a><a href="/inventory/#/lists">Job lists</a><a href="/inventory/#/reorder">Reorder</a></div>` : ""}
       ${office ? stats(stat(v.low, "Low stock", "bad"), stat(v.open_lists, "Open job lists"), stat(v.items, "Items")) : stats(stat(v.open_lists, "Open job lists"))}
       <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
+    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">Sand pit receipts (dump station coming) · sent to the job and the pit</div></div></a>
+      <a class="open" href="/driver/">Open receipts <span>›</span></a></div>`);
     const hr = new Date().getHours();
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
       <div class="hub"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>

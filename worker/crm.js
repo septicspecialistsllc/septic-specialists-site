@@ -42,7 +42,9 @@ const RES_LABEL = {
 
 const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
 const isAdmin = (u) => u && u.role === "admin";
-const canUse = (u) => u && ["admin", "staff", "crew"].includes(u.role);
+const canUse = (u) => u && ["admin", "staff", "crew", "driver"].includes(u.role);
+// Truck drivers only get the receipt screens (plus the portal hub and suggestions).
+const DRIVER_PATHS = /^\/(hub|suggestions|driver\/|receipts|suppliers$)/;
 const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
 const numOrNull = (v) => {
   if (v === null || v === undefined || String(v).trim() === "") return null;
@@ -127,6 +129,19 @@ export async function handleCrm(request, env, ctx) {
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
     if (path === "/hub" && method === "GET") return hub(env, user);
+    // Truck receipts (sand pit now; dump station later) and the pits / dump stations they're sent to.
+    if (path === "/driver/setup" && method === "GET") return driverSetup(env, user);
+    if (path === "/driver/jobs" && method === "GET") return driverJobs(env, url);
+    if (path === "/receipts" && method === "GET") return listReceipts(env, user, url);
+    if (path === "/receipts" && method === "POST") return createReceipt(request, env, user);
+    const rm = path.match(/^\/receipts\/(\d+)\/(pdf|file)$/);
+    if (rm && rm[2] === "pdf" && method === "POST") return receiptPdf(request, env, user, +rm[1]);
+    if (rm && rm[2] === "file" && method === "GET") return receiptFile(env, user, +rm[1]);
+    if (path === "/suppliers" && method === "GET") return listSuppliers(env, url);
+    if (path === "/suppliers" && method === "POST") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveSupplier(request, env, null);
+    const supm = path.match(/^\/suppliers\/(\d+)$/);
+    if (supm && method === "PATCH") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveSupplier(request, env, +supm[1]);
+    if (path === "/receipt-options" && method === "PUT") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveReceiptOptions(request, env);
     // Suggestions: anyone with a login can send one; admins see and answer them.
     if (path === "/suggestions" && method === "POST") return sendSuggestion(request, env, user);
     if (path === "/suggestions" && method === "GET") return listSuggestions(env, user);
@@ -134,6 +149,7 @@ export async function handleCrm(request, env, ctx) {
     if (sm && !sm[2] && method === "PATCH") return isAdmin(user) ? updateSuggestion(request, env, +sm[1]) : bad("Only an admin can do that.", 403);
     if (sm && sm[2] && method === "GET") return suggestionFile(env, user, +sm[1], +sm[2]);
     if (!canUse(user)) return bad("Your login doesn't have CRM access. Ask the office.", 403);
+    if (user.role === "driver" && !DRIVER_PATHS.test(path)) return bad("Your login is for truck receipts only.", 403);
     const office = () => (isOffice(user) ? null : bad("Only office staff can do that.", 403));
     const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
     let m;
@@ -289,7 +305,7 @@ async function home(env, user) {
 async function hub(env, user) {
   const office = isOffice(user), crew = user.role === "crew", inspector = user.role === "inspector";
   const today = nyNowString().slice(0, 10);
-  const out = { user: { name: user.name, role: user.role }, today, apps: { crm: office || crew, permits: office || inspector, inventory: office || crew } };
+  const out = { user: { name: user.name, role: user.role }, today, apps: { crm: office || crew, permits: office || inspector, inventory: office || crew, driver: office || crew || user.role === "driver" } };
   const safe = async (fn) => { try { return await fn(); } catch (e) { console.log("hub", String(e)); return null; } };
   if (office) {
     out.crm = await safe(async () => {
@@ -2218,4 +2234,156 @@ async function liveOwner(env, coNo, parcelId, ring) {
   const f = feats.find((x) => String(x.attributes.RE || "").replace(/[^0-9]/g, "") === want) || feats[0];
   console.log("live owner fields", Object.keys(f.attributes).join(","));
   return { ...cfg.map(f.attributes), source: cfg.source };
+}
+
+/* ------------------------------------------------------------------ truck receipts (sand pit / dump station) */
+
+const RECEIPT_DEFAULTS = { materials: ["Sand", "Fill dirt", "Topsoil", "Limerock", "Gravel", "Clay", "Mulch"], trucks: [] };
+async function receiptOptions(env) {
+  const raw = await getSetting(env, "receipt_opts");
+  let o = {}; try { o = raw ? JSON.parse(raw) : {}; } catch {}
+  return { materials: Array.isArray(o.materials) && o.materials.length ? o.materials : RECEIPT_DEFAULTS.materials, trucks: Array.isArray(o.trucks) ? o.trucks : [] };
+}
+async function saveReceiptOptions(request, env) {
+  const b = await readJson(request);
+  const list = (x) => [...new Set((Array.isArray(x) ? x : String(x || "").split(/\n|,/)).map((v) => clean(v, 60)).filter(Boolean))].slice(0, 60);
+  const o = { materials: list(b.materials), trucks: list(b.trucks) };
+  if (!o.materials.length) o.materials = RECEIPT_DEFAULTS.materials;
+  await setSetting(env, "receipt_opts", JSON.stringify(o));
+  return json({ ok: true, ...o });
+}
+async function listSuppliers(env, url) {
+  const all = url.searchParams.get("all") === "1";
+  const rows = (await env.CRM_DB.prepare(`SELECT * FROM crm_suppliers ${all ? "" : "WHERE active = 1"} ORDER BY kind, name`).all()).results;
+  return json({ suppliers: rows });
+}
+async function saveSupplier(request, env, id) {
+  const b = await readJson(request); if (!b) return bad("Nothing to save.");
+  const v = { name: clean(b.name, 120), kind: b.kind === "dump" ? "dump" : "pit", email: clean(b.email, 300), phone: clean(b.phone, 40), address: clean(b.address, 200), notes: clean(b.notes, 1000), active: b.active === false || b.active === 0 ? 0 : 1 };
+  if (!v.name) return bad("Give the supplier a name.");
+  const emails = v.email ? v.email.split(/[,;\s]+/).filter(Boolean) : [];
+  if (emails.some((e) => !validEmail(e))) return bad("That email address doesn't look right.");
+  v.email = emails.join(", ") || null;
+  if (id) await env.CRM_DB.prepare("UPDATE crm_suppliers SET name=?, kind=?, email=?, phone=?, address=?, notes=?, active=? WHERE id=?").bind(v.name, v.kind, v.email, v.phone || null, v.address || null, v.notes || null, v.active, id).run();
+  else id = (await env.CRM_DB.prepare("INSERT INTO crm_suppliers (name, kind, email, phone, address, notes, active) VALUES (?,?,?,?,?,?,?)").bind(v.name, v.kind, v.email, v.phone || null, v.address || null, v.notes || null, v.active).run()).meta.last_row_id;
+  return json({ ok: true, id });
+}
+async function driverSetup(env, user) {
+  const [opts, sup, last] = await Promise.all([
+    receiptOptions(env),
+    env.CRM_DB.prepare("SELECT id, name, kind, email, phone, address FROM crm_suppliers WHERE active = 1 ORDER BY name").all(),
+    env.CRM_DB.prepare("SELECT truck, supplier_id, material FROM crm_receipts WHERE user_id = ? ORDER BY id DESC LIMIT 1").bind(user.id).first(),
+  ]);
+  return json({ me: { name: user.name, role: user.role }, office: isOffice(user), ...opts, suppliers: sup.results, last: last || null });
+}
+// Jobs a driver can pick: today's and upcoming bookings first, then open work orders; or a search.
+async function driverJobs(env, url) {
+  const q = clean(url.searchParams.get("q"), 100).replace(/^#/, "");
+  const sel = `SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer,
+    (SELECT MIN(start_at) FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?) AS next_visit
+    FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id`;
+  const today = nyNowString().slice(0, 10) + " 00:00:00";
+  let rows;
+  if (q) {
+    const isNo = /^\d+$/.test(q);
+    rows = (await env.CRM_DB.prepare(`${sel} WHERE j.active = 1 AND (${isNo ? "j.job_no = ? OR " : ""}j.site_address LIKE ? OR c.name LIKE ?) ORDER BY ${isNo ? "(j.job_no = ?) DESC, " : ""}j.job_no DESC LIMIT 25`)
+      .bind(today, ...(isNo ? [+q] : []), `%${q}%`, `%${q}%`, ...(isNo ? [+q] : [])).all()).results;
+  } else {
+    rows = (await env.CRM_DB.prepare(`${sel} WHERE j.active = 1 AND j.status IN ('Work Order','Quote')
+      ORDER BY CASE WHEN next_visit IS NULL THEN 1 ELSE 0 END, next_visit, j.job_no DESC LIMIT 40`).bind(today).all()).results;
+  }
+  return json({ jobs: rows });
+}
+const mdY = (d) => { const m = String(d || "").match(/^(\d{4})-(\d{2})-(\d{2})/); return m ? `${m[2]}/${m[3]}/${m[1]}` : String(d || ""); };
+const streetOnly = (a) => String(a || "").split(",")[0].trim();
+async function listReceipts(env, user, url) {
+  const jobId = intOrNull(url.searchParams.get("job_id"));
+  const mine = !isOffice(user) || url.searchParams.get("mine") === "1";
+  const where = [], bind = [];
+  if (jobId) { where.push("(r.job_id = ? OR (',' || trim(r.job_ids, '[]') || ',') LIKE ?)"); bind.push(jobId, `%,${jobId},%`); }
+  if (mine) { where.push("r.user_id = ?"); bind.push(user.id); }
+  const rows = (await env.CRM_DB.prepare(`SELECT r.*, j.job_no FROM crm_receipts r LEFT JOIN crm_jobs j ON j.id = r.job_id ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY r.id DESC LIMIT 60`).bind(...bind).all()).results;
+  return json({ receipts: rows });
+}
+async function createReceipt(request, env, user) {
+  const b = await readJson(request); if (!b) return bad("Nothing to save.");
+  const kind = ["pit", "dump", "pump"].includes(b.kind) ? b.kind : null;
+  if (kind !== "pit") return bad("Only sand pit receipts are set up so far.");
+  const jobId = intOrNull(b.job_id);
+  const job = jobId && (await env.CRM_DB.prepare("SELECT j.id, j.job_no, j.site_address, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first());
+  if (!job) return bad("Pick the job first.");
+  const sup = intOrNull(b.supplier_id) && (await env.CRM_DB.prepare("SELECT id, name, kind FROM crm_suppliers WHERE id = ?").bind(+b.supplier_id).first());
+  if (!sup) return bad("Pick the sand pit.");
+  const num = (x) => { const n = parseFloat(x); return Number.isFinite(n) && n >= 0 ? Math.round(n * 100) / 100 : null; };
+  const loads = num(b.loads);
+  if (!loads) return bad("How many loads?");
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(b.date || "") ? b.date : nyNowString().slice(0, 10);
+  const truck = clean(b.truck, 30);
+  if (!truck) return bad("Enter the truck number.");
+  const opts = await receiptOptions(env);
+  const material = clean(b.material, 60) || "Sand";
+  // Receipt no. = job number - how many receipts this job has had (1418-1, 1418-2, …).
+  const n = (await env.CRM_DB.prepare("SELECT COUNT(*) AS n FROM crm_receipts WHERE job_id = ? AND kind = 'pit'").bind(job.id).first()).n + 1;
+  const receiptNo = `${job.job_no}-${n}`;
+  const r = await env.CRM_DB.prepare(`INSERT INTO crm_receipts (kind, receipt_no, job_id, job_ids, supplier_id, supplier_name, receipt_date, truck, driver_name, user_id, customer, job_site, material, loads, cu_yds, tons, hours, equipment, received_by, notes)
+    VALUES ('pit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(receiptNo, job.id, JSON.stringify([job.id]), sup.id, sup.name, date, truck, clean(b.driver_name, 80) || user.name, user.id,
+      clean(b.customer, 120) || job.customer || "", clean(b.job_site, 160) || streetOnly(job.site_address), material, loads,
+      num(b.cu_yds), num(b.tons), num(b.hours), clean(b.equipment, 80) || null, clean(b.received_by, 80) || null, clean(b.notes, 500) || null).run();
+  // Remember new trucks and materials for the drop-downs.
+  if (!opts.trucks.includes(truck) || !opts.materials.includes(material)) {
+    await setSetting(env, "receipt_opts", JSON.stringify({ materials: opts.materials.includes(material) ? opts.materials : [...opts.materials, material], trucks: opts.trucks.includes(truck) ? opts.trucks : [...opts.trucks, truck].slice(-40) }));
+  }
+  const rec = await env.CRM_DB.prepare("SELECT r.*, j.job_no FROM crm_receipts r LEFT JOIN crm_jobs j ON j.id = r.job_id WHERE r.id = ?").bind(r.meta.last_row_id).first();
+  return json({ ok: true, receipt: rec });
+}
+// The filled receipt PDF (made on the phone): kept on the job card and emailed to the pit.
+async function receiptPdf(request, env, user, id) {
+  const rec = await env.CRM_DB.prepare("SELECT * FROM crm_receipts WHERE id = ?").bind(id).first();
+  if (!rec || (!isOffice(user) && rec.user_id !== user.id)) return bad("Not found.", 404);
+  let form; try { form = await request.formData(); } catch { return bad("That receipt didn't come through. Try again."); }
+  const f = form.get("file");
+  if (!f || typeof f !== "object" || !f.size) return bad("The receipt PDF is missing.");
+  if (f.size > 10 * 1024 * 1024) return bad("That receipt is too big.");
+  const buf = await f.arrayBuffer();
+  const label = rec.kind === "pit" ? "Pit receipt" : rec.kind === "dump" ? "Dump receipt" : "Pump-out receipt";
+  const name = safeName(`${label} ${rec.receipt_no}.pdf`);
+  const out = { ok: true };
+  if (!rec.file_id) {
+    const key = `job-${rec.job_id}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+    await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: "application/pdf" } });
+    const fr = await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, 'application/pdf', ?, ?)").bind(rec.job_id, name, key, buf.byteLength, user.name).run();
+    await env.CRM_DB.prepare("UPDATE crm_receipts SET file_id = ? WHERE id = ?").bind(fr.meta.last_row_id, id).run();
+    const note = `${label} ${rec.receipt_no}: ${rec.loads} load${rec.loads === 1 ? "" : "s"} of ${rec.material || "material"} from ${rec.supplier_name || "the pit"} · truck ${rec.truck || "?"} · ${rec.driver_name || user.name}`;
+    const nr = await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author) VALUES (?, ?, ?)").bind(rec.job_id, note, user.name).run();
+    await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(rec.job_id).run();
+    try {
+      const job = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_jobs WHERE id = ?").bind(rec.job_id).first();
+      if (job && job.sm8_uuid) { const p = await pushSM8(env, "POST", "note.json", { related_object: "job", related_object_uuid: job.sm8_uuid, note: `${note}\n— ${user.name} (CRM)` }); if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_notes SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, nr.meta.last_row_id).run(); }
+    } catch (e) { console.log("receipt sm8 note", String(e)); }
+    out.file_id = fr.meta.last_row_id;
+  }
+  if (form.get("email") === "1") {
+    const sup = rec.supplier_id && (await env.CRM_DB.prepare("SELECT name, email FROM crm_suppliers WHERE id = ?").bind(rec.supplier_id).first());
+    const to = sup && sup.email ? sup.email.split(/[,;\s]+/).filter(validEmail) : [];
+    if (!to.length) out.email = `No email saved for ${rec.supplier_name || "this supplier"} — add one under More → Suppliers.`;
+    else {
+      const rows = [["Receipt no.", rec.receipt_no], ["Date", mdY(rec.receipt_date)], ["Truck #", rec.truck], ["Driver", rec.driver_name], ["Job no.", (await env.CRM_DB.prepare("SELECT job_no FROM crm_jobs WHERE id = ?").bind(rec.job_id).first() || {}).job_no], ["Customer", rec.customer], ["Material", rec.material], ["Job site", rec.job_site], ["Loads", rec.loads]];
+      try {
+        await sendMail(env, { to, replyTo: COMPANY.email, subject: `${label} ${rec.receipt_no} – ${COMPANY.name}`,
+          html: mailHtml(`${label} ${rec.receipt_no}`, rows, [`Attached is our ${label.toLowerCase()} for ${mdY(rec.receipt_date)}.`, `Questions: ${COMPANY.phone} · ${COMPANY.email}`]),
+          text: mailText(`${label} ${rec.receipt_no}`, rows, [`Attached is our ${label.toLowerCase()} for ${mdY(rec.receipt_date)}.`]),
+          attachments: [{ filename: name, content: b64(buf) }] });
+        await env.CRM_DB.prepare("UPDATE crm_receipts SET emailed_to = ?, emailed_at = datetime('now') WHERE id = ?").bind(to.join(", "), id).run();
+        out.emailed_to = to.join(", ");
+      } catch (e) { out.email = `The email didn't send (${e.message}). The receipt is saved on the job.`; }
+    }
+  }
+  return json(out);
+}
+async function receiptFile(env, user, id) {
+  const rec = await env.CRM_DB.prepare("SELECT r.user_id, f.r2_key, f.name FROM crm_receipts r JOIN crm_files f ON f.id = r.file_id WHERE r.id = ?").bind(id).first();
+  if (!rec || (!isOffice(user) && rec.user_id !== user.id)) return bad("Not found.", 404);
+  const obj = await env.CRM_FILES.get(rec.r2_key); if (!obj) return bad("That file is gone.", 404);
+  return new Response(obj.body, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${rec.name.replace(/"/g, "")}"`, "Cache-Control": "private, max-age=300" } });
 }

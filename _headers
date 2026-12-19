@@ -22,3 +22,8 @@
 /portal/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-cache
+
+
+/driver/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache

@@ -896,7 +896,7 @@
       const s = sheet(u.id ? "Edit login" : "Add login", `
         <label class="f">Name</label><input class="i" name="name" value="${esc(u.name)}">
         <label class="f">Email</label><input class="i" name="email" type="email" value="${esc(u.email)}" ${u.id ? "disabled" : ""}>
-        <label class="f">Role</label><select class="i" name="role">${opts([{ value: "staff", label: "Office staff" }, { value: "admin", label: "Admin" }, { value: "inspector", label: "Inspector" }, { value: "crew", label: "Installer / Tech (inventory only)" }], u.role)}</select>
+        <label class="f">Role</label><select class="i" name="role">${opts([{ value: "staff", label: "Office staff" }, { value: "admin", label: "Admin" }, { value: "inspector", label: "Inspector" }, { value: "crew", label: "Installer / Tech (inventory only)" }, { value: "driver", label: "Truck driver (receipts only)" }], u.role)}</select>
         <div id="insWrap"><label class="f">Which inspector</label><select class="i" name="inspector_id">${opts(S.meta.inspectors.map((i) => ({ value: i.id, label: i.name })), u.inspector_id, "—")}</select></div>
         <label class="f">${u.id ? "New password (leave blank to keep)" : "Starting password"}</label><input class="i" name="password" type="text" autocomplete="off" placeholder="8+ characters">
         ${u.id ? `<label class="check"><input type="checkbox" name="active" ${u.active ? "checked" : ""}> Can log in</label>` : ""}
@@ -960,6 +960,7 @@
     if (!st.user) return authScreen("login");
     S.me = st.user;
     if (S.me.role === "crew") { location.replace("/inventory/"); return; }
+    if (S.me.role === "driver") { location.replace("/driver/"); return; }
     S.meta = await api("/meta");
     route();
   }

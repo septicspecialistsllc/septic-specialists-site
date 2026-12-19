@@ -782,7 +782,7 @@ async function listUsers(env, user) {
 async function saveUser(request, env, user, id) {
   if (!isAdmin(user)) return bad("Only an admin can manage logins.", 403);
   const b = await readJson(request);
-  const role = ["admin", "staff", "inspector", "crew"].includes(b.role) ? b.role : "staff";
+  const role = ["admin", "staff", "inspector", "crew", "driver"].includes(b.role) ? b.role : "staff";
   const inspectorId = role === "inspector" ? (+b.inspector_id || null) : null;
   if (role === "inspector" && !inspectorId) return bad("Pick which inspector this login belongs to.");
   const password = String(b.password || "");

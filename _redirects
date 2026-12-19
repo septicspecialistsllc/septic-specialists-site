@@ -3,3 +3,5 @@
 /areas-we-serve    /service-areas    301
 /team       /portal/          302
 /login      /portal/          302
+/driver   /driver/   301
+/receipts /driver/   302

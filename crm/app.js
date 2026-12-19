@@ -358,6 +358,7 @@
     const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
         ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.${!j.sm8_uuid ? " (Needs the job to be in ServiceM8.)" : ""}</div>`}
         ${mats.pulls.length ? `<table class="t" style="margin-top:8px"><tr><th>Pulled</th><th>Qty</th><th>By</th></tr>${mats.pulls.slice(0, 12).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.qty)} ${esc(p.unit || "")}</td><td class="mini">${esc(p.user_name || "")}</td></tr>`).join("")}</table>` : ""}</div>` : "";
+    const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3><div data-rcptlist><div class="mini">Loading…</div></div></div>`;
     const visitsHtml = d.visits.length ? d.visits.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
         <div class="when">${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
@@ -392,7 +393,7 @@
           <label class="f">Badges</label><div>${S.meta.badges.filter((b) => b.active || active.has(b.id)).map((b) => `<button type="button" class="bdg toggle ${active.has(b.id) ? "on" : ""}" data-badge="${b.id}">${esc(b.name)}</button>`).join("")}</div>
         </div>` : q ? `<div class="card"><h3>Queue</h3><b>${esc(q.name)}</b></div>` : ""}
         <div class="card"><h3>Contacts${edit ? `<button class="btn small ghost act" data-contact-new>${I.plus} Add</button>` : ""}</h3>${contactHtml}</div>
-        ${permitCard}${matCard}
+        ${permitCard}${matCard}${rcptCard}
         ${d.customer && edit ? `<div class="card"><h3>Customer<a class="btn small ghost act" href="#/customer/${d.customer.id}">Open</a></h3><b>${esc(d.customer.name)}</b>
           <div class="mini">${[tel(d.customer.mobile), tel(d.customer.phone), d.customer.email ? esc(d.customer.email) : ""].filter(Boolean).join(" · ")}</div></div>` : ""}
       </div></div>`);
@@ -440,6 +441,11 @@
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
+    if (window.Receipts) {
+      const rl = $app.querySelector("[data-rcptlist]");
+      window.Receipts.recent(rl, { jobId: j.id });
+      $app.querySelector("[data-rcpt]").addEventListener("click", () => window.Receipts.choose({ job: { id: j.id, job_no: j.job_no, customer: j.customer || (d.customer && d.customer.name) || "", site_address: j.site_address }, onDone: () => reload() }));
+    }
   }
 
   function editJob(j, done) {
@@ -1559,6 +1565,44 @@
       submitLabel: "Move", submit: async (f) => { const r = await api(`/texts/${b.dataset.move}`, { method: "PATCH", body: { job_no: f.job_no, read: true } }); toast("Moved"); location.hash = `#/job/${r.job_id}`; } })));
   }
 
+  /* ---------- suppliers: sand pits & dump stations (truck receipts) ---------- */
+  async function showSuppliers() {
+    $app.innerHTML = shell("more", `<div class="empty">Loading…</div>`);
+    const [{ suppliers }, setup] = await Promise.all([api("/suppliers?all=1"), api("/driver/setup")]);
+    const row = (x) => `<button class="row" data-sup="${x.id}" style="width:100%;text-align:left"><span><b>${esc(x.name)}</b>${x.active ? "" : " <small>(hidden)</small>"}<br>
+      <small>${x.kind === "dump" ? "Dump station" : "Sand pit"}${x.email ? " · " + esc(x.email) : " · no email"}${x.phone ? " · " + esc(x.phone) : ""}</small></span>›</button>`;
+    const pits = suppliers.filter((x) => x.kind === "pit"), dumps = suppliers.filter((x) => x.kind === "dump");
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Suppliers</h1><button class="btn primary" data-addsup>${I.plus} Add supplier</button></div>
+      <p class="mini" style="margin-top:-6px">Drivers pick these on truck receipts. Receipts are emailed to the supplier's email.</p>
+      <div class="card"><h3>Sand pits</h3><div class="list">${pits.map(row).join("") || `<div class="none">No sand pits yet.</div>`}</div></div>
+      <div class="card"><h3>Dump stations</h3><div class="list">${dumps.map(row).join("") || `<div class="none">No dump stations yet.</div>`}</div></div>
+      <div class="card"><h3>Receipt lists</h3><form id="ropt"><div class="grid2">
+        <div><label class="f">Materials (one per line; Sand is the default)</label><textarea class="i" name="materials" rows="7">${esc(setup.materials.join("\n"))}</textarea></div>
+        <div><label class="f">Truck numbers (one per line)</label><textarea class="i" name="trucks" rows="7">${esc(setup.trucks.join("\n"))}</textarea></div></div>
+        <button class="btn primary" style="margin-top:10px">Save lists</button></form></div>`);
+    const edit = (x) => sheet(x ? x.name : "Add supplier", `
+      <label class="f">Type</label><select class="i" name="kind">${opts([{ id: "pit", name: "Sand pit" }, { id: "dump", name: "Dump station" }], x ? x.kind : "pit")}</select>
+      <label class="f">Name</label><input class="i" name="name" value="${esc(x ? x.name : "")}" required>
+      <label class="f">Email (receipts are sent here; separate several with commas)</label><input class="i" name="email" value="${esc(x ? x.email || "" : "")}" inputmode="email">
+      <div class="grid2"><div><label class="f">Phone</label><input class="i" name="phone" value="${esc(x ? x.phone || "" : "")}" inputmode="tel"></div>
+        <div><label class="f">Address</label><input class="i" name="address" value="${esc(x ? x.address || "" : "")}"></div></div>
+      <label class="f">Notes</label><textarea class="i" name="notes" rows="2">${esc(x ? x.notes || "" : "")}</textarea>
+      ${x ? `<label class="check" style="margin-top:10px"><input type="checkbox" name="active" ${x.active ? "checked" : ""}> Show to drivers</label>` : ""}`, {
+      submitLabel: x ? "Save" : "Add supplier",
+      submit: async (f) => {
+        const body = { ...f, active: x ? f.active === "on" : true };
+        await api(x ? `/suppliers/${x.id}` : "/suppliers", { method: x ? "PATCH" : "POST", body });
+        toast("Saved"); showSuppliers();
+      },
+    });
+    $app.querySelector("[data-addsup]").addEventListener("click", () => edit(null));
+    $app.querySelectorAll("[data-sup]").forEach((b) => b.addEventListener("click", () => edit(suppliers.find((x) => x.id === +b.dataset.sup))));
+    document.getElementById("ropt").addEventListener("submit", async (e) => {
+      e.preventDefault(); const f = Object.fromEntries(new FormData(e.target));
+      try { await api("/receipt-options", { method: "PUT", body: { materials: f.materials.split("\n"), trucks: f.trucks.split("\n") } }); toast("Saved"); } catch (err) { toast(err.message); }
+    });
+  }
+
   function showApplicant() {
     const a = agentInfo();
     const row = (k, l, extra = "") => `<label class="f">${l}</label><input class="i" name="${k}" value="${esc(a[k] || "")}" ${extra}>`;
@@ -1774,6 +1818,7 @@
         ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/wording"><span>Quote & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
@@ -1894,6 +1939,7 @@
       if (p === "/wording") return showWording();
       if (p === "/texts") return await showTexts(params);
       if (p === "/forms") return await showForms();
+      if (p === "/suppliers" && isOffice()) return await showSuppliers();
       if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);
       if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/applicant" && isAdmin()) return showApplicant();
@@ -1911,6 +1957,7 @@
       const st = await api("/auth/status", { auth: true });
       if (!st.user) return authScreen("login");
       S.me = st.user;
+      if (S.me.role === "driver") { location.replace("/driver/"); return; }
       if (!["admin", "staff", "crew"].includes(S.me.role)) { $app.innerHTML = `<div class="auth"><div class="card"><h1>No CRM access</h1><p class="c">Your login is for Permit Progress only.</p><p style="text-align:center"><a href="/permits/">Open Permit Progress</a></p></div></div>`; return; }
       await loadMeta();
       route();
