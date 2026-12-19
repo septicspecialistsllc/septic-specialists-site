@@ -192,10 +192,17 @@
     }
     // Well, water meter, tanks, drain field, shed — each one a group the screen lets you drag.
     const feats = [];
-    (plan.features || []).forEach((f, i) => {
-      const def = FEATURES[f.type]; if (!def) return;
+    // Outline (in feet) of every placed septic part, so the well and water meter can be measured to the closest one.
+    const SEPTIC = ["tank", "dosing", "drainfield"];
+    const outline = (f) => { const d = FEATURES[f.type]; const w = f.rot ? +f.h || d.h : +f.w || d.w, h = f.rot ? +f.w || d.w : +f.h || d.h;
+      return [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]]; };
+    for (const f of plan.features || []) {
+      if (!FEATURES[f.type]) continue;
       if (f.x === undefined || f.y === undefined) { const o = spot[f.type] || [0, 0]; f.x = Math.round(cx0 + o[0] * spanX); f.y = Math.round(cy0 + o[1] * spanY); }
       f.x = Math.min(Math.max(f.x, minX - 15), maxX + 15); f.y = Math.min(Math.max(f.y, -10), maxY + 15);
+    }
+    (plan.features || []).forEach((f, i) => {
+      const def = FEATURES[f.type]; if (!def) return;
       const w = (f.rot ? +f.h || def.h : +f.w || def.w), h = (f.rot ? +f.w || def.w : +f.h || def.h);
       const c = pg([f.x, f.y]), pw = Math.max(w * k, def.min || 0), ph = Math.max(h * k, def.min || 0);
       const start = out.length;
@@ -236,8 +243,25 @@
         };
         dim(toLot); dim(toHouse);
       }
+      let toSeptic = null;
+      if (f.type === "well" || f.type === "meter") {
+        for (const o of plan.features || []) {
+          if (!SEPTIC.includes(o.type) || o.x === undefined) continue;
+          const g = measure(outline(o)); if (g && (!toSeptic || g.d < toSeptic.d)) toSeptic = { ...g, name: FEATURES[o.type].label.toLowerCase() };
+        }
+        if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
+          const a = pg(toSeptic.p), b = pg(toSeptic.q);
+          if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
+            line(a, b, 0.6, [4, 2]);
+            const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
+            line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
+            let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
+            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d), 6.5, { angle: ang, bold: true });
+          }
+        }
+      }
       for (let j = start; j < out.length; j++) out[j].fid = i;
-      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];

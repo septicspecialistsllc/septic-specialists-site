@@ -974,7 +974,7 @@
         frame = L.frame;
         planBox.querySelectorAll("[data-fdist]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
-          el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : ""].filter(Boolean).join(" · ");
+          el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
         });
         q("[data-dragtip]").textContent = (p2.features || []).length ? "Drag the items on the drawing to move them." : "";
         q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`
