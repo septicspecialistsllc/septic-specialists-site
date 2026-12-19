@@ -198,6 +198,9 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
+    if (path === "/property/directions" && method === "GET") return office() || directionsTo(env, url);
+    if (path === "/signature" && method === "GET") return office() || getSignature(env);
+    if (path === "/signature" && method === "PUT") return isAdmin(user) ? saveSignature(request, env) : bad("Only an admin can do that.", 403);
     if ((m = path.match(/^\/jobs\/(\d+)\/parcel$/)) && method === "PUT") return office() || saveParcel(request, env, user, +m[1]);
     if (path === "/forms" && method === "GET") return listForms(env, url, user);
     if (path === "/forms" && method === "POST") return office() || uploadForm(request, env, user);
@@ -2127,6 +2130,11 @@ async function propertyLookup(env, url) {
       parcel.owner_address = [live.street, [live.city, [live.state, live.zip].filter(Boolean).join(" ")].filter(Boolean).join(", ")].filter(Boolean).join(", ");
     }
     parcel.owner_source = live.source;
+    if (live.legal_lines && live.legal_lines.length) Object.assign(parcel, legalParts(live.legal_lines), { legal: live.legal_lines.join(" ") });
+    if (live.bedrooms) parcel.bedrooms = live.bedrooms;
+    if (live.baths) parcel.baths = live.baths;
+    if (live.heated_sqft) parcel.heated_sqft = live.heated_sqft;
+    if (live.card_url) parcel.card_url = live.card_url;
   }
   return json({ ok: true, address, matched, street, point, parcel, ring, buildings, buildings_failed: buildingsFailed, others: feats.length - 1 });
 }
@@ -2216,7 +2224,10 @@ const LIVE_OWNER = {
     idWhere: (id) => { const re = String(id).replace(/[^0-9]/g, ""); return re ? `RE = '${re}' OR RE = '${re.slice(0, 6)} ${re.slice(6)}'` : null; },
     map: (x) => ({ owner: [x.LNAMEOWNER, x.LNAME2].map((v) => String(v || "").trim()).filter(Boolean).join(" & "),
       street: [x.MAILADDR1, x.MAILADDR2, x.MAILADDR3].map((v) => String(v || "").trim()).filter(Boolean).join(", "),
-      city: String(x.MAILCITY || "").trim(), state: String(x.MAILSTATE || "").trim(), zip: String(x.MAILZIP || "").trim().replace(/^(\d{5})(\d{4})$/, "$1-$2") }),
+      city: String(x.MAILCITY || "").trim(), state: String(x.MAILSTATE || "").trim(), zip: String(x.MAILZIP || "").trim().replace(/^(\d{5})(\d{4})$/, "$1-$2"),
+      legal_lines: [x.LEGAL1, x.LEGAL2, x.LEGAL3, x.LEGAL4, x.LEGAL5].map((v) => String(v || "").replace(/\s+/g, " ").trim()).filter(Boolean) }),
+    // The property appraiser's record card lists the bedrooms (the GIS layer doesn't).
+    card: (re) => `https://paopropertysearch.coj.net/Basic/Detail.aspx?RE=${encodeURIComponent(String(re).replace(/[^0-9]/g, ""))}`,
   },
 };
 async function liveOwner(env, coNo, parcelId, ring) {
@@ -2239,7 +2250,9 @@ async function liveOwner(env, coNo, parcelId, ring) {
   const want = String(parcelId).replace(/[^0-9]/g, "");
   const f = feats.find((x) => String(x.attributes.RE || "").replace(/[^0-9]/g, "") === want) || feats[0];
   console.log("live owner fields", Object.keys(f.attributes).join(","));
-  return { ...cfg.map(f.attributes), source: cfg.source };
+  const out = { ...cfg.map(f.attributes), source: cfg.source };
+  if (cfg.card) Object.assign(out, await recordCard(env.RECORD_CARD_URL ? env.RECORD_CARD_URL + "?RE=" + String(f.attributes.RE || parcelId).replace(/[^0-9]/g, "") : cfg.card(f.attributes.RE || parcelId)).catch((e) => { console.log("record card", String(e)); return {}; }));
+  return out;
 }
 
 /* ------------------------------------------------------------------ truck receipts (sand pit / dump station) */
@@ -2527,4 +2540,110 @@ async function myStats(env, user, url) {
   const me = await myStaff(env, user);
   if (!me) return bad("Your login isn't linked to your name on the schedule yet. Ask the office.", 404);
   return staffStats(env, url, me.id, isOffice(user));
+}
+
+/* ---- legal description → lot / block / subdivision / plat book & page ---- */
+// Duval legal lines look like: "23-70 06-3S-28E" · "OAK PARK HEIGHTS" · "S 75 FT LOT 14 BLK 2".
+function legalParts(lines) {
+  const L = lines.map((x) => x.toUpperCase());
+  const all = L.join(" ");
+  const pb = all.match(/^\s*(\d{1,3})-(\d{1,3})\b/) || all.match(/\bPB\s*(\d+)\s*(?:PG|P)\s*(\d+)/);
+  const lotM = all.match(/((?:[NSEW]{1,2}\s+[\d.\/]+\s*FT\s+(?:OF\s+)?)?)LOTS?\s+([0-9A-Z]+(?:\s*(?:,|&|AND|TO|THRU)\s*[0-9A-Z]+)*)/);
+  const blk = (all.match(/\b(?:BLK|BLOCK)\s+([0-9A-Z]+)\b/) || [])[1] || "";
+  const sub = L.find((x) => /[A-Z]{3}/.test(x) && !/\bLOTS?\b|\bBLK\b|\bBLOCK\b|^\s*\d+-\d+\s+\d+-\d+[NS]-\d+[EW]|\bPT\b|\bRECD\b|\bO\/R\b|\bFT\b/.test(x)) || "";
+  return {
+    lot: lotM ? (lotM[1] ? `${lotM[1].replace(/\s+/g, " ").trim().replace(/\s+OF$/, "")} OF ${lotM[2]}` : lotM[2]) : "",
+    block: blk, subdivision: sub.replace(/\s+/g, " ").trim(),
+    plat_book: pb ? pb[1] : "", plat_page: pb ? pb[2] : "",
+  };
+}
+// Bedrooms (and heated area) from the property appraiser's record card.
+async function recordCard(url) {
+  const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 7000);
+  let html;
+  try { const r = await fetch(url, { signal: ctl.signal, headers: { "User-Agent": "Mozilla/5.0 (Septic Specialists permit helper)", Accept: "text/html" } }); if (!r.ok) throw new Error("HTTP " + r.status); html = await r.text(); }
+  finally { clearTimeout(t); }
+  const text = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ").replace(/<[^>]+>/g, "|").replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/\s*\|\s*(\|\s*)*/g, " | ");
+  const num = (re) => { const m = text.match(re); return m ? Math.round(parseFloat(m[1])) : null; };
+  const out = {
+    bedrooms: num(/\bBedrooms?\s*\|\s*(?:[A-Z]?\d*\s*\|\s*)?(\d+(?:\.\d+)?)/i) ?? num(/\bBedrooms?\s*[:|]?\s*(\d+(?:\.\d+)?)/i),
+    baths: num(/\bBaths?\s*\|\s*(?:[A-Z]?\d*\s*\|\s*)?(\d+(?:\.\d+)?)/i),
+    heated_sqft: (() => { const m = text.match(/\bHeated\s+Area\s*\|?\s*([\d,]+)/i); return m ? parseInt(m[1].replace(/,/g, ""), 10) || null : null; })(),
+    card_url: url,
+  };
+  console.log("record card", url, JSON.stringify({ bedrooms: out.bedrooms, baths: out.baths, heated: out.heated_sqft }), (text.match(/.{0,80}Bedroom.{0,80}/i) || [""])[0]);
+  return out;
+}
+
+/* ---- directions from the nearest major intersection (OpenStreetMap: Overpass + OSRM) ---- */
+const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+const OSRM_URL = "https://router.project-osrm.org/route/v1/driving/";
+const mi = (m) => { const x = m / 1609.344; return x < 0.1 ? `${Math.max(50, Math.round((m * 3.28084) / 50) * 50)} ft` : `${x < 1 ? x.toFixed(1) : x.toFixed(1)} mi`; };
+const compass = (b) => ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"][Math.round(((b % 360) + 360) % 360 / 45) % 8];
+const ROAD_ABBR = [[/\bNorth\b/g, "N"], [/\bSouth\b/g, "S"], [/\bEast\b/g, "E"], [/\bWest\b/g, "W"], [/\bBoulevard\b/g, "Blvd"], [/\bRoad\b/g, "Rd"], [/\bStreet\b/g, "St"],
+  [/\bDrive\b/g, "Dr"], [/\bAvenue\b/g, "Ave"], [/\bParkway\b/g, "Pkwy"], [/\bHighway\b/g, "Hwy"], [/\bLane\b/g, "Ln"], [/\bCourt\b/g, "Ct"], [/\bCircle\b/g, "Cir"], [/^Saint\b/g, "St."]];
+const roadName = (s) => ROAD_ABBR.reduce((t, [re, r]) => t.replace(re, r), String(s || ""));
+async function directionsTo(env, url) {
+  const lat = parseFloat(url.searchParams.get("lat")), lng = parseFloat(url.searchParams.get("lng"));
+  const label = clean(url.searchParams.get("label"), 120) || "the property";
+  if (!isFinite(lat) || !isFinite(lng)) return bad("Look up the property first.");
+  // 1) Major roads nearby, and where two differently-named ones meet.
+  let inter = null;
+  for (const radius of [2500, 6000, 12000]) {
+    const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})[highway~"^(motorway_link|trunk|trunk_link|primary|secondary)$"][name];out body;>;out skel qt;`;
+    let d;
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
+      const r = await fetch(env.OVERPASS_URL || OVERPASS_URL, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "SepticSpecialists-CRM/1.0" }, signal: ctl.signal });
+      clearTimeout(t);
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      d = await r.json();
+    } catch (e) { console.log("overpass", String(e)); return bad("The map service for directions didn't answer. Try again in a minute, or type the directions.", 502); }
+    const nodes = {}, names = {};
+    for (const el of d.elements || []) if (el.type === "node") nodes[el.id] = [el.lon, el.lat];
+    for (const el of d.elements || []) if (el.type === "way") for (const n of el.nodes || []) { (names[n] = names[n] || new Set()).add(roadName(el.tags.ref && !el.tags.name ? el.tags.ref : el.tags.name)); }
+    let best = null;
+    for (const [id, set] of Object.entries(names)) {
+      if (set.size < 2 || !nodes[id]) continue;
+      const [x, y] = nodes[id], dd = (x - lng) ** 2 * Math.cos((lat * Math.PI) / 180) ** 2 + (y - lat) ** 2;
+      if (!best || dd < best.dd) best = { dd, pt: nodes[id], names: [...set].slice(0, 2) };
+    }
+    if (best) { inter = best; break; }
+  }
+  if (!inter) return bad("Couldn't find a major intersection nearby. Type the directions instead.", 404);
+  // 2) Drive from there to the property.
+  let route;
+  try {
+    const u = `${env.OSRM_URL || OSRM_URL}${inter.pt[0]},${inter.pt[1]};${lng},${lat}?steps=true&overview=false`;
+    const r = await getJsonT(u, 12000);
+    route = r && r.routes && r.routes[0];
+  } catch (e) { console.log("osrm", String(e)); }
+  if (!route) return bad("Couldn't work out the route. Type the directions instead.", 502);
+  const steps = route.legs[0].steps;
+  const parts = [`From the intersection of ${inter.names[0]} and ${inter.names[1]}`];
+  steps.forEach((st, i) => {
+    const m = st.maneuver || {}, name = roadName(st.name) || "the road", next = steps[i + 1], dist = st.distance;
+    if (m.type === "depart") parts[0] += `, head ${compass(m.bearing_after)} on ${name} for ${mi(dist)}`;
+    else if (m.type === "arrive") parts.push(`${label} is on the ${m.modifier === "left" || m.modifier === "slight left" || m.modifier === "sharp left" ? "left" : m.modifier === "right" || m.modifier === "slight right" || m.modifier === "sharp right" ? "right" : "road ahead"}`);
+    else if (m.type === "roundabout" || m.type === "rotary") parts.push(`at the roundabout take exit ${m.exit || 1} onto ${name} and go ${mi(dist)}`);
+    else if (dist < 15 && next && next.maneuver && next.maneuver.type !== "arrive") return;
+    else if (m.type === "new name" || (m.type === "continue" && (!m.modifier || m.modifier === "straight"))) parts.push(`continue onto ${name} for ${mi(dist)}`);
+    else if (!m.modifier || m.modifier === "straight") parts.push(`continue straight onto ${name} for ${mi(dist)}`);
+    else if (m.modifier === "uturn") parts.push(`make a U-turn onto ${name} and go ${mi(dist)}`);
+    else parts.push(`${m.type === "fork" ? "keep" : m.type === "merge" ? "merge" : "turn"} ${m.modifier} onto ${name} and go ${mi(dist)}`);
+  });
+  const text = parts.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(". ") + ".";
+  return json({ ok: true, directions: text, from: inter.names, miles: Math.round((route.distance / 1609.344) * 10) / 10 });
+}
+
+/* ---- the signature stamped on permit applications ---- */
+async function getSignature(env) { return json({ signature: (await getSetting(env, "signature")) || null }); }
+async function saveSignature(request, env) {
+  const b = await readJson(request);
+  const sig = b && b.signature;
+  if (sig === null || sig === "") { await env.CRM_DB.prepare("DELETE FROM crm_settings WHERE key = 'signature'").run(); return json({ ok: true }); }
+  if (typeof sig !== "string" || !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sig)) return bad("That signature image didn't come through.");
+  if (sig.length > 400000) return bad("That signature image is too big. Try a smaller picture.");
+  await setSetting(env, "signature", sig);
+  return json({ ok: true });
 }

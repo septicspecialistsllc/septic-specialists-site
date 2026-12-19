@@ -781,6 +781,7 @@
             if (wantPlan) {
               const created = p && p.created_at ? p.created_at.slice(0, 10) : today();
               const kind = plan && plan.app ? plan.app.kind : "";
+              if (kind && plan.app.water === "Public" && !plan.app.gpd) throw new Error("pick ≤ 2000 gpd or > 2000 gpd for the public water supply");
               const bytes = kind ? await applicationPdf(parcel, plan, mdY(created)) : await sitePlanPdf(parcel, plan, mdY(created));
               const where = (parcel.parcel.site_street || parcel.address || "property").replace(/[\\/:*?"<>|]+/g, "-");
               const name = kind ? `DEP 4015 application - ${kind} - ${where} - ${created}.pdf` : `Site plan - ${where} - ${created}.pdf`;
@@ -836,25 +837,45 @@
     if (/^(SEC|SECTION|BEG|COM|N|S|E|W)\b/.test(sub) || sub.length < 3) sub = "";
     return { lot, block, subdivision: sub };
   }
+  // Occupants for the application: 2 per bedroom (change it on the form if needed).
+  const OCC_PER_BEDROOM = 2;
   function defaultApp(pc) {
     const a = (pc && pc.parcel) || {}, lg = parseLegal(a.legal);
     const uc = String(a.use_code ?? "").padStart(3, "0");
     const residential = !a.use_code || /^00\d$/.test(uc);
-    return { kind: "New System", lot: lg.lot, block: lg.block, subdivision: lg.subdivision, use: residential ? "Residential" : "Commercial",
-      establishment: residential ? "Single Family Residence" : "", bedrooms: "", occupants: "", sqft: a.living_sqft ? String(a.living_sqft) : "", sewer: "No", directions: "" };
+    const beds = a.bedrooms ? String(a.bedrooms) : "";
+    return { kind: "New System", lot: a.lot || lg.lot, block: a.block || lg.block, subdivision: a.subdivision || lg.subdivision, recorded: "",
+      use: residential ? "Residential" : "Commercial", establishment: residential ? "Single Family Residence" : "",
+      bedrooms: beds, occupants: beds ? String(+beds * OCC_PER_BEDROOM) : "", occ_auto: true, sqft: a.heated_sqft ? String(a.heated_sqft) : a.living_sqft ? String(a.living_sqft) : "",
+      sewer: "No", directions: "", subtype: "", subtype_other: "", nitrogen: "", water: "", gpd: "" };
   }
+  const SUBTYPES = [["", "None"], ["Aerobic Treatment Unit", "Aerobic treatment unit (ATU)"], ["Holding Tank", "Holding tank"], ["Noninnovative Performancebased treatment system PBTS", "Non-innovative PBTS"],
+    ["Innovative PBTS", "Innovative PBTS"], ["Innovative Non PBTS", "Innovative, non-PBTS"], ["Other describe", "Other"]];
+  const NITROGEN = [["", "No"], ["Enhanced NutrientReducing OSTDS", "Enhanced nutrient-reducing OSTDS"], ["Inground Nitrogen Reducing Biofilter", "In-ground nitrogen-reducing biofilter"]];
   const APP_KINDS = ["New System", "Repair", "Abandonment", "Existing System"];
   const needsPage7 = (k) => k === "Repair" || k === "Existing System";
   const agentInfo = () => S.meta.agent || { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
   // Fill one page of the state's DEP 4015 form, flatten it, and copy it into `out`.
-  async function fillDep(PDFLib, out, url, set) {
+  async function fillDep(PDFLib, out, url, set, stamp) {
     const res = await fetch(url); if (!res.ok) throw new Error("Couldn't load the DEP 4015 form.");
     const pdf = await PDFLib.PDFDocument.load(new Uint8Array(await res.arrayBuffer()));
     const f = pdf.getForm(), font = await pdf.embedFont(PDFLib.StandardFonts.Helvetica);
     const T = (name, v) => { if (v === undefined || v === null || v === "") return; try { const fl = f.getTextField(name); let t = toPdfText(v); const m = fl.getMaxLength(); if (m && t.length > m) t = t.slice(0, m); fl.setText(t); } catch (e) { console.warn(name, e); } };
     const C = (name) => { try { f.getCheckBox(name).check(); } catch (e) { console.warn(name, e); } };
     const R = (name, opt) => { try { f.getRadioGroup(name).select(opt); } catch (e) { try { const fl = f.getField(name); fl.acroField.setValue(PDFLib.PDFName.of(opt)); } catch (e2) { console.warn(name, e2); } } };
-    set(T, C, R);
+    // Long text in a one-line box (directions): wrap onto two lines and shrink the type until it fits.
+    const TFit = (name, v) => {
+      if (!v) return; try {
+        const fl = f.getTextField(name), t = toPdfText(v), w = fl.acroField.getWidgets()[0].getRectangle();
+        let size = 8; const fits = (sz) => { const per = (w.width - 4) / (sz * 0.5); return Math.ceil(t.length / per) * sz * 1.15 <= w.height + 1; };
+        while (size > 4.5 && !fits(size)) size -= 0.5;
+        fl.enableMultiline();
+        try { fl.setFontSize(size); } catch { fl.acroField.setDefaultAppearance(`/Helv ${size} Tf 0 g`); }
+        fl.setText(t);
+      } catch (e) { console.warn(name, e); }
+    };
+    set(T, C, R, TFit);
+    if (stamp) await stamp(pdf);
     try { f.updateFieldAppearances(font); f.flatten(); } catch (e) { console.warn("flatten", e); }
     for (const pg of pdf.getPages()) {
       const annots = pg.node.lookup(PDFLib.PDFName.of("Annots"));
@@ -870,16 +891,30 @@
     const out = await PDFLib.PDFDocument.create();
     const a = pc.parcel, ap = plan.app, ag = agentInfo();
     const acres = a.lot_sqft ? (a.lot_sqft / 43560).toFixed(2) : "";
-    await fillDep(PDFLib, out, "/crm/forms/dep-4015-page1.pdf", (T, C, R) => {
+    const sig = await api("/signature").then((r) => r.signature).catch(() => null);
+    await fillDep(PDFLib, out, "/crm/forms/dep-4015-page1.pdf", (T, C, R, TFit) => {
       C(ap.kind);
       T("Applicant", a.owner); T("Email", ag.email); T("Agent", ag.name); T("Telephone", ag.phone); T("Mailing Address 1", a.owner_address);
       T("Lot", ap.lot); T("Block", ap.block); T("Subdivision", ap.subdivision); T("Property Id", a.parcel_id); T("Property Size", acres);
       R("Is Sewer Available As Per 3810065 FS", ap.sewer === "Yes" ? "Yes_2" : "No_2");
-      T("Property Address", a.site_address); T("Directions To Property", ap.directions);
+      T("Property Address", a.site_address);
+      const longDir = ap.directions && ap.directions.length > 260;
+      TFit("Directions To Property", longDir ? ap.directions.slice(0, 230).replace(/\s+\S*$/, "") + "… (full directions on the site plan)" : ap.directions);
+      if (ap.subtype) C(ap.subtype);
+      if (ap.subtype === "Other describe") T("Other subtype", ap.subtype_other);
+      if (ap.nitrogen) C(ap.nitrogen);
+      if (ap.water === "Private") C("Public Not Limited Use"); // the box beside "Private" carries this name in the state's form
+      if (ap.water === "Public" && ap.gpd) C(ap.gpd === "gt" ? "2000gpd_2" : "2000gpd");
+      T("Date Lot Recorded", ap.recorded);
       C(ap.use === "Commercial" ? "Commercial" : "Residential");
       T("Type of Establishment1", ap.establishment); T("No of Occupants1", ap.occupants); T("No of Bedrooms1", ap.bedrooms); T("Building Area Sqft1", ap.sqft);
       T("DATE", date);
-    });
+    }, sig ? async (pdf) => {
+      // The signature goes on the SIGNATURE line (x 101–428, y 71–87 on the state's page 1).
+      const png = await pdf.embedPng(sig), pg = pdf.getPages()[0];
+      const h = 24, w = Math.min(300, (png.width / png.height) * h);
+      pg.drawImage(png, { x: 106, y: 70, width: w, height: h });
+    } : null);
     if (needsPage7(ap.kind)) await fillDep(PDFLib, out, "/crm/forms/dep-4015-page7.pdf", (T) => {
       T("Applicant_5", a.owner); T("Contractor  Agent", ag.name); T("Lot_2", ap.lot); T("Block_3", ap.block); T("Subdivision_3", ap.subdivision); T("ID", a.parcel_id);
       T("Submitted By", ag.submitted_by); T("TitleLicense", ag.title); T("Date_3", date);
@@ -916,29 +951,75 @@
       info.querySelectorAll("[data-own]").forEach((x) => x.addEventListener("change", () => drawPlan()));
       drawApp(); drawPlan();
     }
+    let prt; const planRefresh = () => { clearTimeout(prt); prt = setTimeout(() => { if (ctl.get().parcel) drawPlan(); }, 500); };
     function drawApp() {
       const cur = ctl.get(); if (!cur.plan) ctl.set(cur.parcel, defaultPlan(cur.parcel));
       const pl = ctl.get().plan; if (!pl.app) pl.app = defaultApp(cur.parcel);
-      const ap = pl.app, box = form.querySelector("[data-app]");
+      const ap = pl.app, box = form.querySelector("[data-app]"), a0 = cur.parcel.parcel || {};
+      for (const [k, v] of Object.entries({ subtype: "", subtype_other: "", nitrogen: "", water: "", gpd: "", recorded: "" })) if (ap[k] === undefined) ap[k] = v;
       const fi = (k, l, attrs = "") => `<div><label class="f">${l}</label><input class="i" data-ak="${k}" value="${esc(ap[k] ?? "")}" ${attrs}></div>`;
       box.innerHTML = `<label class="f">Application for (DEP 4015)</label>
         <div class="kinds">${APP_KINDS.map((k) => `<label class="kind ${ap.kind === k ? "on" : ""}"><input type="radio" name="_appkind" value="${k}" ${ap.kind === k ? "checked" : ""}> ${k}</label>`).join("")}</div>
         <div class="mini" data-apages></div>
+        <label class="f">Subtype</label>
+        <div class="kinds sm">${SUBTYPES.map(([v, l]) => `<label class="kind ${ap.subtype === v ? "on" : ""}"><input type="radio" name="_sub" value="${esc(v)}" ${ap.subtype === v ? "checked" : ""}> ${l}</label>`).join("")}</div>
+        <div class="${ap.subtype === "Other describe" ? "" : "hidden"}" data-subo>${fi("subtype_other", "Other subtype (describe)")}</div>
+        <label class="f">Does the system include nitrogen treatment?</label>
+        <div class="kinds sm">${NITROGEN.map(([v, l]) => `<label class="kind ${ap.nitrogen === v ? "on" : ""}"><input type="radio" name="_nit" value="${esc(v)}" ${ap.nitrogen === v ? "checked" : ""}> ${l}</label>`).join("")}</div>
+        <label class="f">Water supply</label>
+        <div class="kinds sm">${[["Private", "Private"], ["Public", "Public not limited use"]].map(([v, l]) => `<label class="kind ${ap.water === v ? "on" : ""}"><input type="radio" name="_wat" value="${v}" ${ap.water === v ? "checked" : ""}> ${l}</label>`).join("")}
+          <span class="${ap.water === "Public" ? "" : "hidden"}" data-gpd>${[["le", "≤ 2000 gpd"], ["gt", "> 2000 gpd"]].map(([v, l]) => `<label class="kind ${ap.gpd === v ? "on" : ""}"><input type="radio" name="_gpd" value="${v}" ${ap.gpd === v ? "checked" : ""}> ${l}</label>`).join("")}</span></div>
+        <div class="err ${ap.water === "Public" && !ap.gpd ? "" : "hidden"}" data-gpdwarn style="margin-top:6px">Public not limited use: pick ≤ 2000 gpd or > 2000 gpd.</div>
         <div class="grid3">${fi("lot", "Lot")}${fi("block", "Block")}${fi("subdivision", "Subdivision")}</div>
+        <div class="grid2"><div><label class="f">Date lot recorded (plat date)</label><input class="i" data-ak="recorded" value="${esc(ap.recorded || "")}" placeholder="MM/DD/YY"></div>
+          <div class="mini" style="align-self:end;padding-bottom:10px">${a0.plat_book ? `Plat Book ${esc(a0.plat_book)}, Page ${esc(a0.plat_page)} — the plat's recording date isn't in the county's online record; get it from the plat.` : "Only needed when asking for the grandfather provisions."}${a0.card_url ? ` <a href="${esc(a0.card_url)}" target="_blank" rel="noopener">Property card ↗</a>` : ""}</div></div>
         <div class="grid4">
           <div><label class="f">Building</label><select class="i" data-ak="use">${opts(["Residential", "Commercial"], ap.use)}</select></div>
           ${fi("bedrooms", "Bedrooms", 'inputmode="numeric"')}${fi("sqft", "Building sq ft", 'inputmode="numeric"')}
           <div><label class="f">Sewer available?</label><select class="i" data-ak="sewer">${opts(["No", "Yes"], ap.sewer)}</select></div></div>
         <div class="grid2">${fi("establishment", "Type of establishment")}${fi("occupants", "Occupants", 'inputmode="numeric"')}</div>
-        ${fi("directions", "Directions to property (optional)")}`;
+        <label class="f">Directions to the property</label>
+        <div class="lookrow"><textarea class="i" data-ak="directions" rows="3" placeholder="From the nearest major intersection…">${esc(ap.directions || "")}</textarea>
+          <button type="button" class="btn small ghost" data-getdir>${I.search} ${ap.directions ? "Redo" : "Get directions"}</button></div>
+        <div class="mini" data-dirmsg></div>`;
       const pages = () => { box.querySelector("[data-apages]").textContent = `Packet: application page 1${needsPage7(ap.kind) ? " + page 7 (existing system / repair evaluation)" : ""} + site plan.`; };
       pages();
       box.querySelectorAll("[name=_appkind]").forEach((r) => r.addEventListener("change", () => {
         ap.kind = r.value; box.querySelectorAll(".kind").forEach((l) => l.classList.toggle("on", l.querySelector("input").checked)); pages();
       }));
-      box.querySelectorAll("[data-ak]").forEach((x) => x.addEventListener("input", () => (ap[x.dataset.ak] = x.value)));
+      box.querySelectorAll("[data-ak]").forEach((x) => x.addEventListener("input", () => {
+        ap[x.dataset.ak] = x.value;
+        if (x.dataset.ak === "occupants") ap.occ_auto = false;
+        if (x.dataset.ak === "bedrooms" && ap.occ_auto !== false) { const n = parseFloat(x.value); ap.occupants = n ? String(n * OCC_PER_BEDROOM) : ""; box.querySelector('[data-ak="occupants"]').value = ap.occupants; }
+        if (x.dataset.ak === "directions") planRefresh();
+      }));
+      const pick = (name, key, after) => box.querySelectorAll(`[name=${name}]`).forEach((r) => r.addEventListener("change", () => {
+        ap[key] = r.value; box.querySelectorAll(`[name=${name}]`).forEach((o) => o.closest(".kind").classList.toggle("on", o.checked)); after && after();
+      }));
+      const gpdWarn = () => box.querySelector("[data-gpdwarn]").classList.toggle("hidden", !(ap.water === "Public" && !ap.gpd));
+      pick("_sub", "subtype", () => box.querySelector("[data-subo]").classList.toggle("hidden", ap.subtype !== "Other describe"));
+      pick("_nit", "nitrogen");
+      pick("_wat", "water", () => { box.querySelector("[data-gpd]").classList.toggle("hidden", ap.water !== "Public"); if (ap.water !== "Public") { ap.gpd = ""; box.querySelectorAll("[name=_gpd]").forEach((o) => { o.checked = false; o.closest(".kind").classList.remove("on"); }); } gpdWarn(); });
+      pick("_gpd", "gpd", gpdWarn);
+      // Directions from the nearest major intersection (OpenStreetMap).
+      const getDir = async () => {
+        const msg = box.querySelector("[data-dirmsg]"), pt = cur.parcel.point;
+        if (!pt) { msg.textContent = "No map point for this address; type the directions."; return; }
+        msg.textContent = "Working out directions from the nearest major intersection…";
+        try {
+          const r = await api(`/property/directions?lat=${pt[1]}&lng=${pt[0]}&label=${encodeURIComponent(a0.site_street || "The property")}`);
+          ap.directions = r.directions; box.querySelector('[data-ak="directions"]').value = r.directions; msg.textContent = `${r.miles} mi from ${r.from.join(" & ")}. Check it and edit if needed.`; planRefresh();
+        } catch (e) { msg.textContent = e.message; }
+      };
+      box.querySelector("[data-getdir]").addEventListener("click", getDir);
+      if (!ap.directions && !ap.dir_tried) { ap.dir_tried = true; getDir(); }
       box.querySelectorAll("select[data-ak]").forEach((x) => x.addEventListener("change", () => (ap[x.dataset.ak] = x.value)));
     }
+    // Boxes to type the real measured distances (left blank, the plan shows the distance it measured).
+    const OV_KEYS = { well: ["lot", "septic"], meter: ["lot", "septic"], shed: ["lot"], tank: ["lot", "house"], dosing: ["lot", "house"], drainfield: ["lot", "house"], nwell: ["lot", "septic"] };
+    const OV_LABEL = { lot: "to lot line", house: "to house", septic: "to septic" };
+    const ovInputs = (f, k, i) => `<span class="dov ${f ? "" : "hidden"}" data-fovk="${k}"${i !== null ? ` data-fovi="${i}"` : ""}>${(OV_KEYS[k] || []).map((key) =>
+      `<label><input class="i" data-ov="${key}" value="${esc((f && f.ov && f.ov[key]) || "")}" inputmode="decimal" placeholder="—"> ft ${OV_LABEL[key]}</label>`).join("")}</span>`;
     function drawPlan() {
       const { parcel: pc, plan } = ctl.get(); const pl = plan || defaultPlan(pc); const pr = pl.proposed || {};
       const nb = (pc.buildings || []).length;
@@ -952,19 +1033,19 @@
           <div><label class="f">Depth (ft)</label><input class="i" type="number" min="5" step="1" data-pd value="${pr.depth || 50}"></div>
           <div><label class="f">From front line (ft)</label><input class="i" type="number" min="0" step="1" data-ps value="${pr.setback ?? 25}"></div>
           <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div>
-          <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "PROPOSED HOUSE")}" placeholder="PROPOSED HOUSE"></div></div>
+          <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "HOUSE")}" placeholder="HOUSE"></div></div>
         <label class="f">Add to the site plan</label>
         <div class="featctl">${Object.entries(window.SitePlan.FEATURES).filter(([, d]) => !d.many).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
           return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
               <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
-            <span class="fdist mini" data-fdist="${k}"></span></div>`; }).join("")}</div>
+            <span class="fdist mini" data-fdist="${k}"></span>${ovInputs(f, k, null)}</div>`; }).join("")}</div>
         <label class="f">Neighboring lots</label>
         <div class="nlist">${(pl.features || []).map((f, i) => f.type === "nwell" ? `<div class="nrow" data-ni="${i}">
             <b>Neighbor well</b><input class="i" data-nlabel placeholder="NEIGHBOR WELL" value="${esc(f.label || "")}" aria-label="Wording">
             <label class="check"><input type="checkbox" data-noff ${f.off ? "checked" : ""}> Off the page</label>
             <span class="${f.off ? "" : "hidden"}" data-ndistwrap><input class="i" type="number" min="0" step="1" data-ndist value="${esc(f.dist ?? "")}" placeholder="ft" aria-label="Distance in feet"> ft to the septic</span>
-            <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button><span class="fdist mini" data-fdisti="${i}"></span></div>`
+            <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button><span class="fdist mini" data-fdisti="${i}"></span>${f.off ? "" : ovInputs(f, "nwell", i)}</div>`
           : f.type === "nowell" ? `<div class="nrow" data-ni="${i}"><b>Note</b><input class="i" data-nlabel value="${esc(f.label || "VACANT LOT - NO WELL")}" aria-label="Note text">
             <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button></div>` : "").join("")}</div>
         <div class="nadd"><button type="button" class="btn small ghost" data-nadd="nwell">${I.plus} Neighbor well</button><button type="button" class="btn small ghost" data-nadd="nowell">${I.plus} Vacant lot – no well</button></div>
@@ -984,6 +1065,10 @@
         planBox.querySelectorAll("[data-fdisti]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.i === +el.dataset.fdisti);
           el.textContent = !f ? "" : f.off ? (f.to_septic !== null ? `${ftx(f.to_septic)} to ${f.septic_name} (typed in)` : "Place a septic tank or drain field to show the distance") : [f.to_lot !== null ? `${ftx(f.to_lot)} to lot line` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
+        });
+        planBox.querySelectorAll(".dov").forEach((box) => {
+          const f = box.dataset.fovi !== undefined ? (L.feats || []).find((x) => x.i === +box.dataset.fovi) : (L.feats || []).find((x) => x.type === box.dataset.fovk);
+          box.querySelectorAll("[data-ov]").forEach((inp) => { const v = f ? f["to_" + inp.dataset.ov] : null; inp.placeholder = v !== null && v !== undefined ? String(v) : "—"; });
         });
         planBox.querySelectorAll("[data-fdist]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
@@ -1020,12 +1105,20 @@
         const dist = row.querySelector("[data-ndist]");
         if (dist) dist.addEventListener("input", () => { get().dist = dist.value === "" ? null : +dist.value; preview(); });
       });
+      planBox.querySelectorAll(".dov").forEach((box) => box.querySelectorAll("[data-ov]").forEach((inp) => inp.addEventListener("input", () => {
+        const { cur, np } = feats();
+        const f = box.dataset.fovi !== undefined ? np.features[+box.dataset.fovi] : np.features.find((x) => x.type === box.dataset.fovk);
+        if (!f) return; f.ov = f.ov || {};
+        const v = inp.value.trim(); if (v) f.ov[inp.dataset.ov] = v; else delete f.ov[inp.dataset.ov];
+        ctl.set(cur.parcel, np); preview();
+      })));
       q("[data-pdist]").addEventListener("change", (e) => { const { cur, np } = feats(); np.show_dists = e.target.checked; ctl.set(cur.parcel, np); preview(); });
       planBox.querySelectorAll("input[data-feat]").forEach((cb) => cb.addEventListener("change", () => {
         const { cur, np } = feats(), k = cb.dataset.feat, d = window.SitePlan.FEATURES[k];
         np.features = np.features.filter((x) => x.type !== k);
         if (cb.checked) np.features.push({ type: k, w: d.w, h: d.h });
         const sz = cb.closest(".featrow").querySelector(".fsize"); if (sz) sz.classList.toggle("hidden", !cb.checked);
+        const fo = cb.closest(".featrow").querySelector(".dov"); if (fo) { fo.classList.toggle("hidden", !cb.checked); fo.querySelectorAll("input").forEach((x) => (x.value = "")); }
         ctl.set(cur.parcel, np); preview();
       }));
       planBox.querySelectorAll("[data-fw],[data-fh]").forEach((inp) => inp.addEventListener("input", () => {
@@ -1512,7 +1605,7 @@
     for (let i = 0; i < P.pages.length; i++) { const { pg, vp } = P.pages[i]; pg.render({ canvasContext: $app.querySelector(`[data-p="${i}"] canvas`).getContext("2d"), viewport: vp }); }
     const byId = (fid) => fields.find((x) => x.id === fid);
     const drawOverlays = () => {
-      $app.querySelectorAll(".fov").forEach((o) => (o.innerHTML = ""));
+      $app.querySelectorAll(".dov").forEach((o) => (o.innerHTML = ""));
       for (const x of fields) {
         if (x.kind === "acro") for (const w of x.widgets || []) {
           const vp = P.pages[w.page].vp; const [x1, y1, x2, y2] = vp.convertToViewportRectangle(w.rect);
@@ -1544,7 +1637,7 @@
       $app.querySelector(".fprev").classList.toggle("adding", addMode); });
     // Click on the form: pick a blank, or place a new text box. Drag text boxes to move them.
     let drag = null;
-    $app.querySelectorAll(".fov").forEach((ov) => {
+    $app.querySelectorAll(".dov").forEach((ov) => {
       ov.addEventListener("pointerdown", (e) => {
         const page = +ov.dataset.ov, vp = P.pages[page].vp, r = ov.getBoundingClientRect();
         const t = e.target.closest("[data-f]");
@@ -1720,11 +1813,55 @@
       <div class="card" style="max-width:620px"><p class="mini" style="margin-top:0">Used on every new permit: the <b>applicant</b> is always the owner of record from the county parcel records (not the customer). These fill the agent and "submitted by" blanks, and the date is the day the permit was started.</p>
       <form id="agf">${row("name", "Agent name")}<div class="grid2">${row("phone", "Agent phone", 'inputmode="tel"')}${row("email", "Agent email", 'type="email"')}</div>
         <div class="grid2">${row("submitted_by", "Submitted by")}${row("title", "Title")}</div>
-        <button class="btn primary" style="margin-top:12px">Save</button></form></div>`);
+        <button class="btn primary" style="margin-top:12px">Save</button></form></div>
+      ${isAdmin() ? `<div class="card" style="max-width:620px"><h3>Signature</h3><p class="mini" style="margin-top:0">Signed on the SIGNATURE line of every DEP 4015 application packet. Sign with your finger or mouse, or upload a picture of your signature (dark ink on white paper works best).</p>
+        <div class="sigbox"><canvas id="sigc" width="900" height="240" aria-label="Signature pad"></canvas><div class="sigline">Sign above the line</div></div>
+        <div class="btns" style="margin-top:10px;display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn ghost small" id="sigclr">Clear</button>
+          <label class="btn ghost small" style="cursor:pointer">Upload a picture<input type="file" accept="image/*" id="sigup" hidden></label>
+          <button type="button" class="btn primary small" id="sigsave">Save signature</button><button type="button" class="btn ghost small" id="sigdel">Remove saved signature</button></div>
+        <div class="mini" id="sigmsg" style="margin-top:6px"></div></div>` : ""}`);
+    if (isAdmin()) signaturePad();
     document.getElementById("agf").addEventListener("submit", async (e) => {
       e.preventDefault();
       try { await api("/settings", { method: "PATCH", body: { agent: Object.fromEntries(new FormData(e.target)) } }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); }
     });
+  }
+
+  async function signaturePad() {
+    const c = document.getElementById("sigc"), ctx = c.getContext("2d"), msg = document.getElementById("sigmsg");
+    let drawn = false, last = null;
+    const reset = () => { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, c.width, c.height); drawn = false; };
+    reset();
+    try { const r = await api("/signature"); if (r.signature) { const im = new Image(); im.onload = () => { reset(); const h = c.height * 0.8, w = Math.min(c.width, (im.width / im.height) * h); ctx.drawImage(im, 10, (c.height - h) / 2, w, h); drawn = true; }; im.src = r.signature; msg.textContent = "Your saved signature is shown."; } else msg.textContent = "No signature saved yet."; } catch {}
+    const pos = (e) => { const b = c.getBoundingClientRect(); return [((e.clientX - b.left) / b.width) * c.width, ((e.clientY - b.top) / b.height) * c.height]; };
+    c.addEventListener("pointerdown", (e) => { e.preventDefault(); c.setPointerCapture(e.pointerId); if (!drawn) reset(); last = pos(e); drawn = true; });
+    c.addEventListener("pointermove", (e) => {
+      if (!last) return; const p = pos(e);
+      ctx.strokeStyle = "#0b1f4d"; ctx.lineWidth = 5; ctx.lineCap = "round"; ctx.lineJoin = "round";
+      ctx.beginPath(); ctx.moveTo(last[0], last[1]); ctx.lineTo(p[0], p[1]); ctx.stroke(); last = p;
+    });
+    const up = () => (last = null); c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
+    document.getElementById("sigclr").addEventListener("click", () => { reset(); msg.textContent = ""; });
+    document.getElementById("sigup").addEventListener("change", (e) => {
+      const f = e.target.files[0]; if (!f) return; const im = new Image();
+      im.onload = () => { reset(); const h = c.height * 0.85, w = Math.min(c.width - 20, (im.width / im.height) * h); ctx.drawImage(im, 10, (c.height - h) / 2, w, h); drawn = true; URL.revokeObjectURL(im.src); msg.textContent = "Check it, then Save signature."; };
+      im.src = URL.createObjectURL(f);
+    });
+    // Save just the ink: crop to what was drawn and make the white background transparent.
+    document.getElementById("sigsave").addEventListener("click", async () => {
+      if (!drawn) { msg.textContent = "Sign first."; return; }
+      const d = ctx.getImageData(0, 0, c.width, c.height), px = d.data; let x0 = c.width, y0 = c.height, x1 = 0, y1 = 0;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const i = (y * c.width + x) * 4, lum = (px[i] + px[i + 1] + px[i + 2]) / 3;
+        if (lum > 200) px[i + 3] = 0; else { px[i + 3] = 255; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+      }
+      if (x1 <= x0 || y1 <= y0) { msg.textContent = "Nothing to save — sign first."; return; }
+      const out = document.createElement("canvas"); out.width = x1 - x0 + 8; out.height = y1 - y0 + 8;
+      const tmp = document.createElement("canvas"); tmp.width = c.width; tmp.height = c.height; tmp.getContext("2d").putImageData(d, 0, 0);
+      out.getContext("2d").drawImage(tmp, x0 - 4, y0 - 4, out.width, out.height, 0, 0, out.width, out.height);
+      try { await api("/signature", { method: "PUT", body: { signature: out.toDataURL("image/png") } }); msg.textContent = "Saved. It will be on the next application packet."; } catch (err) { msg.textContent = err.message; }
+    });
+    document.getElementById("sigdel").addEventListener("click", async () => { try { await api("/signature", { method: "PUT", body: { signature: null } }); reset(); msg.textContent = "Removed."; } catch (err) { msg.textContent = err.message; } });
   }
 
   function showTexting() {

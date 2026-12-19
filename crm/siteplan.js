@@ -4,7 +4,7 @@
 (function () {
   "use strict";
   const PAGE_W = 612, PAGE_H = 792;
-  const DRAW = { x0: 36, x1: 576, y0: 262, y1: 740 }; // drawing area above the title block
+  const DRAW = { x0: 36, x1: 576, y0: 284, y1: 740 }; // drawing area above the title block
   const SCALES = [10, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 1000, 2000];
 
   // Things that can be placed on the plan and dragged around (sizes in feet; well is round).
@@ -88,6 +88,7 @@
     }
     return best;
   }
+  const typedFt = (v) => { const t = String(v).trim(); return /^[\d.]+$/.test(t) ? t + "'" : t; };
   const ft = (v) => (v >= 100 ? v.toFixed(1) : v.toFixed(1)).replace(/\.0$/, "") + "'";
   const wrap = (s, size, maxW) => {
     const words = String(s || "").split(/\s+/).filter(Boolean), out = []; let line = "";
@@ -191,7 +192,7 @@
       poly(house, 1.4);
       for (let i = 0; i < 4; i++) { const a = house[i]; const b = house[(i + 2) % 4]; if (i < 2) line(pg(a), pg(b), 0.3, [2, 3]); }
       const c = pg([(house[0][0] + house[1][0]) / 2, (house[0][1] + house[2][1]) / 2]);
-      text([c[0], c[1] + 4], plan.label || "PROPOSED HOUSE", 7, { bold: true });
+      text([c[0], c[1] + 4], plan.label || "HOUSE", 7, { bold: true });
       text([c[0], c[1] - 6], `${ft(house.size[0])} x ${ft(house.size[1])}`, 7);
       dims.forEach((d) => {
         const a = pg(d.a), b = pg(d.b); line(a, b, 0.5, [3, 2]);
@@ -254,16 +255,17 @@
       for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
       if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
       if (plan.show_dists !== false) {
-        const dim = (g) => {
-          if (!g || g.d < 0.5) return;
-          const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6) return;
+        const dim = (g, typed) => {
+          if (!g || (g.d < 0.5 && !typed)) return;
+          const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6 && !typed) return;
           line(a, b, 0.45, [2, 2]);
           const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
           line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.6);
           let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang });
+          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], typed ? typedFt(typed) : ft(g.d), 6, { angle: ang, bold: !!typed });
         };
-        if (!f.off) dim(toLot); dim(toHouse);
+        const ov = f.ov || {};
+        if (!f.off) dim(toLot, ov.lot); dim(toHouse, ov.house);
       }
       let toSeptic = null;
       if (f.type === "well" || f.type === "meter" || f.type === "nwell") {
@@ -273,6 +275,7 @@
         }
         // A well too far away to draw: its marker sits at the edge and the distance is the one typed in.
         if (f.off && toSeptic) toSeptic = { ...toSeptic, d: +f.dist || 0, typed: true };
+        const typedSeptic = !f.off && f.ov && f.ov.septic;
         if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
           const a = pg(toSeptic.p), b = pg(toSeptic.q);
           if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
@@ -280,7 +283,7 @@
             const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
             line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
             let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
+            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], (typedSeptic ? typedFt(typedSeptic) : ft(toSeptic.d)) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
           }
         }
       }
@@ -315,6 +318,8 @@
     const legal = wrap(p.legal || "", 8, DRAW.x1 - L0 - 150);
     text([L0, y], "Legal description:", 8, { bold: true, anchor: "start" });
     (legal.length ? legal.slice(0, 3) : ["—"]).forEach((l, i) => text([L0 + 138, y - i * 11], l, 8, { anchor: "start" })); y -= Math.max(1, Math.min(3, legal.length)) * 11 + 4;
+    const dir = plan.app && plan.app.directions ? wrap(plan.app.directions, 7, DRAW.x1 - L0 - 150).slice(0, 3) : [];
+    if (dir.length) { text([L0, y], "Directions:", 8, { bold: true, anchor: "start" }); dir.forEach((l, i) => text([L0 + 138, y - i * 9.5], l, 7, { anchor: "start" })); y -= dir.length * 9.5 + 3; }
     if (agent) { text([L0, y], "Prepared by:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], [agent.name, agent.phone, agent.email].filter(Boolean).join("  ·  "), 8, { anchor: "start" }); y -= 12; }
     text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
     wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, DRAW.x1 - L0 - 10)
