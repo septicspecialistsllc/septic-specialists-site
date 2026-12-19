@@ -7,6 +7,15 @@
   const DRAW = { x0: 36, x1: 576, y0: 262, y1: 740 }; // drawing area above the title block
   const SCALES = [10, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 1000, 2000];
 
+  // Things that can be placed on the plan and dragged around (sizes in feet; well is round).
+  const FEATURES = {
+    well: { label: "WELL", short: "W", w: 4, h: 4, round: true, min: 9 },
+    meter: { label: "WATER METER", short: "WM", w: 3, h: 3, min: 8 },
+    tank: { label: "SEPTIC TANK", short: "ST", w: 6, h: 12 },
+    dosing: { label: "DOSING TANK", short: "DT", w: 6, h: 8 },
+    drainfield: { label: "DRAIN FIELD", short: "DF", w: 20, h: 40, dash: [5, 3] },
+    shed: { label: "SHED", short: "SHED", w: 10, h: 12 },
+  };
   function toFeet(ring) {
     const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length, lon0 = ring.reduce((s, p) => s + p[0], 0) / ring.length;
     const r = (lat0 * Math.PI) / 180;
@@ -115,6 +124,10 @@
     const k = 72 / scaleFt;
     const ox = (DRAW.x0 + DRAW.x1) / 2 - ((minX + maxX) / 2) * k, oy = DRAW.y0 + 58 + (availH - (maxY - minY) * k) / 2 - minY * k;
     const pg = ([x, y]) => [ox + x * k, oy + y * k];
+    // Where a placed item goes when it's first ticked: spread around the middle of the lot.
+    const cx0 = (Math.min(...lot.map((p) => p[0])) + Math.max(...lot.map((p) => p[0]))) / 2, cy0 = (Math.min(...lot.map((p) => p[1])) + Math.max(...lot.map((p) => p[1]))) / 2;
+    const spot = { well: [-0.3, 0.3], meter: [-0.35, -0.42], tank: [0.15, 0.05], dosing: [0.3, 0.05], drainfield: [0.15, 0.3], shed: [-0.3, 0.38] };
+    const spanX = maxX - minX, spanY = maxY - Math.max(minY, 0);
 
     const out = []; // {t:"line",a,b,w,dash} {t:"text",p,s,size,angle,bold,anchor}
     const line = (a, b, w = 1, dash) => out.push({ t: "line", a, b, w, dash });
@@ -161,6 +174,29 @@
         text([(a[0] + b[0]) / 2 + nx * 7, (a[1] + b[1]) / 2 + ny * 7], d.label, 7, { angle: ang });
       });
     }
+    // Well, water meter, tanks, drain field, shed — each one a group the screen lets you drag.
+    const feats = [];
+    (plan.features || []).forEach((f, i) => {
+      const def = FEATURES[f.type]; if (!def) return;
+      if (f.x === undefined || f.y === undefined) { const o = spot[f.type] || [0, 0]; f.x = Math.round(cx0 + o[0] * spanX); f.y = Math.round(cy0 + o[1] * spanY); }
+      f.x = Math.min(Math.max(f.x, minX - 15), maxX + 15); f.y = Math.min(Math.max(f.y, -10), maxY + 15);
+      const w = (f.rot ? +f.h || def.h : +f.w || def.w), h = (f.rot ? +f.w || def.w : +f.h || def.h);
+      const c = pg([f.x, f.y]), pw = Math.max(w * k, def.min || 0), ph = Math.max(h * k, def.min || 0);
+      const start = out.length;
+      out.push({ t: "hit", a: [c[0] - pw / 2 - 6, c[1] - ph / 2 - 6], b: [c[0] + pw / 2 + 6, c[1] + ph / 2 + 14] });
+      if (def.round) out.push({ t: "circle", c, r: pw / 2, w: 1.1 });
+      else {
+        const x0 = c[0] - pw / 2, x1 = c[0] + pw / 2, y0 = c[1] - ph / 2, y1 = c[1] + ph / 2;
+        [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]].forEach(([a, b]) => line(a, b, 1.1, def.dash));
+        if (f.type === "drainfield") for (const t of [1, 3]) { const yy = f.rot ? null : y0 + (ph * t) / 4, xx = f.rot ? x0 + (pw * t) / 4 : null; if (yy !== null) line([x0 + 3, yy], [x1 - 3, yy], 0.4, [2, 2]); else line([xx, y0 + 3], [xx, y1 - 3], 0.4, [2, 2]); }
+      }
+      const name = f.label || def.label, size = 6.5;
+      const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
+      if (fitsInside) text([c[0], c[1]], name, size, { bold: true });
+      else text([c[0], c[1] + ph / 2 + 6], def.round || f.type === "meter" ? name : name, size, { bold: true });
+      for (let j = start; j < out.length; j++) out[j].fid = i;
+      feats.push({ i, x: f.x, y: f.y });
+    });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
     const tip = [nc[0] + Math.cos(na) * 20, nc[1] + Math.sin(na) * 20], tail = [nc[0] - Math.cos(na) * 20, nc[1] - Math.sin(na) * 20];
@@ -193,17 +229,26 @@
     text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
     wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, DRAW.x1 - L0 - 10)
       .forEach((l) => { text([L0, y], l, 6.5, { anchor: "start" }); y -= 8.5; });
-    return { pieces: out, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
+    return { pieces: out, feats, frame: { k, ox, oy }, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
   }
 
   const escX = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   function toSvg(L) {
     const Y = (y) => PAGE_H - y;
-    const body = L.pieces.map((e) => {
+    const one = (e) => {
+      if (e.t === "hit") return `<rect x="${e.a[0].toFixed(1)}" y="${Y(e.b[1]).toFixed(1)}" width="${(e.b[0] - e.a[0]).toFixed(1)}" height="${(e.b[1] - e.a[1]).toFixed(1)}" fill="transparent" stroke="none"/>`;
+      if (e.t === "circle") return `<circle cx="${e.c[0].toFixed(1)}" cy="${Y(e.c[1]).toFixed(1)}" r="${e.r.toFixed(1)}" fill="none" stroke="#000" stroke-width="${e.w}"/>`;
       if (e.t === "line") return `<line x1="${e.a[0].toFixed(1)}" y1="${Y(e.a[1]).toFixed(1)}" x2="${e.b[0].toFixed(1)}" y2="${Y(e.b[1]).toFixed(1)}" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
       const x = e.p[0].toFixed(1), y = Y(e.p[1]).toFixed(1);
       return `<text x="${x}" y="${y}" font-family="Helvetica,Arial,sans-serif" font-size="${e.size}"${e.bold ? ' font-weight="700"' : ""} text-anchor="${e.anchor}" dominant-baseline="central"${e.angle ? ` transform="rotate(${(-e.angle).toFixed(1)} ${x} ${y})"` : ""}>${escX(e.s)}</text>`;
-    }).join("");
+    };
+    let body = "", open = null;
+    for (const e of L.pieces) {
+      const f = e.fid === undefined ? null : e.fid;
+      if (f !== open) { if (open !== null) body += "</g>"; if (f !== null) body += `<g data-feat="${f}" class="spfeat">`; open = f; }
+      body += one(e);
+    }
+    if (open !== null) body += "</g>";
     return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${PAGE_W} ${PAGE_H}" style="background:#fff;width:100%;height:auto;display:block">${body}</svg>`;
   }
   // Draw onto a pdf-lib page (or a new page added to doc).
@@ -213,6 +258,8 @@
     const black = PDFLib.rgb(0, 0, 0);
     const clean = (s) => String(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/·/g, "-").replace(/[^\x20-\x7E\xA0-\xFF]/g, "");
     for (const e of L.pieces) {
+      if (e.t === "hit") continue;
+      if (e.t === "circle") { page.drawCircle({ x: e.c[0], y: e.c[1], size: e.r, borderWidth: e.w, borderColor: black }); continue; }
       if (e.t === "line") { page.drawLine({ start: { x: e.a[0], y: e.a[1] }, end: { x: e.b[0], y: e.b[1] }, thickness: e.w, color: black, dashArray: e.dash || undefined }); continue; }
       const f = e.bold ? bold : font, s = clean(e.s), w = f.widthOfTextAtSize(s, e.size);
       const a = (e.angle * Math.PI) / 180, c = Math.cos(a), sn = Math.sin(a);
@@ -221,5 +268,5 @@
     }
     return page;
   }
-  window.SitePlan = { layout, toSvg, toPdf };
+  window.SitePlan = { layout, toSvg, toPdf, FEATURES };
 })();

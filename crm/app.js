@@ -951,16 +951,25 @@
           <div><label class="f">Width (ft)</label><input class="i" type="number" min="5" step="1" data-pw value="${pr.width || 40}"></div>
           <div><label class="f">Depth (ft)</label><input class="i" type="number" min="5" step="1" data-pd value="${pr.depth || 50}"></div>
           <div><label class="f">From front line (ft)</label><input class="i" type="number" min="0" step="1" data-ps value="${pr.setback ?? 25}"></div>
-          <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div></div>
+          <div><label class="f">Left / right shift (ft)</label><input class="i" type="number" step="1" data-po value="${pr.offset || 0}"></div>
+          <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "PROPOSED HOUSE")}" placeholder="PROPOSED HOUSE"></div></div>
+        <label class="f">Add to the site plan</label>
+        <div class="featctl">${Object.entries(window.SitePlan.FEATURES).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
+          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
+            ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
+              <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}</div>`; }).join("")}</div>
+        <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length ? "Drag the items on the drawing to move them." : ""}</div>
         <div data-pfit></div><div class="planprev"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
-      let sides = 4;
+      let sides = 4, frame = null;
       const preview = () => {
         const cur = ctl.get(); const p2 = cur.plan || defaultPlan(cur.parcel);
         let L; try { L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date()); } catch (e) { q(".planprev").innerHTML = `<div class="none">Couldn't draw the site plan: ${esc(e.message)}</div>`; return; }
         sides = L.sides;
         q(".planprev").innerHTML = window.SitePlan.toSvg(L);
+        frame = L.frame;
+        q("[data-dragtip]").textContent = (p2.features || []).length ? "Drag the items on the drawing to move them." : "";
         q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`
           : L.overlaps ? `<div class="note-info" style="margin-top:8px">The proposed house overlaps an existing building. If it's replacing it, untick "Show the existing building".</div>` : "";
       };
@@ -968,12 +977,50 @@
         const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel);
         if (q("[data-pe]")) np.show_existing = q("[data-pe]").checked;
         np.proposed = { on: q("[data-pp]").checked, width: +q("[data-pw]").value || 40, depth: +q("[data-pd]").value || 50, setback: q("[data-ps]").value === "" ? 25 : +q("[data-ps]").value || 0, offset: +q("[data-po]").value || 0 };
+        np.label = (q("[data-plabel]").value || "").trim();
         q("[data-pdims]").classList.toggle("hidden", !np.proposed.on);
         ctl.set(cur.parcel, np); preview();
       };
       planBox.querySelectorAll("[data-pe],[data-pp]").forEach((x) => x.addEventListener("change", upd));
-      planBox.querySelectorAll("[data-pw],[data-pd],[data-ps],[data-po]").forEach((x) => x.addEventListener("input", upd));
+      planBox.querySelectorAll("[data-pw],[data-pd],[data-ps],[data-po],[data-plabel]").forEach((x) => x.addEventListener("input", upd));
       q("[data-psave]").addEventListener("change", (e) => (form.dataset.psave = e.target.checked ? "1" : "0"));
+      // Well / meter / tanks / drain field / shed: tick to add, size, turn, and drag on the drawing.
+      const feats = () => { const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel); np.features = np.features || []; return { cur, np }; };
+      planBox.querySelectorAll("input[data-feat]").forEach((cb) => cb.addEventListener("change", () => {
+        const { cur, np } = feats(), k = cb.dataset.feat, d = window.SitePlan.FEATURES[k];
+        np.features = np.features.filter((x) => x.type !== k);
+        if (cb.checked) np.features.push({ type: k, w: d.w, h: d.h });
+        const sz = cb.closest(".featrow").querySelector(".fsize"); if (sz) sz.classList.toggle("hidden", !cb.checked);
+        ctl.set(cur.parcel, np); preview();
+      }));
+      planBox.querySelectorAll("[data-fw],[data-fh]").forEach((inp) => inp.addEventListener("input", () => {
+        const { cur, np } = feats(), k = inp.dataset.fw || inp.dataset.fh, f = np.features.find((x) => x.type === k); if (!f) return;
+        if (inp.dataset.fw) f.w = Math.max(1, +inp.value || 1); else f.h = Math.max(1, +inp.value || 1);
+        ctl.set(cur.parcel, np); preview();
+      }));
+      planBox.querySelectorAll("[data-frot]").forEach((b) => b.addEventListener("click", () => {
+        const { cur, np } = feats(), f = np.features.find((x) => x.type === b.dataset.frot); if (!f) return;
+        f.rot = !f.rot; ctl.set(cur.parcel, np); preview();
+      }));
+      const box = q(".planprev");
+      let drag = null;
+      const svgPt = (e) => { const svg = box.querySelector("svg"); const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); };
+      box.addEventListener("pointerdown", (e) => {
+        const g = e.target.closest("[data-feat]"); if (!g || !frame) return;
+        e.preventDefault(); const p0 = svgPt(e); drag = { g, i: +g.dataset.feat, p0, dx: 0, dy: 0 };
+        g.classList.add("dragging"); box.setPointerCapture(e.pointerId);
+      });
+      box.addEventListener("pointermove", (e) => {
+        if (!drag) return; const p = svgPt(e); drag.dx = p.x - drag.p0.x; drag.dy = p.y - drag.p0.y;
+        drag.g.setAttribute("transform", `translate(${drag.dx.toFixed(1)} ${drag.dy.toFixed(1)})`);
+      });
+      const drop = () => {
+        if (!drag) return; const d = drag; drag = null;
+        const { cur, np } = feats(), f = np.features[d.i];
+        if (f && (Math.abs(d.dx) > 0.5 || Math.abs(d.dy) > 0.5)) { f.x = Math.round((f.x + d.dx / frame.k) * 2) / 2; f.y = Math.round((f.y - d.dy / frame.k) * 2) / 2; ctl.set(cur.parcel, np); }
+        preview();
+      };
+      box.addEventListener("pointerup", drop); box.addEventListener("pointercancel", drop);
       q("[data-pturn]").addEventListener("click", () => {
         const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel);
         np.front_side = (Number.isInteger(np.front_side) ? np.front_side : -1) + 1; if (np.front_side >= sides) np.front_side = 0;
