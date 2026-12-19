@@ -248,8 +248,8 @@
       };
       const inLot = shape.every((p) => inside(p, lot));
       const toLot = measure(lot);
-      // The well and water meter are measured to the lot line and the septic, not to the house.
-      const homes = def.outside || f.type === "well" || f.type === "meter" ? [] : house ? [house] : blds;
+      // The well, water meter and shed are measured to the lot line (and the septic), not to the house.
+      const homes = def.outside || f.type === "well" || f.type === "meter" || f.type === "shed" ? [] : house ? [house] : blds;
       let toHouse = null;
       for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
       if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
