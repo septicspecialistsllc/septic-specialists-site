@@ -173,6 +173,25 @@ Code: `worker/staff.js` (API at `/api/staff/*`) and the `staff/` folder (the app
 - **Maintenance** (office logins, or field logins given "Can record maintenance" under Staff → Access): schedules by miles, hours and/or months, whichever comes first. **Record service** marks those schedules done and the problems fixed, and tracks cost per piece. The **Maintenance due**, **Problems**, **Who used what** and **Print tags** pages are office-only.
 - **Access**: on for every role except inspectors; turn it off for a person in Staff → Access.
 
+### Pictures, assignments and training
+- **Picture**: add one when you create a piece of equipment, or tap the picture box on its page to take or change one. It shows on the list, on the check-out screen ("make sure this is the one you're taking") and on the "Assigned to you" cards.
+- **Assigned to**: set it in Edit. That person sees it under "Assigned to you" on their Fleet home. The office can also check equipment out *to* someone from the check-out screen ("Who's taking it").
+- **Training needed to use it**: tick items from the Staff training list in Edit. At check-out the person must have each one signed off by the office (and not expired). If they don't, they're warned and the office gets an email, and the check-out is marked "untrained" in the history. Tick **Don't let anyone check it out until they're signed off** to block it instead; the office can still override.
+
+### Live map and GPS trackers
+- **Fleet → Map** and **CRM → Dispatch board → Map** show every tracked truck and machine (green = moving, orange = stopped, grey = no signal for 30+ min), updating every 15 seconds, plus open help requests. The Dispatch map also shows that day's jobs, numbered and coloured by person. Tap a vehicle for its driver, speed and today's trail. Office logins only.
+- **Fleet → Map → GPS trackers** gives your private server address. Any tracker that can send to a web address (the OsmAnd / Traccar protocol) works:
+  - **Free option**: an old phone in the truck running the **Traccar Client** app, with its server URL set to that address and a device ID like `pumptruck2`.
+  - **Plug-in / hard-wired trackers** (Teltonika, Queclink, Concox…): run them through a free Traccar server that forwards positions to the address.
+  - **Paid services** like Samsara, Bouncie or Motive can be connected too, by pulling positions from their system. Tell Claude which one you use.
+  New devices show up in the list as soon as they report. Pick which truck each one belongs to. Positions are kept for 120 days.
+
+### Get help (emergency button)
+- A red **Vehicle or equipment trouble? Get help** button is on each employee's Staff dashboard, on the portal for field logins, and on Fleet (also **Get help** on each piece of equipment). It works for every team login, even without Fleet access.
+- It starts with **Call 911** for anyone hurt or in danger. The employee picks what happened (breakdown, accident, flat tire, stuck, injury, other), the equipment (whatever they have checked out is preselected), and adds a note. Their phone's GPS location goes with it.
+- The office is emailed straight away. If Twilio is set up, the numbers in the secret **`FLEET_ALERT_SMS`** (comma-separated, e.g. `904-555-1111, 904-555-2222`) are texted too, with a Google Maps link and the employee's phone number. The request shows as a pulsing red pin on both maps and as a red banner on the portal.
+- The employee's location keeps updating while the request is open. When the office taps **On it** and types a reply ("Heath on the way, 20 min"), the employee sees it on their screen and gets a text. Either side can close it (**Resolved** / **I'm OK now**). A breakdown, flat or accident is also logged as a problem on that equipment.
+
 ## CRM (/crm) – replacing ServiceM8
 
 A login-only app at **/crm/** that does what ServiceM8 does, with Permit Progress and Inventory built in. Same logins as Permits and Inventory.

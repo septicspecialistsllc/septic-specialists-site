@@ -65,3 +65,32 @@ CREATE TABLE IF NOT EXISTS fleet_files (
   by_name TEXT, at TEXT NOT NULL DEFAULT (datetime('now')));
 
 CREATE INDEX IF NOT EXISTS fleet_files_ref ON fleet_files(asset_id, kind, ref_id);
+
+CREATE TABLE IF NOT EXISTS fleet_settings (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE TABLE IF NOT EXISTS fleet_gps_devices (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id TEXT NOT NULL UNIQUE, name TEXT, asset_id INTEGER, active INTEGER NOT NULL DEFAULT 1,
+  last_lat REAL, last_lng REAL, last_speed REAL, last_heading REAL, last_at TEXT, last_battery REAL, ignition INTEGER,
+  created_at TEXT NOT NULL DEFAULT (datetime('now')));
+
+CREATE TABLE IF NOT EXISTS fleet_gps_points (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  device_id INTEGER NOT NULL, asset_id INTEGER, lat REAL NOT NULL, lng REAL NOT NULL, speed REAL, heading REAL, at TEXT NOT NULL);
+
+CREATE INDEX IF NOT EXISTS fleet_gps_pts ON fleet_gps_points(asset_id, at);
+
+CREATE TABLE IF NOT EXISTS fleet_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL, user_name TEXT, phone TEXT, asset_id INTEGER, kind TEXT NOT NULL, note TEXT,
+  lat REAL, lng REAL, accuracy REAL, first_lat REAL, first_lng REAL, loc_at TEXT,
+  status TEXT NOT NULL DEFAULT 'Open', at TEXT NOT NULL DEFAULT (datetime('now')),
+  ack_by TEXT, ack_at TEXT, ack_note TEXT, resolved_by TEXT, resolved_at TEXT, resolve_note TEXT, issue_id INTEGER);
+
+CREATE INDEX IF NOT EXISTS fleet_alerts_status ON fleet_alerts(status, at);
+
+-- Added later (run once if creating by hand):
+-- ALTER TABLE fleet_assets ADD COLUMN required_training TEXT;
+-- ALTER TABLE fleet_assets ADD COLUMN block_untrained INTEGER NOT NULL DEFAULT 0;
+-- ALTER TABLE fleet_checkouts ADD COLUMN untrained TEXT;
+-- ALTER TABLE fleet_checkouts ADD COLUMN out_by TEXT;

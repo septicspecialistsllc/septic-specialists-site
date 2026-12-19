@@ -794,7 +794,7 @@ async function linkPermit(request, env, user, jobId) {
 async function visitsBetween(env, from, to, staffId) {
   const rows = await env.CRM_DB.prepare(
     `SELECT v.id, v.job_id, v.staff_id, v.start_at, v.end_at, v.note, v.checked_in_at, v.checked_out_at,
-       j.job_no, j.status, j.site_address, j.description, j.category_id, c.name AS customer
+       j.job_no, j.status, j.site_address, j.description, j.category_id, j.lat, j.lng, c.name AS customer
      FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
      WHERE v.active = 1 AND v.start_at <= ? AND v.end_at >= ? ${staffId ? "AND v.staff_id = ?" : ""}
      ORDER BY v.start_at`
@@ -1785,8 +1785,8 @@ async function logJobSms(request, env, user, jobId, url) {
 
 /* ------------------------------------------------------------------ Twilio */
 
-const twilioOn = (env) => !!(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && (env.TWILIO_FROM || env.TWILIO_MESSAGING_SERVICE_SID));
-function e164(p) {
+export const twilioOn = (env) => !!(env.TWILIO_ACCOUNT_SID && env.TWILIO_AUTH_TOKEN && (env.TWILIO_FROM || env.TWILIO_MESSAGING_SERVICE_SID));
+export function e164(p) {
   const d = String(p || "").replace(/\D/g, "");
   if (d.length === 10) return "+1" + d;
   if (d.length === 11 && d[0] === "1") return "+" + d;
@@ -1794,7 +1794,7 @@ function e164(p) {
 }
 const last10 = (p) => String(p || "").replace(/\D/g, "").slice(-10);
 
-async function twilioSend(env, to, body, origin, mediaUrls = []) {
+export async function twilioSend(env, to, body, origin, mediaUrls = []) {
   const form = new URLSearchParams({ To: to, Body: body, StatusCallback: `${origin}/api/crm/public/twilio/status` });
   if (env.TWILIO_MESSAGING_SERVICE_SID) form.set("MessagingServiceSid", env.TWILIO_MESSAGING_SERVICE_SID); else form.set("From", env.TWILIO_FROM);
   for (const m of mediaUrls) form.append("MediaUrl", m);

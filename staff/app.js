@@ -185,6 +185,7 @@
     ];
     const upcomingOff = d.timeoff.filter((t) => t.status !== "Denied");
     el.innerHTML = `
+      ${owner && window.SSHelp ? `<div id="helpban"></div><div style="margin-bottom:14px">${window.SSHelp.button()}</div>` : ""}
       <div class="kpis">
         <a class="kpi" href="#/e/${uid}/hours"><b id="kh">…</b><span>Hours this pay period</span><small id="khs"></small></a>
         <a class="kpi" href="#/e/${uid}/jobs"><b id="kj">…</b><span>Next job</span><small id="kjs"></small></a>
@@ -202,6 +203,7 @@
         <div class="card"><h3>Training <a class="act btn ghost small" href="#/e/${uid}/training">Open</a></h3>
           ${d.training.length ? d.training.slice(0, 8).map((t) => `<div class="rowi"><div class="sp"><b>${esc(t.name)}</b><div class="mini">${t.trained_on ? "Trained " + esc(fmtDate(t.trained_on)) : esc(t.status)}</div></div>${trainPill(t, d.today)}</div>`).join("") : `<p class="mini">No training on file yet.</p>`}</div>
       </div></div>`;
+    if (owner && window.SSHelp) window.SSHelp.mount(document.getElementById("helpban"));
     api(`/e/${uid}/timecard`).then((t) => {
       const kh = document.getElementById("kh"), ks = document.getElementById("khs");
       if (!kh) return;
@@ -877,6 +879,7 @@
     const me = S.me.user.id, mg = manage();
     try {
       if (p === "/" ) return mg ? await teamPage() : await employeePage(me, "overview");
+      if (p === "/help") { await employeePage(me, "overview"); if (window.SSHelp) window.SSHelp.open(); return; }
       if (p === "/team" && mg) return await teamPage();
       if ((m = p.match(/^\/timeoff(?:\/(\d+))?$/))) return mg ? await timeoffQueue(m[1]) : await employeePage(me, "timeoff", { open: m[1] });
       if ((m = p.match(/^\/hours(?:\/(\d{4}-\d{2}-\d{2}))?$/))) return mg ? await teamHoursPage(m[1]) : await employeePage(me, "hours", { date: m[1] });

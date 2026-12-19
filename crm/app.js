@@ -1935,6 +1935,55 @@
     });
   }
 
+  /* ---------- dispatch map: the day's jobs, GPS-tracked trucks and help requests ---------- */
+  function loadScriptOnce(src) {
+    return new Promise((res, rej) => { if (document.querySelector(`script[src="${src}"]`)) return window.SSMap ? res() : setTimeout(() => (window.SSMap ? res() : rej(new Error("Map didn't load"))), 1500);
+      const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("The map didn't load.")); document.head.appendChild(s); });
+  }
+  let dmapTimer = null;
+  async function showDispatchMap(day) {
+    $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch map</small>${esc(dayLabel(day, { weekday: "long", month: "long", day: "numeric" }))}</h1>
+        <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
+        <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
+        <div class="seg"><button data-view="day">Day</button><button data-view="week">Week</button><button data-view="map" class="on">Map</button></div></div>
+      <div id="dalerts"></div>
+      <div class="dispatch"><div class="card" style="padding:0;overflow:hidden"><div id="dmap" style="height:min(72vh,680px)"></div></div>
+        <div class="card uns"><h3>On the map</h3><div id="dside">${loading()}</div><p class="mini" id="dupd"></p></div></div>`, { wide: true });
+    const reload = () => showSchedule(new URLSearchParams());
+    $app.querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => { const n = +b.dataset.nav; S.sched.day = n === 0 ? today() : addDays(day, n); reload(); }));
+    document.getElementById("pick").addEventListener("change", (e) => { if (e.target.value) { S.sched.day = e.target.value; reload(); } });
+    $app.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { S.sched.view = b.dataset.view; try { localStorage.setItem("crmSchedView", S.sched.view); } catch {} reload(); }));
+    try { await loadScriptOnce("/fleet/live-map.js?v=1"); await window.SSMap.load(); }
+    catch (e) { document.getElementById("dmap").innerHTML = `<div class="none">${esc(e.message)}</div>`; return; }
+    const map = window.SSMap.create(document.getElementById("dmap"));
+    const L = window.L, jl = L.layerGroup().addTo(map), vl = L.layerGroup().addTo(map), al = L.layerGroup().addTo(map), tl = L.layerGroup().addTo(map);
+    const d = await api(`/schedule?from=${day}&to=${day}`);
+    const visits = d.visits.map((v) => ({ ...v, staff_name: staffName(v.staff_id) }));
+    window.SSMap.jobs(jl, visits, (v) => staffColor(v.staff_id));
+    const noLoc = visits.filter((v) => !v.lat || !v.lng);
+    let fleet = null, first = true;
+    map.on("popupopen", async (e) => { const t = e.popup.getElement().querySelector("[data-trail]"); if (t) t.onclick = async () => {
+      const r = await fetch(`/api/fleet/assets/${t.dataset.trail}/track?date=${day}`, { credentials: "same-origin" }).then((x) => x.json()).catch(() => ({ points: [] }));
+      const b = window.SSMap.trail(tl, r.points || []); if (b) map.fitBounds(b, { padding: [40, 40] }); else toast("No trail for that day yet."); }; });
+    const tick = async () => {
+      if (!document.getElementById("dmap")) { clearInterval(dmapTimer); return; }
+      try { const r = await fetch("/api/fleet/map", { credentials: "same-origin" }); fleet = r.ok ? await r.json() : null; } catch { fleet = null; }
+      if (fleet) {
+        window.SSMap.vehicles(vl, fleet.vehicles);
+        window.SSMap.alerts(al, fleet.alerts, {});
+        document.getElementById("dalerts").innerHTML = fleet.alerts.map((a) => `<div class="err" style="margin-bottom:10px"><b>${esc(a.user_name)} needs help — ${esc(a.kind)}</b>${a.asset_name ? " · " + esc(a.asset_name) : ""}${a.note ? ` · “${esc(a.note)}”` : ""}
+          ${a.status === "Acknowledged" ? ` · ${esc(a.ack_by)} is on it` : ""} <a href="/fleet/#/map" style="margin-left:8px">Open in Fleet</a>${a.phone ? ` · <a href="tel:${esc(a.phone)}">Call ${esc(a.phone)}</a>` : ""}</div>`).join("");
+      }
+      document.getElementById("dside").innerHTML = `
+        ${visits.length ? visits.map((v, i) => `<div class="kc" style="border-left:4px solid ${esc(staffColor(v.staff_id))}"><div class="t">${v.lat ? i + 1 + ". " : ""}${hm(v.start_at)} #${esc(v.job_no)} ${esc(v.customer || "")}</div><div class="s">${esc(staffName(v.staff_id))} · ${esc((v.site_address || "").split(",")[0])}${v.lat ? "" : " · no map location"}</div></div>`).join("") : `<div class="none">No jobs booked this day.</div>`}
+        ${fleet ? `<h3 style="margin-top:14px">Trucks & equipment</h3>${fleet.vehicles.length ? fleet.vehicles.map((v) => `<div class="kc" data-veh="${v.id}" style="cursor:pointer"><div class="t"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${window.SSMap.STATE[v.state][0]}"></span> ${esc(v.name)}</div><div class="s">${esc(window.SSMap.STATE[v.state][1])}${v.state === "moving" ? ` · ${Math.round(v.speed)} mph` : ""}${v.driver ? " · " + esc(v.driver) : ""}</div></div>`).join("") : `<div class="none">No GPS trackers reporting. Link them in Fleet → Map → GPS trackers.</div>`}` : ""}`;
+      document.querySelectorAll("[data-veh]").forEach((el) => el.onclick = () => { const v = fleet.vehicles.find((x) => x.id === +el.dataset.veh); map.setView([v.lat, v.lng], 15); });
+      document.getElementById("dupd").textContent = fleet ? `Trucks update every 15 seconds${noLoc.length ? ` · ${noLoc.length} job${noLoc.length > 1 ? "s" : ""} without a map location` : ""}` : noLoc.length ? `${noLoc.length} job(s) without a map location` : "";
+      if (first) { first = false; window.SSMap.fit(map, [...visits.filter((v) => v.lat).map((v) => [v.lat, v.lng]), ...(fleet ? fleet.vehicles.map((v) => [v.lat, v.lng]) : [])]); }
+    };
+    clearInterval(dmapTimer); await tick(); dmapTimer = setInterval(tick, 15000);
+  }
+
   /* ---------- schedule / dispatch ---------- */
   const DAY_START = 7, DAY_HOURS = 11; // 7am – 6pm
   const pct = (s) => { const h = +s.slice(11, 13) + +s.slice(14, 16) / 60; return Math.max(0, Math.min(100, ((h - DAY_START) / DAY_HOURS) * 100)); };
@@ -1943,6 +1992,7 @@
     const day = S.sched.day || today();
     S.sched.day = day;
     const view = S.sched.view;
+    if (view === "map") return showDispatchMap(day);
     const from = view === "week" ? addDays(day, -((parseDay(day).getDay() + 6) % 7)) : day;
     const to = view === "week" ? addDays(from, 6) : day;
     $app.innerHTML = shell("dispatch", loading(), { wide: true });
@@ -1975,7 +2025,7 @@
     $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch board</small>${esc(title)}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
-        <div class="seg"><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button></div>
+        <div class="seg"><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
         <button class="btn primary small" data-book>${I.plus} Book</button></div>
       <div class="dispatch"><div>${view === "week" ? weekGrid : dayGrid}
         ${view === "day" ? `<p class="mini" style="margin-top:8px">Click an empty spot to book someone, or drag a job from the right onto a person's row.</p>` : ""}</div>

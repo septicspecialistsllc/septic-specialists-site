@@ -92,6 +92,8 @@
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
       <div class="hub"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>
         <p class="lead">Everything in one place. Tap an app to open it.</p>
+        ${(() => { const n = (d.fleet && d.fleet.alerts) || d.help_alerts || 0; return n ? `<a href="${d.apps.fleet ? "/fleet/#/map" : "/staff/"}" style="display:block;background:#C62828;color:#fff;border-radius:14px;padding:14px 16px;margin-bottom:14px;text-decoration:none;font-weight:800">${n} help request${n > 1 ? "s" : ""} open — someone needs help with a vehicle or equipment. Open the map ›</a>` : ""; })()}
+        ${d.apps.staff && role !== "admin" && role !== "staff" ? `<div style="margin-bottom:14px"><a href="/staff/#/help" style="display:flex;align-items:center;justify-content:center;gap:8px;min-height:52px;border-radius:14px;background:#C62828;color:#fff;font-weight:800;text-decoration:none">Vehicle or equipment trouble? Get help</a></div>` : ""}
         <div class="tiles">${tiles.join("") || `<div class="empty">Your login doesn't have access to any apps yet. Ask the office.</div>`}</div>
         <div class="idea"><div class="ico">${I.idea}</div><div class="sp"><b>Have an idea to make these apps better?</b><p>Send a suggestion. Add a photo, screenshot or document to show what you mean.</p></div>
           <div class="acts"><button class="btn primary small" id="sg">Make a suggestion</button><a class="btn ghost small" href="#/suggestions">${role === "admin" ? "See all suggestions" : "My suggestions"}</a></div></div>
