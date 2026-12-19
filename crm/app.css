@@ -418,3 +418,4 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .fsize .i{width:62px;padding:6px 8px;height:34px}.fsize .iconbtn{width:34px;height:34px}
 .planprev svg{touch-action:none}.planprev .spfeat{cursor:move}.planprev .spfeat.dragging{opacity:.7}
 .planprev .spfeat:hover rect{fill:rgba(141,198,63,.12)}
+.fdist{flex-basis:100%;margin:-4px 0 2px 28px;color:var(--forest-2)}.fdist:empty{display:none}

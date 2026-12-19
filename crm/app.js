@@ -957,18 +957,25 @@
         <div class="featctl">${Object.entries(window.SitePlan.FEATURES).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
           return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
-              <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}</div>`; }).join("")}</div>
+              <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
+            <span class="fdist mini" data-fdist="${k}"></span></div>`; }).join("")}</div>
+        <label class="check" style="margin-top:4px"><input type="checkbox" data-pdist ${pl.show_dists !== false ? "checked" : ""}> Show distances to the lot line and the house on the plan</label>
         <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length ? "Drag the items on the drawing to move them." : ""}</div>
         <div data-pfit></div><div class="planprev"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
       let sides = 4, frame = null;
+      const ftx = (v) => (Math.round(v * 10) / 10).toString() + "'";
       const preview = () => {
         const cur = ctl.get(); const p2 = cur.plan || defaultPlan(cur.parcel);
         let L; try { L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date()); } catch (e) { q(".planprev").innerHTML = `<div class="none">Couldn't draw the site plan: ${esc(e.message)}</div>`; return; }
         sides = L.sides;
         q(".planprev").innerHTML = window.SitePlan.toSvg(L);
         frame = L.frame;
+        planBox.querySelectorAll("[data-fdist]").forEach((el) => {
+          const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
+          el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : ""].filter(Boolean).join(" · ");
+        });
         q("[data-dragtip]").textContent = (p2.features || []).length ? "Drag the items on the drawing to move them." : "";
         q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`
           : L.overlaps ? `<div class="note-info" style="margin-top:8px">The proposed house overlaps an existing building. If it's replacing it, untick "Show the existing building".</div>` : "";
@@ -986,6 +993,7 @@
       q("[data-psave]").addEventListener("change", (e) => (form.dataset.psave = e.target.checked ? "1" : "0"));
       // Well / meter / tanks / drain field / shed: tick to add, size, turn, and drag on the drawing.
       const feats = () => { const cur = ctl.get(); const np = cur.plan || defaultPlan(cur.parcel); np.features = np.features || []; return { cur, np }; };
+      q("[data-pdist]").addEventListener("change", (e) => { const { cur, np } = feats(); np.show_dists = e.target.checked; ctl.set(cur.parcel, np); preview(); });
       planBox.querySelectorAll("input[data-feat]").forEach((cb) => cb.addEventListener("change", () => {
         const { cur, np } = feats(), k = cb.dataset.feat, d = window.SitePlan.FEATURES[k];
         np.features = np.features.filter((x) => x.type !== k);

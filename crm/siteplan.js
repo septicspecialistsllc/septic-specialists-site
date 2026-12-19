@@ -44,6 +44,22 @@
     if (area(pts) < 0) pts.reverse(); // counter-clockwise: the lot is on the left of every side
     return pts;
   }
+  // Closest point on segment a–b to p.
+  function segNear(p, a, b) {
+    const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1;
+    const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L));
+    return [a[0] + t * dx, a[1] + t * dy];
+  }
+  // Shortest gap between two outlines (as closed rings), with the two end points.
+  function gap(A, B) {
+    let best = { d: Infinity };
+    const edges = (R) => R.map((p, i) => [p, R[(i + 1) % R.length]]);
+    for (const [P, Q, flip] of [[A, B, false], [B, A, true]]) for (const p of P) for (const [a, b] of edges(Q)) {
+      const q = segNear(p, a, b), d = dist(p, q);
+      if (d < best.d) best = flip ? { d, p: q, q: p } : { d, p, q };
+    }
+    return best;
+  }
   function segDist(p, a, b) {
     const dx = b[0] - a[0], dy = b[1] - a[1], L = dx * dx + dy * dy || 1;
     const t = Math.max(0, Math.min(1, ((p[0] - a[0]) * dx + (p[1] - a[1]) * dy) / L));
@@ -194,8 +210,34 @@
       const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
       if (fitsInside) text([c[0], c[1]], name, size, { bold: true });
       else text([c[0], c[1] + ph / 2 + 6], def.round || f.type === "meter" ? name : name, size, { bold: true });
+      // Distance to the nearest lot line and to the house (proposed house, or the nearest existing building).
+      const shape = def.round ? [[f.x, f.y]] : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
+      const rad = def.round ? w / 2 : 0;
+      const measure = (target) => {
+        const g = gap(shape, target); if (!isFinite(g.d)) return null;
+        if (rad) { const L = g.d || 1; g.p = [g.p[0] + ((g.q[0] - g.p[0]) * rad) / L, g.p[1] + ((g.q[1] - g.p[1]) * rad) / L]; g.d = Math.max(0, g.d - rad); }
+        return g;
+      };
+      const inLot = shape.every((p) => inside(p, lot));
+      const toLot = measure(lot);
+      const homes = house ? [house] : blds;
+      let toHouse = null;
+      for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
+      if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
+      if (plan.show_dists !== false) {
+        const dim = (g) => {
+          if (!g || g.d < 0.5) return;
+          const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6) return;
+          line(a, b, 0.45, [2, 2]);
+          const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
+          line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.6);
+          let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
+          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang });
+        };
+        dim(toLot); dim(toHouse);
+      }
       for (let j = start; j < out.length; j++) out[j].fid = i;
-      feats.push({ i, x: f.x, y: f.y });
+      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
