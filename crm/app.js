@@ -1018,8 +1018,9 @@
     // Boxes to type the real measured distances (left blank, the plan shows the distance it measured).
     const OV_KEYS = { well: ["lot", "septic"], meter: ["lot", "septic"], shed: ["lot"], tank: ["lot", "house"], dosing: ["lot", "house"], drainfield: ["lot", "house"], nwell: ["lot", "septic"] };
     const OV_LABEL = { lot: "to lot line", house: "to house", septic: "to septic" };
+    // (Older plans may hold typed labels; distances now always match the drawing.)
     const ovInputs = (f, k, i) => `<span class="dov ${f ? "" : "hidden"}" data-fovk="${k}"${i !== null ? ` data-fovi="${i}"` : ""}>${(OV_KEYS[k] || []).map((key) =>
-      `<label><input class="i" data-ov="${key}" value="${esc((f && f.ov && f.ov[key]) || "")}" inputmode="decimal" placeholder="—"> ft ${OV_LABEL[key]}</label>`).join("")}</span>`;
+      `<label><input class="i" data-ov="${key}" value="" inputmode="decimal" placeholder="—" title="Type the distance to move it there"> ft ${OV_LABEL[key]}</label>`).join("")}</span>`;
     function drawPlan() {
       const { parcel: pc, plan } = ctl.get(); const pl = plan || defaultPlan(pc); const pr = pl.proposed || {};
       const nb = (pc.buildings || []).length;
@@ -1068,7 +1069,8 @@
         });
         planBox.querySelectorAll(".dov").forEach((box) => {
           const f = box.dataset.fovi !== undefined ? (L.feats || []).find((x) => x.i === +box.dataset.fovi) : (L.feats || []).find((x) => x.type === box.dataset.fovk);
-          box.querySelectorAll("[data-ov]").forEach((inp) => { const v = f ? f["to_" + inp.dataset.ov] : null; inp.placeholder = v !== null && v !== undefined ? String(v) : "—"; });
+          // Boxes always show the real distance as drawn (dragging updates them); the one being typed in is left alone.
+          box.querySelectorAll("[data-ov]").forEach((inp) => { if (document.activeElement === inp) return; const v = f ? f["to_" + inp.dataset.ov] : null; inp.value = v !== null && v !== undefined ? String(v) : ""; inp.disabled = !(f && f.vec && f.vec[inp.dataset.ov]); });
         });
         planBox.querySelectorAll("[data-fdist]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
@@ -1105,13 +1107,24 @@
         const dist = row.querySelector("[data-ndist]");
         if (dist) dist.addEventListener("input", () => { get().dist = dist.value === "" ? null : +dist.value; preview(); });
       });
-      planBox.querySelectorAll(".dov").forEach((box) => box.querySelectorAll("[data-ov]").forEach((inp) => inp.addEventListener("input", () => {
+      // Typing a distance moves the item so it really is that far (along the measuring line).
+      const moveTo = (box, key, want) => {
         const { cur, np } = feats();
-        const f = box.dataset.fovi !== undefined ? np.features[+box.dataset.fovi] : np.features.find((x) => x.type === box.dataset.fovk);
-        if (!f) return; f.ov = f.ov || {};
-        const v = inp.value.trim(); if (v) f.ov[inp.dataset.ov] = v; else delete f.ov[inp.dataset.ov];
+        const idx = box.dataset.fovi !== undefined ? +box.dataset.fovi : np.features.findIndex((x) => x.type === box.dataset.fovk);
+        const f = np.features[idx]; if (!f || !isFinite(want) || want < 0) return;
+        delete f.ov;
+        for (let k = 0; k < 4; k++) {
+          const L = window.SitePlan.layout(cur.parcel, np, agentInfo(), ctl.date()), m = (L.feats || []).find((x) => x.i === idx);
+          const have = m && m["to_" + key], v = m && m.vec && m.vec[key];
+          if (have === null || have === undefined || !v || Math.abs(have - want) < 0.05) break;
+          f.x = Math.round((f.x + v[0] * (want - have)) * 100) / 100; f.y = Math.round((f.y + v[1] * (want - have)) * 100) / 100;
+        }
         ctl.set(cur.parcel, np); preview();
-      })));
+      };
+      planBox.querySelectorAll(".dov").forEach((box) => box.querySelectorAll("[data-ov]").forEach((inp) => {
+        inp.addEventListener("change", () => { const v = parseFloat(inp.value); if (isFinite(v)) { inp.blur(); moveTo(box, inp.dataset.ov, v); } });
+        inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); inp.dispatchEvent(new Event("change")); } });
+      }));
       q("[data-pdist]").addEventListener("change", (e) => { const { cur, np } = feats(); np.show_dists = e.target.checked; ctl.set(cur.parcel, np); preview(); });
       planBox.querySelectorAll("input[data-feat]").forEach((cb) => cb.addEventListener("change", () => {
         const { cur, np } = feats(), k = cb.dataset.feat, d = window.SitePlan.FEATURES[k];

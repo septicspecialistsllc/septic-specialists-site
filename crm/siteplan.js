@@ -236,9 +236,13 @@
         if (f.type === "drainfield") for (const t of [1, 3]) { const yy = f.rot ? null : y0 + (ph * t) / 4, xx = f.rot ? x0 + (pw * t) / 4 : null; if (yy !== null) line([x0 + 3, yy], [x1 - 3, yy], 0.4, [2, 2]); else line([xx, y0 + 3], [xx, y1 - 3], 0.4, [2, 2]); }
       }
       const name = (f.label || def.label) + (f.off ? " (OFF PAGE)" : ""), size = 6.5;
+      // Size under the name for tanks, drain field and shed (e.g. 20' x 40').
+      const dimTxt = !def.round && f.type !== "meter" ? `${ft(w)} x ${ft(h)}` : "";
       const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
-      if (fitsInside) text([c[0], c[1]], name, size, { bold: true });
-      else text([c[0], c[1] + ph / 2 + 6], def.round || f.type === "meter" ? name : name, size, { bold: true });
+      const fitsTwo = fitsInside && ph > size * 2 + 6 && dimTxt.length * 6 * 0.55 < pw - 4;
+      if (fitsTwo) { text([c[0], c[1] + 3.5], name, size, { bold: true }); text([c[0], c[1] - 4.5], dimTxt, 6); }
+      else if (fitsInside) { text([c[0], c[1]], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] - ph / 2 - 6], dimTxt, 6); }
+      else { text([c[0], c[1] + ph / 2 + (dimTxt ? 13 : 6)], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] + ph / 2 + 5], dimTxt, 6); }
       // Distance to the nearest lot line and to the house (proposed house, or the nearest existing building).
       const shape = def.round ? [[f.x, f.y]] : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
       const rad = def.round ? w / 2 : 0;
@@ -255,17 +259,23 @@
       for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
       if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
       if (plan.show_dists !== false) {
-        const dim = (g, typed) => {
-          if (!g || (g.d < 0.5 && !typed)) return;
-          const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6 && !typed) return;
+        const dim = (g) => {
+          if (!g || g.d < 0.5) return;
+          const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6) return;
           line(a, b, 0.45, [2, 2]);
           const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
           line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.6);
           let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], typed ? typedFt(typed) : ft(g.d), 6, { angle: ang, bold: !!typed });
+          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang });
         };
-        const ov = f.ov || {};
-        if (!f.off) dim(toLot, ov.lot); dim(toHouse, ov.house);
+        if (f.type === "drainfield") {
+          // Drain field: a distance off every side, to the lot line or the house, whichever comes first.
+          const obst = [lot, ...(house ? [house] : blds)];
+          for (const [o, dv] of [[[f.x - w / 2, f.y], [-1, 0]], [[f.x + w / 2, f.y], [1, 0]], [[f.x, f.y - h / 2], [0, -1]], [[f.x, f.y + h / 2], [0, 1]]]) {
+            let best = null; for (const R of obst) { const t = ray(o, dv, R); if (t !== null && (best === null || t < best)) best = t; }
+            if (best !== null) dim({ p: o, q: [o[0] + dv[0] * best, o[1] + dv[1] * best], d: best });
+          }
+        } else { if (!f.off) dim(toLot); dim(toHouse); }
       }
       let toSeptic = null;
       if (f.type === "well" || f.type === "meter" || f.type === "nwell") {
@@ -275,7 +285,6 @@
         }
         // A well too far away to draw: its marker sits at the edge and the distance is the one typed in.
         if (f.off && toSeptic) toSeptic = { ...toSeptic, d: +f.dist || 0, typed: true };
-        const typedSeptic = !f.off && f.ov && f.ov.septic;
         if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
           const a = pg(toSeptic.p), b = pg(toSeptic.q);
           if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
@@ -283,12 +292,15 @@
             const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
             line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
             let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], (typedSeptic ? typedFt(typedSeptic) : ft(toSeptic.d)) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
+            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
           }
         }
       }
       for (let j = start; j < out.length; j++) out[j].fid = i;
-      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      // Direction to push the item to change each distance (unit vector from the target toward the item, in feet).
+      const unit = (g) => { if (!g) return null; const vx = g.p[0] - g.q[0], vy = g.p[1] - g.q[1], L = Math.hypot(vx, vy); return L > 0.01 ? [vx / L, vy / L] : null; };
+      const vec = { lot: unit(toLot), house: unit(toHouse), septic: toSeptic && !toSeptic.typed ? unit(toSeptic) : null };
+      feats.push({ i, vec, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
