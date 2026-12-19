@@ -108,7 +108,7 @@ get a low-stock alarm, and email restock orders to each distributor.
 
 ## Team portal (/portal) – everything in one place
 
-**septicspecialistsllc.com/portal** (also **/team** and **/login**) is the one page the team opens: log in once, then tap CRM, Permits or Inventory.
+**septicspecialistsllc.com/portal** (also **/team** and **/login**) is the one page the team opens: log in once, then tap CRM, Permits, Inventory, Truck receipts or Staff.
 Each app shows what needs attention right now (to schedule, to invoice, unpaid invoices; open permits, inspections requested, waiting final;
 low stock and open job lists). Add it to a phone's home screen to get one icon for everything. The logo at the top of every app goes back to it.
 
@@ -116,6 +116,45 @@ low stock and open job lists). Add it to a phone's home screen to get one icon f
 - Installers / techs (`crew`): CRM (their jobs today, next stop) and Inventory.
 - Inspectors: Permits only.
 - Code: `portal/` (page) and `/api/crm/hub` in `worker/crm.js` (counts).
+
+## Staff app (/staff)
+
+**septicspecialistsllc.com/staff** (also a **Staff** tile on the team portal). Every employee gets their own dashboard; the office sees the same screens for anyone.
+Code: `worker/staff.js` (API at `/api/staff/*`) and the `staff/` folder (the app). Same logins as everything else.
+
+- **Employee dashboard**: hours this pay period, next job, latest pay stub, anything waiting for their signature, upcoming time off and PTO balances.
+- **Hours** (from uAttend): each pay period's punches by day, totals (regular, overtime, vacation, sick, holiday), weeks, time-off balances and the clock's
+  estimated gross pay. Missing punches are flagged. Go back to earlier pay periods. Read-only: punches are still fixed in uAttend.
+- **Pay stubs**: QuickBooks Online doesn't let a company's own app read pay stubs (Intuit only opens its Payroll API to approved partners),
+  so the office uploads them. **Pay stubs → Import**: in QuickBooks, Payroll → Employees → Paycheck list → tick the paychecks → Print pay stubs → save the PDF,
+  then drop it in. The app splits it by page, matches each page to the person by name, reads the pay date, period and net pay, lets you check it, and uploads.
+  Each person only sees their own, and can be emailed that it's ready. The page also links to QuickBooks Workforce (W-2s, year-to-date).
+- **Jobs**: their visits on the CRM dispatch board (last 7 days, today, next 3 weeks) and jobs queued to them. Linked by Profile → "Name on the CRM schedule"
+  (or matched by login email / name).
+- **Time off**: employees request it (type, days or part of a day, note, optional file). The office gets an email; **Time off** shows what's waiting, who's off
+  today and what's coming up. Reviewing a request shows any jobs they're booked on those days and who else is off. Approve / deny emails the employee.
+  Employees can cancel a pending request, or an approved one before it starts (the office is emailed).
+- **Training**: the office records what someone was trained on (from the **Training list**, or typed in), when, by whom, and signs it off.
+  The employee signs that they received it. Items with "redo every N months" get an expiry date and show as expiring 30 days ahead. Attach certificates.
+- **Records** (discipline): coaching, written / final warnings, suspensions, notes to file, with what happened, what needs to happen next and attachments.
+  Shared records are emailed (without details) and the employee acknowledges them, with room for their side. "Office only" records aren't shown to them.
+  Only an admin can delete a record.
+- **Documents**: licenses, CDL / medical cards, certificates, signed handbooks. Employees can upload their own; the office can mark a file "office only".
+- **Profile**: employees edit their phone and emergency contact; the office also sets job title, hire date, the CRM schedule name, the uAttend person and private notes.
+- **Access** (per person): role (Admin / Office / Installer-Tech / Driver) and which apps they can open: CRM, Permits, Inventory, Truck receipts, Staff.
+  Unticking an app keeps them out of it completely (enforced on the server for every API call, and the portal hides the tile). Office logins can be given
+  **Can manage staff** (see everyone's hours, pay stubs, records and training, and approve time off). Admins always can. Only admins change access,
+  add employees, or send the **set-password link** (good for 7 days). Inspector logins stay in Permits → More → Logins.
+
+### Setup
+
+1. **uAttend**: ask uAttend support (from an admin account, through their Help Center) for an API key for your own company app reading timecards.
+   Add it as the Cloudflare secret **`UATTEND_API_KEY`**. Then link each person: Team → person → Profile → "Person in uAttend" (or the Hours tab).
+2. Optional secrets: `STAFF_NOTIFY_TO` (who gets time-off requests; defaults to `LEAD_EMAIL_TO`), `QBO_WORKFORCE_URL`.
+3. Database: nothing to run. The staff tables (`staff-db/schema.sql`) are created in the logins database (`septic-permits`) the first time the portal or
+   Staff app is opened, along with the new `users.access` column.
+4. Files go in the `crm-files` R2 bucket under `staff/`. To keep them in their own bucket instead, create one (e.g. `staff-files`) and bind it as `STAFF_FILES`.
+5. Give office managers the right: Staff → Team → person → Access → **Can manage staff**.
 
 ## CRM (/crm) – replacing ServiceM8
 

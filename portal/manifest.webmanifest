@@ -1,7 +1,7 @@
 {
   "name": "Septic Specialists Team",
   "short_name": "Septic Team",
-  "description": "CRM, Permits and Inventory in one place.",
+  "description": "CRM, Permits, Inventory and Staff in one place.",
   "start_url": "/portal/",
   "scope": "/portal/",
   "display": "standalone",

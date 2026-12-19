@@ -24,6 +24,7 @@
 import {
   currentUser, json, bad, clean, nn, oneLine, validEmail, sameOrigin, readJson, randomToken, sendMail, mailHtml, mailText, esc,
 } from "./permits.js";
+import { hubStaff } from "./staff.js";
 
 const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
@@ -361,6 +362,7 @@ async function hub(env, user) {
       };
     });
   }
+  await hubStaff(env, user, out);
   return json(out);
 }
 
