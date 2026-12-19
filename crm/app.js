@@ -1007,8 +1007,8 @@
         if (!pt) { msg.textContent = "No map point for this address; type the directions."; return; }
         msg.textContent = "Working out directions from the nearest major intersection…";
         try {
-          const r = await api(`/property/directions?lat=${pt[1]}&lng=${pt[0]}&label=${encodeURIComponent(a0.site_street || "The property")}`);
-          ap.directions = r.directions; box.querySelector('[data-ak="directions"]').value = r.directions; msg.textContent = `${r.miles} mi from ${r.from.join(" & ")}. Check it and edit if needed.`; planRefresh();
+          const r = await api(`/property/directions?lat=${pt[1]}&lng=${pt[0]}&label=${encodeURIComponent(a0.site_street || "The property")}&street=${encodeURIComponent(cur.parcel.street || "")}`);
+          ap.directions = r.directions; box.querySelector('[data-ak="directions"]').value = r.directions; msg.textContent = r.rough ? `Rough directions only (the route service didn't answer): ${r.miles} mi from ${r.from.join(" & ")}. Edit as needed or tap Redo.` : `${r.miles} mi from ${r.from.join(" & ")}. Check it and edit if needed.`; planRefresh();
         } catch (e) { msg.textContent = e.message; }
       };
       box.querySelector("[data-getdir]").addEventListener("click", getDir);

@@ -2587,33 +2587,11 @@ const roadName = (s) => ROAD_ABBR.reduce((t, [re, r]) => t.replace(re, r), Strin
 async function directionsTo(env, url) {
   const lat = parseFloat(url.searchParams.get("lat")), lng = parseFloat(url.searchParams.get("lng"));
   const label = clean(url.searchParams.get("label"), 120) || "the property";
+  const street = clean(url.searchParams.get("street"), 120);
   if (!isFinite(lat) || !isFinite(lng)) return bad("Look up the property first.");
-  // 1) Major roads nearby, and where two differently-named ones meet.
-  let inter = null;
-  for (const radius of [2500, 6000, 12000]) {
-    const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})[highway~"^(motorway_link|trunk|trunk_link|primary|secondary)$"][name];out body;>;out skel qt;`;
-    let d = null;
-    for (const base of env.OVERPASS_URL ? [env.OVERPASS_URL] : OVERPASS_URLS) {
-      try {
-        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
-        const r = await fetch(base, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "SepticSpecialists-CRM/1.0 (info@septicspecialistsllc.com)", Accept: "application/json" }, signal: ctl.signal });
-        clearTimeout(t);
-        if (!r.ok) throw new Error("HTTP " + r.status);
-        d = await r.json(); break;
-      } catch (e) { console.log("overpass", base, String(e)); }
-    }
-    if (!d) return bad("The map service for directions didn't answer. Try Redo in a minute, or type the directions.", 502);
-    const nodes = {}, names = {};
-    for (const el of d.elements || []) if (el.type === "node") nodes[el.id] = [el.lon, el.lat];
-    for (const el of d.elements || []) if (el.type === "way") for (const n of el.nodes || []) { (names[n] = names[n] || new Set()).add(roadName(el.tags.ref && !el.tags.name ? el.tags.ref : el.tags.name)); }
-    let best = null;
-    for (const [id, set] of Object.entries(names)) {
-      if (set.size < 2 || !nodes[id]) continue;
-      const [x, y] = nodes[id], dd = (x - lng) ** 2 * Math.cos((lat * Math.PI) / 180) ** 2 + (y - lat) ** 2;
-      if (!best || dd < best.dd) best = { dd, pt: nodes[id], names: [...set].slice(0, 2) };
-    }
-    if (best) { inter = best; break; }
-  }
+  // 1) The nearest crossing of two major roads: FDOT's functional-classification roads first, OpenStreetMap as a backup.
+  let inter = await fdotIntersection(env, lat, lng).catch((e) => { console.log("fdot roads", String(e)); return null; });
+  if (!inter) inter = await osmIntersection(env, lat, lng).catch((e) => { console.log("osm roads", String(e)); return null; });
   if (!inter) return bad("Couldn't find a major intersection nearby. Type the directions instead.", 404);
   // 2) Drive from there to the property.
   let route;
@@ -2622,7 +2600,13 @@ async function directionsTo(env, url) {
     const r = await getJsonT(u, 12000);
     route = r && r.routes && r.routes[0];
   } catch (e) { console.log("osrm", String(e)); }
-  if (!route) return bad("Couldn't work out the route. Type the directions instead.", 502);
+  if (!route) {
+    // No route service: give the general way from the intersection.
+    const dx = (lng - inter.pt[0]) * Math.cos((lat * Math.PI) / 180), dy = lat - inter.pt[1], miles = (Math.hypot(dx, dy) * 69.05).toFixed(1);
+    const dir = compass((Math.atan2(dx, dy) * 180) / Math.PI);
+    const text = `From the intersection of ${inter.names[0]} and ${inter.names[1]}, the property is about ${miles} mi to the ${dir}: ${label}${street ? " on " + street : ""}.`;
+    return json({ ok: true, directions: text, from: inter.names, miles: +miles, rough: true });
+  }
   const steps = route.legs[0].steps;
   const parts = [`From the intersection of ${inter.names[0]} and ${inter.names[1]}`];
   steps.forEach((st, i) => {
@@ -2638,6 +2622,88 @@ async function directionsTo(env, url) {
   });
   const text = parts.map((x) => x.charAt(0).toUpperCase() + x.slice(1)).join(". ") + ".";
   return json({ ok: true, directions: text, from: inter.names, miles: Math.round((route.distance / 1609.344) * 10) / 10 });
+}
+
+// FDOT functional classification roads (statewide, kept by the state) — arterials and collectors, not interstates.
+const FDOT_FUNCLASS_URL = "https://services1.arcgis.com/O1JpcwDW8sjYuddV/arcgis/rest/services/Functional_Classification_TDA/FeatureServer/0/query";
+const MAJOR_FC = new Set([2, 6, 7, 14, 16, 17]);
+const isMajor = (v) => { const n = parseInt(String(v ?? "").match(/\d+/) || "", 10); if (n) return MAJOR_FC.has(n); return /principal|minor arterial|major collector|urban collector/i.test(String(v || "")) && !/interstate|freeway|expressway/i.test(String(v || "")); };
+function segCross(a, b, c, d) {
+  const r = [b[0] - a[0], b[1] - a[1]], s2 = [d[0] - c[0], d[1] - c[1]], den = r[0] * s2[1] - r[1] * s2[0];
+  if (Math.abs(den) < 1e-14) return null;
+  const t = ((c[0] - a[0]) * s2[1] - (c[1] - a[1]) * s2[0]) / den, u = ((c[0] - a[0]) * r[1] - (c[1] - a[1]) * r[0]) / den;
+  return t >= -1e-6 && t <= 1 + 1e-6 && u >= -1e-6 && u <= 1 + 1e-6 ? [a[0] + t * r[0], a[1] + t * r[1]] : null;
+}
+async function streetIntersectionName(env, pt) {
+  const r = await getJsonT(`${env.REVGEO_URL || "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode"}?${new URLSearchParams({ location: `${pt[0]},${pt[1]}`, featureTypes: "StreetInt", f: "json" })}`, 7000);
+  const a = r && r.address && (r.address.Address || r.address.Match_addr || "");
+  const parts = String(a).split(/\s*&\s*/).map((x) => roadName(x.replace(/,.*$/, "").trim())).filter(Boolean);
+  return parts.length >= 2 ? parts.slice(0, 2) : null;
+}
+async function fdotIntersection(env, lat, lng) {
+  const url = env.FDOT_ROADS_URL || FDOT_FUNCLASS_URL;
+  for (const km of [2.5, 6, 12]) {
+    const dLat = km / 111, dLng = km / (111 * Math.cos((lat * Math.PI) / 180));
+    const r = await getJsonT(`${url}?${new URLSearchParams({ geometry: `${lng - dLng},${lat - dLat},${lng + dLng},${lat + dLat}`, geometryType: "esriGeometryEnvelope", inSR: "4326",
+      spatialRel: "esriSpatialRelIntersects", where: "1=1", outFields: "*", returnGeometry: "true", outSR: "4326", geometryPrecision: "6", resultRecordCount: "2000", f: "json" })}`, 12000);
+    if (r && r.error) throw new Error(r.error.message || "FDOT roads error");
+    const feats = (r.features || []);
+    if (feats[0]) console.log("fdot fields", Object.keys(feats[0].attributes).join(","), JSON.stringify(feats[0].attributes).slice(0, 200));
+    const fcKey = feats[0] && Object.keys(feats[0].attributes).find((k) => /^FUNCLASS$/i.test(k) || /FUNC.*CLASS|FC_?CODE/i.test(k));
+    const idKey = feats[0] && Object.keys(feats[0].attributes).find((k) => /^ROADWAY$/i.test(k) || /ROAD.?ID|ROADWAY/i.test(k));
+    const roads = feats.filter((f) => f.geometry && f.geometry.paths && (!fcKey || isMajor(f.attributes[fcKey])));
+    // Segments bucketed on a small grid so only nearby pieces are compared.
+    const G = 0.004, grid = new Map(), cand = [];
+    roads.forEach((f, fi) => {
+      const rid = idKey ? String(f.attributes[idKey]) : String(fi);
+      for (const path of f.geometry.paths) for (let i = 1; i < path.length; i++) {
+        const a = path[i - 1], b = path[i], seg = { a, b, rid };
+        const x0 = Math.floor(Math.min(a[0], b[0]) / G), x1 = Math.floor(Math.max(a[0], b[0]) / G), y0 = Math.floor(Math.min(a[1], b[1]) / G), y1 = Math.floor(Math.max(a[1], b[1]) / G);
+        for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+          const k = x + ":" + y, list = grid.get(k) || [];
+          for (const o of list) if (o.rid !== rid) { const p = segCross(a, b, o.a, o.b); if (p) cand.push(p); }
+          list.push(seg); grid.set(k, list);
+        }
+      }
+    });
+    if (!cand.length) continue;
+    const dd = (p) => ((p[0] - lng) * Math.cos((lat * Math.PI) / 180)) ** 2 + (p[1] - lat) ** 2;
+    cand.sort((p, q) => dd(p) - dd(q));
+    // Name the crossing (try the closest few until one has two street names).
+    for (const p of cand.slice(0, 4)) {
+      const names = await streetIntersectionName(env, p).catch(() => null);
+      if (names) return { pt: p, names };
+    }
+  }
+  return null;
+}
+async function osmIntersection(env, lat, lng) {
+  for (const radius of [2500, 6000]) {
+    const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})[highway~"^(trunk|primary|secondary)$"][name];out body;>;out skel qt;`;
+    let d = null;
+    for (const base of env.OVERPASS_URL ? [env.OVERPASS_URL] : OVERPASS_URLS) {
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 8000);
+        const r = await fetch(`${base}?data=${encodeURIComponent(q)}`, { headers: { "User-Agent": "SepticSpecialists-CRM/1.0 (info@septicspecialistsllc.com)", Accept: "application/json" }, signal: ctl.signal });
+        clearTimeout(t);
+        const txt = await r.text();
+        if (!r.ok || txt.trim().startsWith("<")) throw new Error("HTTP " + r.status + " " + txt.slice(0, 160).replace(/\s+/g, " "));
+        d = JSON.parse(txt); break;
+      } catch (e) { console.log("overpass", base, String(e)); }
+    }
+    if (!d) return null;
+    const nodes = {}, names = {};
+    for (const el of d.elements || []) if (el.type === "node") nodes[el.id] = [el.lon, el.lat];
+    for (const el of d.elements || []) if (el.type === "way") for (const n of el.nodes || []) (names[n] = names[n] || new Set()).add(roadName(el.tags.name));
+    let best = null;
+    for (const [id, set] of Object.entries(names)) {
+      if (set.size < 2 || !nodes[id]) continue;
+      const [x, y] = nodes[id], dd = (x - lng) ** 2 * Math.cos((lat * Math.PI) / 180) ** 2 + (y - lat) ** 2;
+      if (!best || dd < best.dd) best = { dd, pt: nodes[id], names: [...set].slice(0, 2) };
+    }
+    if (best) return best;
+  }
+  return null;
 }
 
 /* ---- the signature stamped on permit applications ---- */
