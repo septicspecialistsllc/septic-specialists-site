@@ -1,0 +1,15 @@
+{
+  "name": "Septic Specialists Fleet",
+  "short_name": "Fleet",
+  "description": "Check equipment out and in, miles, hours and maintenance.",
+  "start_url": "/fleet/",
+  "scope": "/fleet/",
+  "display": "standalone",
+  "background_color": "#F6F8F2",
+  "theme_color": "#1F3D0C",
+  "icons": [
+    { "src": "/fleet/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/fleet/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/fleet/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

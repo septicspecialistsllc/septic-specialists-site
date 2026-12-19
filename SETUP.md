@@ -156,6 +156,23 @@ Code: `worker/staff.js` (API at `/api/staff/*`) and the `staff/` folder (the app
 4. Files go in the `crm-files` R2 bucket under `staff/`. To keep them in their own bucket instead, create one (e.g. `staff-files`) and bind it as `STAFF_FILES`.
 5. Give office managers the right: Staff → Team → person → Access → **Can manage staff**.
 
+### One place for people
+- Everyone **active on the CRM schedule** gets a Staff login automatically the first time an admin opens Staff → Team (and again later for anyone new from ServiceM8 or the CRM). Logins are matched by email, then full name, then first name. People with office titles (office, admin, manager, dispatch…) get the Office role; everyone else gets Installer / Tech. **No emails are sent.** New people show "No password yet" until you press **Email set-password links** on the Team page (or send a link from their Access tab).
+- Left out on purpose: placeholder names ("Holding temp", "test", "TBD"…) and anyone without an email in the CRM. They're listed on the Team page with an **Add with an email** button.
+- When you save someone's name, job title, phone, dispatch-board row or schedule colour in the Staff app, the CRM updates too. Turning a login off takes the person off the schedule; turning it on puts them back. **Add employee** can put a new person straight onto the dispatch board.
+- While ServiceM8 still syncs, it can switch someone back on in the CRM if they're still active in ServiceM8. Turn them off in ServiceM8 too.
+
+## Fleet & equipment (/fleet)
+
+**septicspecialistsllc.com/fleet** (also a **Fleet & equipment** tile on the portal). Code: `worker/fleet.js` (`/api/fleet/*`) and the `fleet/` folder. The `fleet_*` tables (`fleet-db/schema.sql`) are created in the logins database on first use. Photos go in `crm-files` under `fleet/`; bind a separate bucket as `FLEET_FILES` if you want them kept apart.
+
+- **Equipment**: trucks, vehicles, trailers, heavy equipment, small equipment and tools. Each record holds a VIN (type or scan it, then **Look up** fills in year, make and model from the free NHTSA decoder), unit #, plate, serial, miles or hours, who usually drives it, where it's kept, registration / insurance / DOT dates, purchase info, notes, photos and paperwork.
+- **Scanning**: scans the printed QR tags (**Print tags**; codes look like SS-0001) and the VIN barcode on the door jamb. You can also type a unit #, plate, serial or the last 6 of the VIN. A phone's camera app opens a tag too.
+- **Check out / check in**: odometer or hour meter, photos (required at check-out unless turned off for that piece), a pre-use checklist, job # and a note. At check-in: the reading, photos and "any problems?". A problem can be marked **Unsafe — out of service**. Readings lower than the last one are refused (the office can override for a replaced meter).
+- **Problems**: anyone can report one, with photos. The office gets an email (`FLEET_NOTIFY_TO`, otherwise `STAFF_NOTIFY_TO` / `LEAD_EMAIL_TO`).
+- **Maintenance** (office logins, or field logins given "Can record maintenance" under Staff → Access): schedules by miles, hours and/or months, whichever comes first. **Record service** marks those schedules done and the problems fixed, and tracks cost per piece. The **Maintenance due**, **Problems**, **Who used what** and **Print tags** pages are office-only.
+- **Access**: on for every role except inspectors; turn it off for a person in Staff → Access.
+
 ## CRM (/crm) – replacing ServiceM8
 
 A login-only app at **/crm/** that does what ServiceM8 does, with Permit Progress and Inventory built in. Same logins as Permits and Inventory.

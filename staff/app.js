@@ -566,11 +566,13 @@
         ${field("Phone", inp("phone", p.phone, 'type="tel" inputmode="tel"'))}
         <div class="grid2">${field("Emergency contact", inp("emergency_name", p.emergency_name))}${field("Their phone", inp("emergency_phone", p.emergency_phone, 'type="tel" inputmode="tel"'))}</div>
         ${mg ? `<div class="grid2">${field("Name on the CRM schedule", `<select class="i" name="crm_staff_id" id="crms"><option value="">Loading…</option></select>`)}${field("Person in uAttend", `<select class="i" name="uattend_user_id" id="uas"><option value="${esc(p.uattend_user_id || "")}">${p.uattend_user_id ? "Linked (#" + esc(p.uattend_user_id) + ")" : "Loading…"}</option></select>`)}</div>
+          ${d.crm_staff ? `<label class="f">Dispatch board</label><div class="grid2"><label class="check" style="margin:0"><input type="checkbox" name="on_schedule" value="1" ${d.crm_staff.on_schedule ? "checked" : ""}> Shows as a row on the board</label>
+            <div style="display:flex;align-items:center;gap:8px"><input type="color" name="color" value="${esc(d.crm_staff.color || "#2E7D32")}" style="width:44px;height:38px;border:1px solid var(--line);border-radius:8px;padding:2px"><span class="mini">Schedule colour</span></div></div>` : ""}
           ${field("Office notes (only the office sees these)", ta("office_notes", p.office_notes, 'rows="3"'))}` : ""}
         <button class="btn primary" style="margin-top:12px">Save</button></form></div></div>
       <div>${d.owner ? `<div class="card"><h3>Password</h3><form id="pw">${field("Current password", '<input class="i" type="password" name="current" autocomplete="current-password" required>')}
           ${field("New password (8+ characters)", '<input class="i" type="password" name="password" autocomplete="new-password" required>')}<button class="btn ghost" style="margin-top:12px">Change password</button></form></div>` : ""}
-        ${mg && d.crm_staff ? `<div class="card"><h3>On the schedule as</h3><p><b>${esc(d.crm_staff.name)}</b></p><p class="mini">Their jobs come from the CRM dispatch board.</p></div>` : ""}</div></div>`;
+        ${mg && d.crm_staff ? `<div class="card"><h3>On the schedule as</h3><p><b>${esc(d.crm_staff.name)}</b>${d.crm_staff.active ? "" : ` <span class="pill">Off the schedule</span>`}</p><p class="mini">Name, job title, phone, board row and colour saved here update the CRM too. Turning their login off (Access) takes them off the schedule.</p></div>` : ""}</div></div>`;
     if (mg) {
       api("/crm-staff").then(({ staff }) => { const s = document.getElementById("crms"); if (s) s.innerHTML = opts(staff.map((x) => ({ value: x.id, label: x.name + (x.active ? "" : " (inactive)") })), p.crm_staff_id || (d.crm_staff && d.crm_staff.id), "— Not linked —"); }).catch(() => {});
       api("/uattend/users").then(({ users }) => { const s = document.getElementById("uas"); if (s) s.innerHTML = opts(users.map((u) => ({ value: u.id, label: u.name + (u.payroll ? " · #" + u.payroll : "") })), p.uattend_user_id, "— Not linked —"); })
@@ -578,7 +580,9 @@
     }
     document.getElementById("pf").onsubmit = async (e) => {
       e.preventDefault();
-      try { await api(`/e/${d.user.id}/profile`, { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); toast("Saved"); } catch (x) { toast(x.message); }
+      const body = Object.fromEntries(new FormData(e.target));
+      if (mg && d.crm_staff) body.on_schedule = !!body.on_schedule;
+      try { await api(`/e/${d.user.id}/profile`, { method: "PATCH", body }); toast("Saved"); } catch (x) { toast(x.message); }
     };
     const pw = document.getElementById("pw");
     if (pw) pw.onsubmit = async (e) => { e.preventDefault(); try { await apiAuth("/password", { method: "POST", body: Object.fromEntries(new FormData(e.target)) }); toast("Password changed"); e.target.reset(); } catch (x) { toast(x.message); } };
@@ -600,17 +604,18 @@
         <p class="mini">The role sets what they can do inside each app. Untick an app to keep them out of it completely.</p>
         <div id="apps">${appRows(a.role)}</div>
         <div id="mgbox" class="${a.role === "staff" ? "" : "hidden"}"><label class="check"><input type="checkbox" name="manage" ${a.manage ? "checked" : ""} ${ed ? "" : "disabled"}> Can manage staff: see everyone's hours, pay stubs, records and training, and approve time off</label></div>
+        <div id="fmbox" class="${a.role === "crew" || a.role === "driver" ? "" : "hidden"}"><label class="check"><input type="checkbox" name="fleet_manage" ${a.fleet_manage ? "checked" : ""} ${ed ? "" : "disabled"}> Can record maintenance and edit equipment in Fleet (e.g. your mechanic)</label></div>
         ${a.role === "admin" ? `<p class="mini">Admins always manage staff and logins.</p>` : ""}
         <label class="check"><input type="checkbox" name="active" ${a.active ? "checked" : ""} ${ed && !self ? "" : "disabled"}> Login turned on</label>
         ${ed ? `<button class="btn primary" style="margin-top:10px">Save access</button>` : `<p class="note-info">Only an admin can change access.</p>`}</form></div></div>
       <div><div class="card"><h3>Login</h3><div class="kv"><span>Email</span><b>${esc(d.user.email)}</b><span>Created</span><b>${esc(fmtDT(d.user.created_at))}</b></div>
         ${ed ? `<button class="btn ghost small" id="inv" style="margin-top:12px">Email a set-password link</button><p class="mini">Sends a link (good for 7 days) so they can choose a password. Use it for new people or if they're locked out.</p>` : ""}</div></div></div>`;
     const f = document.getElementById("af");
-    f.role.onchange = () => { document.getElementById("apps").innerHTML = appRows(f.role.value); document.getElementById("mgbox").classList.toggle("hidden", f.role.value !== "staff"); };
+    f.role.onchange = () => { document.getElementById("apps").innerHTML = appRows(f.role.value); document.getElementById("mgbox").classList.toggle("hidden", f.role.value !== "staff"); document.getElementById("fmbox").classList.toggle("hidden", !["crew", "driver"].includes(f.role.value)); };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const apps = {}; S.opts.apps.forEach(({ key }) => { const c = f["app_" + key]; if (c && !c.disabled) apps[key] = c.checked; });
-      try { await api(`/e/${d.user.id}/access`, { method: "PATCH", body: { role: f.role.value, active: f.active.checked, manage: f.manage && f.manage.checked, apps } }); toast("Access saved"); reload(); } catch (x) { toast(x.message); }
+      try { await api(`/e/${d.user.id}/access`, { method: "PATCH", body: { role: f.role.value, active: f.active.checked, manage: f.manage && f.manage.checked, fleet_manage: f.fleet_manage && f.fleet_manage.checked, apps } }); toast("Access saved"); reload(); } catch (x) { toast(x.message); }
     };
     const inv = document.getElementById("inv");
     if (inv) inv.onclick = async () => { try { await api(`/e/${d.user.id}/invite`, { method: "POST" }); toast("Link sent to " + d.user.email); } catch (x) { toast(x.message); } };
@@ -620,6 +625,7 @@
     permits: () => "permits, inspections and documents",
     inventory: (r) => (r === "crew" ? "pull materials for their jobs" : "stock, job lists and reorders"),
     driver: () => "sand pit and dump station receipts",
+    fleet: () => "check equipment out and in, log miles and hours, report problems",
     staff: () => "their own dashboard",
   };
 
@@ -627,15 +633,21 @@
   async function teamPage() {
     $app.innerHTML = shell("team", loading());
     const showAll = sessionStorage.getItem("staffAll") === "1";
-    const { people } = await api(`/people${showAll ? "?all=1" : ""}`);
+    const { people, sync } = await api(`/people${showAll ? "?all=1" : ""}`);
     S.people = people;
+    const fresh = people.filter((p) => p.active && p.never_logged_in);
     const main = $app.querySelector("main");
     main.innerHTML = `<div class="pagehead"><h1>Team</h1><div class="grow"></div>
         <a class="btn ghost small" href="#/paystubs">Import pay stubs</a>${admin() ? `<button class="btn primary small" id="add">${I.plus} Add employee</button>` : ""}</div>
+      ${sync && (sync.created.length || sync.linked.length) ? `<div class="note-info" style="margin-bottom:12px">Brought in from the CRM: ${esc([...sync.created, ...sync.linked].join(", "))}. No emails were sent.</div>` : ""}
+      ${sync && sync.skipped.length ? `<div class="card" style="margin-bottom:14px"><h3>On the CRM schedule, no login yet <span class="count">${sync.skipped.length}</span></h3>
+        ${sync.skipped.map((x) => `<div class="rowi"><div class="sp"><b>${esc(x.name)}</b><div class="mini">${esc(x.why)}</div></div><div class="acts"><button class="btn ghost small" data-crm="${x.crm_id}" data-n="${esc(x.name)}">Add with an email</button></div></div>`).join("")}
+        <p class="mini">Placeholders like “Holding temp” are left out on purpose. Turn them off in CRM → More → Staff if you don't need them.</p></div>` : ""}
+      ${admin() && fresh.length ? `<div class="card" style="margin-bottom:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><b>${fresh.length} ${fresh.length === 1 ? "person hasn't" : "people haven't"} set a password yet.</b><div class="mini">They can't log in until they do. Send each a set-password link (good for 7 days), or one at a time from their Access tab.</div></div><button class="btn primary small" id="invall">Email set-password links</button></div>` : ""}
       <div class="filters"><input class="i" id="q" placeholder="Search name or job title" style="flex:2;min-height:40px"><label class="check" style="padding:0"><input type="checkbox" id="all" ${showAll ? "checked" : ""}> Show turned-off logins</label></div>
       <div class="card"><div class="scroll"><table class="tbl" id="tt"><tr><th>Name</th><th>Role</th><th class="r">Hours this period</th><th>Time off</th><th>Training</th><th>Records</th><th>Last pay stub</th></tr>
         ${people.map((p) => `<tr class="click" data-id="${p.id}" data-s="${esc((p.name + " " + (p.job_title || "")).toLowerCase())}">
-          <td><b>${esc(p.name)}</b>${!p.active ? ` <span class="pill">Off</span>` : ""}<div class="mini">${esc(p.job_title || p.email)}</div></td>
+          <td><b>${esc(p.name)}</b>${!p.active ? ` <span class="pill">Off</span>` : p.never_logged_in ? ` <span class="pill warn">No password yet</span>` : ""}<div class="mini">${esc(p.job_title || p.email)}</div></td>
           <td>${esc(roleLabel(p.role))}<div class="mini">${S.opts.apps.filter((x) => p.apps[x.key]).map((x) => x.label).join(", ")}</div></td>
           <td class="r" data-h="${p.id}">${p.uattend_user_id ? "…" : `<span class="mini">not linked</span>`}</td>
           <td>${p.off_today ? `<span class="pill info">Off today</span> ` : ""}${p.pending ? `<span class="pill warn">${p.pending} to review</span>` : ""}</td>
@@ -648,6 +660,16 @@
     main.querySelector("#q").oninput = (e) => { const q = e.target.value.trim().toLowerCase(); main.querySelectorAll("tr[data-s]").forEach((tr) => tr.classList.toggle("hidden", !!q && !tr.dataset.s.includes(q))); };
     main.querySelector("#all").onchange = (e) => { sessionStorage.setItem("staffAll", e.target.checked ? "1" : "0"); teamPage(); };
     const add = document.getElementById("add"); if (add) add.onclick = addEmployee;
+    const ia = document.getElementById("invall");
+    if (ia) ia.onclick = async () => {
+      if (!confirm(`Email a set-password link to these ${fresh.length} people?\n\n${fresh.map((p) => `${p.name} <${p.email}>`).join("\n")}`)) return;
+      ia.disabled = true;
+      try { const r = await api("/people/invite-all", { method: "POST" }); toast(`Sent ${r.sent} of ${r.of}`); } catch (e) { toast(e.message); ia.disabled = false; }
+    };
+    main.querySelectorAll("[data-crm]").forEach((b) => b.onclick = () => sheet(`Add ${b.dataset.n}`, `${field("Their email (for their login)", inp("email", "", 'type="email" required'))}
+      ${field("Role", `<select class="i" name="role">${opts(S.opts.roles, "crew")}</select>`)}`, {
+      submitLabel: "Add", submit: async (f) => { const r = await api("/people/from-crm", { method: "POST", body: { crm_id: +b.dataset.crm, ...f } }); toast("Added"); location.hash = `#/e/${r.id}/access`; },
+    }));
     if (people.some((p) => p.uattend_user_id)) api("/team-hours").then((h) => {
       for (const p of h.people || []) { const c = main.querySelector(`[data-h="${p.id}"]`); if (c) c.innerHTML = p.error ? `<span class="mini">${esc(p.error)}</span>` : `<b>${hrs(p.totals.total)}</b>${p.totals.ot1 + p.totals.ot2 ? ` <span class="pill warn">${hrs(p.totals.ot1 + p.totals.ot2)} OT</span>` : ""}${p.missing_punches ? ` <span class="pill bad">missing punch</span>` : ""}`; }
     }).catch((e) => main.querySelectorAll("[data-h]").forEach((c) => { if (c.textContent === "…") c.innerHTML = `<span class="mini">${esc(e.message)}</span>`; }));
@@ -659,6 +681,7 @@
       <div class="grid2">${field("Hire date", inp("hire_date", "", 'type="date"'))}${field("Phone", inp("phone", "", 'type="tel"'))}</div>
       <div class="grid2">${field("Name on the CRM schedule", `<select class="i" name="crm_staff_id">${opts(cs.staff.filter((x) => x.active && !x.user_id).map((x) => ({ value: x.id, label: x.name })), "", "— None / later —")}</select>`)}
         ${field("Person in uAttend", ua.users.length ? `<select class="i" name="uattend_user_id">${opts(ua.users.map((x) => ({ value: x.id, label: x.name })), "", "— None / later —")}</select>` : `<select class="i" disabled><option>uAttend not connected</option></select>`)}</div>
+      <label class="check"><input type="checkbox" name="add_to_schedule" value="1" checked> Put them on the CRM dispatch board (if not picked above)</label>
       <label class="check"><input type="checkbox" name="invite" value="1" checked> Email them a link to choose their password</label>`, {
       submitLabel: "Add employee",
       onOpen: (form) => {
@@ -667,7 +690,7 @@
           const u = ua.users.find((x) => x.name.toLowerCase() === n); if (u && form.uattend_user_id && !form.uattend_user_id.value) form.uattend_user_id.value = u.id; };
         form.name.addEventListener("change", pickName);
       },
-      submit: async (f) => { const r = await api("/people", { method: "POST", body: { ...f, invite: !!f.invite } }); toast(r.invited ? "Added — invite sent" : "Added"); location.hash = `#/e/${r.id}/access`; },
+      submit: async (f) => { const r = await api("/people", { method: "POST", body: { ...f, invite: !!f.invite, add_to_schedule: !!f.add_to_schedule } }); toast(r.invited ? "Added — invite sent" : "Added"); location.hash = `#/e/${r.id}/access`; },
     });
   }
 

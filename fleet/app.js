@@ -1,0 +1,613 @@
+/* Septic Specialists – Fleet & equipment.
+   Scan a QR tag or VIN, check equipment out and in with photos and miles / hours, report problems,
+   and (office) keep maintenance schedules and service history. Talks to /api/fleet/* (worker/fleet.js). */
+(() => {
+  "use strict";
+  const $app = document.getElementById("app");
+  const S = { me: null, assets: null, lastScan: { code: "", t: 0 } };
+
+  /* ---------- helpers ---------- */
+  const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  const opts = (list, sel, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : "") +
+    list.map((o) => { const v = typeof o === "object" ? o.value ?? o.id : o; const l = typeof o === "object" ? o.label ?? o.name : o;
+      return `<option value="${esc(v)}"${String(v) === String(sel ?? "") ? " selected" : ""}>${esc(l)}</option>`; }).join("");
+  const fmtDate = (s) => (s ? new Date(s.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" }) : "");
+  const fmtDT = (s) => { if (!s) return ""; const d = new Date(s.includes("T") ? s : s.replace(" ", "T") + "Z"); return isNaN(d) ? s : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
+  const localDay = (s) => { if (!s) return ""; const d = new Date(s.replace(" ", "T") + "Z"); return d.toLocaleDateString("en-CA", { timeZone: "America/New_York" }); };
+  const unit = (t) => (t === "hours" ? "hrs" : t === "miles" ? "mi" : "");
+  const meterTxt = (n, t) => (n === null || n === undefined || t === "none" ? "–" : `${Math.round(n).toLocaleString("en-US")} ${unit(t)}`);
+  const money = (v) => (v === null || v === undefined || v === "" ? "" : "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
+  const fileUrl = (id) => `/api/fleet/file/${id}`;
+  const mg = () => S.me && S.me.manage;
+  const today = () => (S.me && S.me.today) || new Date().toISOString().slice(0, 10);
+  const field = (label, html) => `<div><label class="f">${label}</label>${html}</div>`;
+  const inp = (name, val = "", extra = "") => `<input class="i" name="${name}" value="${esc(val ?? "")}" ${extra}>`;
+  const ta = (name, val = "", extra = "") => `<textarea class="i" name="${name}" ${extra}>${esc(val ?? "")}</textarea>`;
+  const loading = () => `<div class="loading"><div class="spin"></div></div>`;
+  function toast(msg, ms = 2800) { const t = document.createElement("div"); t.className = "toast"; t.textContent = msg; document.body.appendChild(t); setTimeout(() => t.remove(), ms); }
+  function beep() { try { const c = new (window.AudioContext || window.webkitAudioContext)(); const o = c.createOscillator(); o.frequency.value = 1050; o.connect(c.destination); o.start(); o.stop(c.currentTime + 0.08); } catch {} if (navigator.vibrate) navigator.vibrate(40); }
+
+  const I = {
+    left: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="18" height="18"><path d="m15 5-7 7 7 7"/></svg>',
+    x: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" width="22" height="22"><path d="M6 6l12 12M18 6 6 18"/></svg>',
+    plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>',
+    scan: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3M7 12h10"/></svg>',
+    truck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 6h12v10H2zM14 9h4l3 3v4h-7"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>',
+    dig: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 18h11v-5H8l-2 3H3zM14 13l3-7 4 4-2 2"/><circle cx="6" cy="19.5" r="1.5"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
+    tool: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0 5 5L22 14l-8 8-2.3-2.3a4 4 0 0 0-5-5L4 12l8-8z"/></svg>',
+    cam: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 8h4l2-3h6l2 3h4v12H3z"/><circle cx="12" cy="13" r="3.5"/></svg>',
+    home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
+    wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3z"/></svg>',
+    warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/></svg>',
+    list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+  };
+  const kindIcon = (k) => (k === "Heavy equipment" ? I.dig : /tool/i.test(k || "") ? I.tool : I.truck);
+
+  async function api(path, { method = "GET", body, raw, base = "/api/fleet" } = {}) {
+    const res = await fetch(base + path, { method, credentials: "same-origin", headers: body && !raw ? { "Content-Type": "application/json" } : {}, body: raw || (body ? JSON.stringify(body) : undefined) });
+    let data = {};
+    try { data = await res.json(); } catch {}
+    if (res.status === 401 && base === "/api/fleet") { S.me = null; login(); throw new Error(data.error || "Please log in."); }
+    if (!res.ok) { const e = new Error(data.error || `Something went wrong (${res.status}).`); e.status = res.status; throw e; }
+    return data;
+  }
+  const apiAuth = (path, o = {}) => api(path, { ...o, base: "/api/permits/auth" });
+
+  function sheet(title, inner, { submit, submitLabel = "Save", onOpen, foot } = {}) {
+    const scrim = document.createElement("div");
+    scrim.className = "scrim";
+    scrim.innerHTML = `<form class="sheet" novalidate><div class="sh"><h2>${esc(title)}</h2><button type="button" class="iconbtn" data-close aria-label="Close">${I.x}</button></div>
+      <div class="body">${inner}</div><div class="errbox"></div>
+      ${foot !== undefined ? `<div class="foot">${foot}</div>` : submit ? `<div class="foot"><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">${esc(submitLabel)}</button></div>` : ""}</form>`;
+    const close = () => { scrim.remove(); if (!document.querySelector(".scrim") && !document.querySelector(".scanner")) document.body.style.overflow = ""; };
+    scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
+    const form = scrim.querySelector("form");
+    const err = (m) => { form.querySelector(".errbox").innerHTML = m ? `<div class="err">${esc(m)}</div>` : ""; if (m) form.querySelector(".errbox").scrollIntoView({ block: "nearest" }); };
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (!submit) return;
+      const btn = e.submitter || form.querySelector("button[type=submit]");
+      err(""); btn.disabled = true; const old = btn.textContent; btn.textContent = "Saving…";
+      try { const r = await submit(Object.fromEntries(new FormData(form)), form, btn); if (r !== false) close(); }
+      catch (x) { err(x.message); }
+      finally { btn.disabled = false; btn.textContent = old; }
+    });
+    document.body.appendChild(scrim);
+    document.body.style.overflow = "hidden";
+    onOpen && onOpen(form, close, err);
+    return { form, close, err };
+  }
+
+  /* ---------- photos: take several, shrink, send ---------- */
+  const photoField = (key, label, hint = "") => `<div class="photof" data-key="${key}"><label class="f">${label}</label>
+    <input type="file" accept="image/*" capture="environment" multiple hidden data-pin="${key}">
+    <button type="button" class="photobtn" data-pbtn="${key}">${I.cam} Take a photo</button>${hint ? `<div class="mini">${esc(hint)}</div>` : ""}<div class="thumbs" data-thumbs="${key}"></div></div>`;
+  function wirePhotos(form) {
+    form._photos = {};
+    form.querySelectorAll(".photof").forEach((box) => {
+      const key = box.dataset.key, input = box.querySelector("input"), thumbs = box.querySelector(".thumbs");
+      form._photos[key] = [];
+      const draw = () => {
+        thumbs.innerHTML = form._photos[key].map((f, i) => `<div class="t" style="background-image:url(${f._url})"><button type="button" data-rm="${i}" aria-label="Remove">×</button></div>`).join("");
+        box.querySelector(".photobtn").innerHTML = `${I.cam} ${form._photos[key].length ? "Add another photo" : "Take a photo"}`;
+      };
+      box.querySelector(".photobtn").onclick = () => input.click();
+      input.onchange = () => { for (const f of input.files) { f._url = URL.createObjectURL(f); form._photos[key].push(f); } input.value = ""; draw(); };
+      thumbs.addEventListener("click", (e) => { const b = e.target.closest("[data-rm]"); if (b) { form._photos[key].splice(+b.dataset.rm, 1); draw(); } });
+    });
+  }
+  async function shrink(file) {
+    if (!/^image\//.test(file.type) || /gif|svg/.test(file.type)) return file;
+    try {
+      const bmp = await createImageBitmap(file);
+      const max = 1600, k = Math.min(1, max / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      const blob = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.8));
+      return blob ? new File([blob], (file.name || "photo").replace(/\.\w+$/, "") + ".jpg", { type: "image/jpeg" }) : file;
+    } catch { return file; }
+  }
+  async function addPhotos(fd, form, key, as) { for (const f of form._photos[key] || []) fd.append(as || key, await shrink(f)); }
+
+  /* ---------- shell ---------- */
+  function shell(active, inner) {
+    const nav = mg()
+      ? [["#/", "home", "Equipment", I.home], ["#/due", "due", "Maintenance due", I.wrench], ["#/problems", "problems", "Problems", I.warn], ["#/log", "log", "Who used what", I.list], ["#/tags", "tags", "Print tags", I.scan]]
+      : [["#/", "home", "Home", I.home], ["#/log", "log", "My history", I.list]];
+    const tabs = mg() ? nav.filter((n) => n[1] !== "tags").map((n) => (n[1] === "due" ? [n[0], n[1], "Due", n[3]] : n[1] === "log" ? [n[0], n[1], "Used", n[3]] : n)) : nav;
+    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Fleet</small></div>
+      <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
+      <div class="apps"><a href="/portal/">All apps</a></div><div class="spacer"></div>
+      <button class="btn small" style="background:var(--lime);color:var(--forest)" data-scan>${I.scan} Scan</button></header>
+      <main class="${mg() ? "wide" : ""}">${inner}</main>
+      <nav class="tabs">${tabs.slice(0, 2).map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}
+        <a href="javascript:void 0" data-scan style="color:var(--forest)">${I.scan}Scan</a>
+        ${tabs.slice(2).map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}</nav>`;
+  }
+  document.addEventListener("click", (e) => { if (e.target.closest("[data-scan]")) { e.preventDefault(); openScanner(); } });
+
+  /* ---------- auth ---------- */
+  function login() {
+    $app.innerHTML = `<div class="auth"><form class="card" novalidate><img class="logo" src="/logo-300.webp" alt="Septic Specialists"><h1>Fleet & equipment</h1><p class="c">Log in with your Septic Specialists team login</p>
+      <label class="f">Email</label><input class="i" name="email" type="email" autocomplete="username" required>
+      <label class="f">Password</label><input class="i" name="password" type="password" autocomplete="current-password" required>
+      <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Log in</button>
+      <p class="c" style="margin-top:12px"><a href="/staff/">Forgot password?</a></p></form></div>`;
+    const form = $app.querySelector("form");
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      try { await apiAuth("/login", { method: "POST", body: Object.fromEntries(new FormData(form)) }); await boot(); }
+      catch (x) { form.querySelector(".errbox").innerHTML = `<div class="err">${esc(x.message)}</div>`; }
+    });
+  }
+
+  /* ---------- home ---------- */
+  const statusPill = (a) => a.co_user || a.open_by ? `<span class="pill info">Out · ${esc((a.co_user || a.open_by).split(" ")[0])}</span>`
+    : a.status === "Available" ? `<span class="pill ok">Available</span>` : `<span class="pill bad">${esc(a.status)}</span>`;
+  const duePill = (a) => (a.due === "overdue" ? `<span class="pill bad">Service overdue</span>` : a.due === "soon" ? `<span class="pill warn">Service due soon</span>` : "");
+  const thumb = (a, cls = "thumb") => `<div class="${cls}" ${a.photo_id ? `style="background-image:url(${fileUrl(a.photo_id)})"` : ""}>${a.photo_id ? "" : kindIcon(a.kind)}</div>`;
+  const acard = (a) => `<a class="acard" href="#/a/${a.id}" data-s="${esc([a.name, a.unit_no, a.make, a.model, a.vin, a.plate, a.kind, a.co_user].join(" ").toLowerCase())}">${thumb(a)}
+    <div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc([a.unit_no && "#" + a.unit_no, a.year, a.make, a.model].filter(Boolean).join(" "))}</div>
+    <div class="mini">${a.meter_type !== "none" ? esc(meterTxt(a.meter, a.meter_type)) : esc(a.kind)}</div>
+    <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${statusPill(a)}${mg() ? duePill(a) : ""}${a.open_issues ? `<span class="pill warn">${a.open_issues} problem${a.open_issues > 1 ? "s" : ""}</span>` : ""}</div></div></a>`;
+
+  async function home() {
+    $app.innerHTML = shell("home", loading());
+    const [{ assets }, my] = await Promise.all([api("/assets"), api("/mine")]);
+    S.assets = assets;
+    const out = assets.filter((a) => a.co_id).length, down = assets.filter((a) => a.status !== "Available").length;
+    const due = assets.filter((a) => a.due === "overdue" || a.due === "soon").length, probs = assets.reduce((n, a) => n + a.open_issues, 0);
+    const kinds = [...new Set(assets.map((a) => a.kind))];
+    const main = $app.querySelector("main");
+    main.innerHTML = `
+      ${!mg() || my.out.length ? `<div class="card"><h3>${my.out.length ? "Checked out to you" : "Start your day"}</h3>
+        ${my.out.map((c) => `<div class="rowi"><div class="sp"><b>${esc(c.name)}</b><div class="mini">Since ${esc(fmtDT(c.out_at))}${c.out_meter !== null ? " · out at " + esc(meterTxt(c.out_meter, c.meter_type)) : ""}${localDay(c.out_at) < today() ? ` · <b style="display:inline;color:var(--red)">out overnight</b>` : ""}</div></div>
+          <div class="acts"><a class="btn ghost small" href="#/a/${c.asset_id}">Open</a><button class="btn primary small" data-in="${c.asset_id}">Check in</button></div></div>`).join("")}
+        <button class="scanbtn" data-scan style="margin-top:${my.out.length ? 12 : 0}px">${I.scan} Scan to check out</button>
+        <p class="mini" style="margin:8px 0 0">Scan the QR tag on the equipment or the VIN sticker in the door, or pick it below.</p></div>` : ""}
+      ${mg() ? `<div class="kpis"><div class="kpi"><b>${out}</b><span>Checked out now</span></div><a class="kpi ${due ? "warn" : ""}" href="#/due"><b>${due}</b><span>Service due</span></a>
+        <a class="kpi ${probs ? "warn" : ""}" href="#/problems"><b>${probs}</b><span>Open problems</span></a><div class="kpi ${down ? "bad" : ""}"><b>${down}</b><span>Down / out of service</span></div></div>` : ""}
+      <div class="pagehead" style="margin-top:14px"><h1 style="font-size:1.3rem">Equipment</h1><div class="grow"></div>${mg() ? `<button class="btn primary small" id="add">${I.plus} Add equipment</button>` : ""}</div>
+      <div class="filters"><input class="i" id="q" placeholder="Search name, unit #, VIN, plate" style="flex:2;min-height:42px">
+        <select class="i" id="k" style="flex:1;min-height:42px">${opts(kinds, "", "All types")}</select></div>
+      <div class="agrid" id="grid">${assets.map(acard).join("")}</div>
+      ${assets.length ? "" : `<div class="card"><p>No equipment yet.${mg() ? " Add your trucks, trailers and machines — scan the VIN to fill in the year, make and model." : " The office hasn't added any yet."}</p></div>`}`;
+    const filter = () => {
+      const q = main.querySelector("#q").value.trim().toLowerCase(), k = main.querySelector("#k").value;
+      main.querySelectorAll("#grid .acard").forEach((el) => { const a = assets.find((x) => `#/a/${x.id}` === el.getAttribute("href")); el.classList.toggle("hidden", (!!q && !el.dataset.s.includes(q)) || (!!k && a.kind !== k)); });
+    };
+    main.querySelector("#q").oninput = filter; main.querySelector("#k").onchange = filter;
+    const add = main.querySelector("#add"); if (add) add.onclick = () => assetSheet();
+    main.querySelectorAll("[data-in]").forEach((b) => b.onclick = async () => checkInSheet(await api(`/assets/${b.dataset.in}`)));
+  }
+
+  /* ---------- asset page ---------- */
+  async function assetPage(id) {
+    $app.innerHTML = shell("home", loading());
+    let d;
+    try { d = await api(`/assets/${id}`); } catch (e) { $app.querySelector("main").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    const a = d.asset, me = S.me.user.id, mine = d.open && d.open.user_id === me;
+    const outBy = d.open ? d.open.user_name : null;
+    const photos = d.files.filter((f) => f.kind === "photo");
+    const docs = d.files.filter((f) => f.kind === "doc");
+    const filesFor = (kind, ref) => d.files.filter((f) => f.kind === kind && f.ref_id === ref);
+    const gal = (list) => list.length ? `<div class="gal" style="margin-top:6px">${list.map((f) => /^image\//.test(f.mime || "") ? `<a href="${fileUrl(f.id)}" target="_blank" rel="noopener" style="background-image:url(${fileUrl(f.id)})" title="${esc(f.name)}"></a>` : `<a href="${fileUrl(f.id)}" target="_blank" rel="noopener" style="display:flex;align-items:center;justify-content:center;font-size:.75rem;padding:6px;text-align:center;color:var(--forest)">${esc(f.name)}</a>`).join("")}</div>` : "";
+    const openIssues = d.issues.filter((i) => i.status === "Open");
+    const dueRows = [...d.schedules.filter((s) => s.status !== "ok"), ...d.dates_due];
+    const schedLine = (s) => {
+      const bits = [];
+      if (s.every_meter) bits.push(`every ${Math.round(s.every_meter).toLocaleString()} ${unit(a.meter_type)}`);
+      if (s.every_months) bits.push(`every ${s.every_months} mo`);
+      const next = [];
+      if (s.next_meter !== null && s.next_meter !== undefined) next.push(`${s.left_meter <= 0 ? `overdue by ${Math.round(-s.left_meter).toLocaleString()} ${unit(a.meter_type)}` : `${Math.round(s.left_meter).toLocaleString()} ${unit(a.meter_type)} to go`} (at ${Math.round(s.next_meter).toLocaleString()})`);
+      if (s.next_date) next.push(s.left_days < 0 ? `${-s.left_days} days overdue` : `due ${fmtDate(s.next_date)}`);
+      return `${bits.join(" or ")}${s.last_date || s.last_meter !== null ? ` · last done ${[s.last_date && fmtDate(s.last_date), s.last_meter !== null && s.last_meter !== undefined && meterTxt(s.last_meter, a.meter_type)].filter(Boolean).join(" at ")}` : ""}${next.length ? " · " + next.join(", ") : s.status === "unknown" ? " · set when it was last done" : ""}`;
+    };
+    const pill = (st) => st === "overdue" ? `<span class="pill bad">Overdue</span>` : st === "soon" ? `<span class="pill warn">Due soon</span>` : st === "unknown" ? `<span class="pill">Not set</span>` : `<span class="pill ok">OK</span>`;
+    $app.querySelector("main").innerHTML = `
+      <a class="back" href="#/">${I.left} Equipment</a>
+      <div class="hero">${thumb({ ...a, kind: a.kind }, "ph")}<div style="flex:1;min-width:220px">
+        <h1>${esc(a.name)}${a.active ? "" : ` <span class="pill">Retired</span>`}</h1>
+        <div class="mini">${esc([a.unit_no && "Unit #" + a.unit_no, a.kind, [a.year, a.make, a.model].filter(Boolean).join(" ")].filter(Boolean).join(" · "))}</div>
+        <div class="mini">${esc([a.vin && "VIN " + a.vin, a.plate && "Plate " + a.plate, a.serial && "S/N " + a.serial, a.tag].filter(Boolean).join(" · "))}</div>
+        <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${d.open ? `<span class="pill info">Out with ${esc(outBy)} since ${esc(fmtDT(d.open.out_at))}</span>` : a.status === "Available" ? `<span class="pill ok">Available</span>` : `<span class="pill bad">${esc(a.status)}</span>`}
+          ${a.meter_type !== "none" ? `<span class="meterbig">${esc(meterTxt(a.meter, a.meter_type))}</span><span class="mini">${a.meter_at ? "as of " + esc(fmtDT(a.meter_at)) : ""}</span>` : ""}</div>
+        ${d.assigned ? `<div class="mini" style="margin-top:4px">Usually driven by ${esc(d.assigned.name)}</div>` : ""}${a.location ? `<div class="mini">Kept at ${esc(a.location)}</div>` : ""}</div></div>
+      ${a.status !== "Available" && !d.open ? `<div class="err" style="margin-bottom:10px">Marked “${esc(a.status)}”. Don't use it until the office clears it.</div>` : ""}
+      <div class="actbar">
+        ${d.open ? (mine || mg() ? `<button class="btn primary" id="cin">Check in${mine ? "" : ` for ${esc(outBy.split(" ")[0])}`}</button>` : `<button class="btn" disabled>Out with ${esc(outBy.split(" ")[0])}</button>`)
+          : `<button class="btn primary" id="cout" ${a.status !== "Available" && !mg() ? "disabled" : ""}>Check out</button>`}
+        ${a.meter_type !== "none" ? `<button class="btn ghost" id="mtr">Log ${a.meter_type === "hours" ? "hours" : "miles"}</button>` : ""}
+        <button class="btn ghost" id="prob">Report a problem</button>
+        ${mg() ? `<button class="btn dark" id="svc">Record service</button><button class="btn ghost" id="edit">Edit</button>` : ""}
+      </div>
+      <div class="two"><div>
+        ${openIssues.length ? `<div class="card"><h3>Open problems <span class="count">${openIssues.length}</span></h3>${openIssues.map((i) => `<div class="rowi"><div class="sp"><b>${esc(i.text)}</b>
+          <div class="mini">${esc(i.reported_by || "")} · ${esc(fmtDT(i.reported_at))}</div>${gal(filesFor("issue", i.id))}</div>
+          <div class="acts">${i.severity === "Unsafe" ? `<span class="pill bad">Unsafe</span>` : ""}${mg() ? `<button class="btn ghost small" data-fix="${i.id}">Mark fixed</button>` : ""}</div></div>`).join("")}</div>` : ""}
+        <div class="card"><h3>Maintenance ${mg() ? `<button class="act btn ghost small" id="addsch">${I.plus} Schedule</button>` : ""}</h3>
+          ${d.schedules.length || d.dates_due.length ? `${d.schedules.map((s) => `<div class="rowi"><div class="sp"><b>${esc(s.name)}</b><div class="mini">${esc(schedLine(s))}</div></div><div class="acts">${pill(s.status)}${mg() ? `<button class="btn ghost small" data-sch="${s.id}">Edit</button>` : ""}</div></div>`).join("")}
+            ${d.dates_due.map((x) => `<div class="rowi"><div class="sp"><b>${esc(x.name)}</b><div class="mini">${x.left_days < 0 ? "Expired " : "Expires "}${esc(fmtDate(x.next_date))}</div></div><div class="acts">${pill(x.status)}</div></div>`).join("")}`
+            : `<p class="mini">No schedules yet.${mg() ? " Add one, like “Oil & filter every 5,000 miles or 6 months”." : ""}</p>`}
+          ${dueRows.length ? "" : ""}</div>
+        <div class="card"><h3>Service history ${mg() ? `<span class="act mini">${money(d.cost.year)} this year · ${money(d.cost.total)} total</span>` : ""}</h3>
+          ${d.service.length ? d.service.map((s) => `<div class="rowi"><div class="sp"><b>${esc(s.title)}</b>
+            <div class="mini">${esc([fmtDate(s.date), s.meter !== null && meterTxt(s.meter, a.meter_type), s.kind, s.vendor, s.done_by].filter(Boolean).join(" · "))}</div>
+            ${s.details ? `<div class="mini pre">${esc(s.details)}</div>` : ""}${s.parts ? `<div class="mini pre"><b style="display:inline">Parts:</b> ${esc(s.parts)}</div>` : ""}${gal(filesFor("service", s.id))}</div>
+            <div class="acts">${s.cost ? `<b>${money(s.cost)}</b>` : ""}${mg() ? `<button class="btn ghost small" data-svc="${s.id}">Edit</button>` : ""}</div></div>`).join("") : `<p class="mini">No service recorded yet.</p>`}</div>
+      </div><div>
+        <div class="card"><h3>Who used it</h3>
+          ${d.checkouts.length ? d.checkouts.slice(0, 15).map((c) => `<a class="rowi" href="#/co/${c.id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(c.user_name)}</b>
+            <div class="mini">${esc(fmtDT(c.out_at))} → ${c.in_at ? esc(fmtDT(c.in_at)) : "<b style='display:inline'>still out</b>"}${c.job_no ? " · job #" + esc(c.job_no) : ""}</div>
+            ${a.meter_type !== "none" && c.out_meter !== null ? `<div class="mini">${esc(meterTxt(c.out_meter, a.meter_type))}${c.in_meter !== null ? ` → ${esc(meterTxt(c.in_meter, a.meter_type))} (${Math.round(c.in_meter - c.out_meter).toLocaleString()} ${unit(a.meter_type)})` : ""}</div>` : ""}
+            ${c.problem ? `<div class="mini" style="color:var(--red)">Problem: ${esc(c.problem)}</div>` : ""}</div><span class="mini">›</span></a>`).join("") : `<p class="mini">Nobody's checked it out yet.</p>`}</div>
+        ${a.meter_type !== "none" ? `<div class="card"><h3>${a.meter_type === "hours" ? "Hour meter" : "Odometer"} readings</h3>${d.meter.length ? d.meter.slice(0, 10).map((r) => `<div class="rowi"><div class="sp"><b>${esc(meterTxt(r.value, a.meter_type))}</b><div class="mini">${esc(fmtDT(r.at))} · ${esc(r.user_name || "")} · ${esc(r.source || "")}</div></div></div>`).join("") : `<p class="mini">No readings yet.</p>`}</div>` : ""}
+        <div class="card"><h3>Photos & papers ${mg() ? `<button class="act btn ghost small" id="addf">${I.plus} Add</button>` : ""}</h3>
+          ${photos.length || docs.length ? gal([...photos, ...docs]) : `<p class="mini">${mg() ? "Add a photo of it (it shows on the list), the registration, title, manuals or warranty." : "Nothing yet."}</p>`}</div>
+        <div class="card"><h3>Details</h3><div class="kv">
+          ${[["Registration / tag", a.reg_expires && fmtDate(a.reg_expires)], ["Insurance", a.insurance_expires && fmtDate(a.insurance_expires)], ["DOT / annual inspection", a.inspection_expires && fmtDate(a.inspection_expires)],
+            ["Bought", [a.purchase_date && fmtDate(a.purchase_date), a.purchase_price && money(a.purchase_price)].filter(Boolean).join(" · ")], ["Photos to check out", a.needs_photos ? "Required" : "Optional"], ["Tag", a.tag]]
+            .filter(([, v]) => v).map(([k, v]) => `<span>${esc(k)}</span><b>${esc(v)}</b>`).join("")}</div>
+          ${a.notes ? `<div class="statement pre">${esc(a.notes)}</div>` : ""}
+          ${mg() ? `<a class="btn ghost small" href="#/tags/${a.id}" style="margin-top:8px">Print its QR tag</a>` : ""}</div>
+      </div></div>`;
+    const $ = (s) => document.getElementById(s);
+    if ($("cout")) $("cout").onclick = () => checkOutSheet(d);
+    if ($("cin")) $("cin").onclick = () => checkInSheet(d);
+    if ($("mtr")) $("mtr").onclick = () => meterSheet(d);
+    $("prob").onclick = () => problemSheet(d);
+    if ($("svc")) $("svc").onclick = () => serviceSheet(d);
+    if ($("edit")) $("edit").onclick = () => assetSheet(a);
+    if ($("addsch")) $("addsch").onclick = () => scheduleSheet(d);
+    if ($("addf")) $("addf").onclick = () => filesSheet(a);
+    document.querySelectorAll("[data-sch]").forEach((b) => b.onclick = () => scheduleSheet(d, d.schedules.find((s) => s.id === +b.dataset.sch)));
+    document.querySelectorAll("[data-svc]").forEach((b) => b.onclick = () => editServiceSheet(d, d.service.find((s) => s.id === +b.dataset.svc)));
+    document.querySelectorAll("[data-fix]").forEach((b) => b.onclick = () => fixSheet(+b.dataset.fix, a));
+  }
+  const reload = () => route();
+
+  /* ---------- check out / in ---------- */
+  const CHECKS = {
+    vehicle: ["Tires & wheels", "Lights & signals", "Brakes", "Fluids / no leaks", "Mirrors & glass", "No new damage"],
+    machine: ["Tracks / tires", "Fluids / no leaks", "Hydraulic hoses", "Bucket & pins greased", "Safety devices / alarm", "No new damage"],
+    tool: ["Good condition", "Guards & safety parts", "Cords / hoses OK"],
+  };
+  const checksFor = (a) => (a.kind === "Heavy equipment" ? CHECKS.machine : /tool/i.test(a.kind) ? CHECKS.tool : CHECKS.vehicle);
+  function checkOutSheet(d) {
+    const a = d.asset;
+    const list = checksFor(a);
+    sheet(`Check out ${a.name}`, `
+      ${a.meter_type !== "none" ? field(`${a.meter_type === "hours" ? "Hour meter" : "Odometer"} now`, inp("meter", "", `inputmode="decimal" required placeholder="Last: ${esc(meterTxt(a.meter, a.meter_type))}"`)) : ""}
+      ${photoField("photo", `Photos of it now${a.needs_photos ? " (at least one)" : ""}`, "Walk around it: each side, plus any damage already there.")}
+      <label class="f">Quick check — untick anything that isn't right</label>
+      <div class="checks">${list.map((c) => `<label class="check" style="margin:0"><input type="checkbox" data-chk="${esc(c)}" checked> ${esc(c)}</label>`).join("")}</div>
+      ${field("Job # (optional)", inp("job_no", "", 'inputmode="numeric"'))}
+      ${field("Note (optional)", ta("note", "", 'rows="2" placeholder="Anything the office should know"'))}
+      ${mg() && (d.open || a.status !== "Available") ? `<label class="check"><input type="checkbox" name="force" value="1"> Office override: ${d.open ? `check it in from ${esc(d.open.user_name)} first` : `use it even though it's “${esc(a.status)}”`}</label>` : ""}`, {
+      submitLabel: "Check out",
+      onOpen: (form) => wirePhotos(form),
+      submit: async (f, form) => {
+        if (a.needs_photos && !form._photos.photo.length) throw new Error("Take at least one photo of it before you head out.");
+        const fd = new FormData();
+        if (f.meter) fd.set("meter", f.meter);
+        fd.set("job_no", f.job_no || ""); fd.set("note", f.note || ""); if (f.force) fd.set("force", "1");
+        const checks = {}; form.querySelectorAll("[data-chk]").forEach((c) => (checks[c.dataset.chk] = c.checked)); fd.set("checks", JSON.stringify(checks));
+        await addPhotos(fd, form, "photo");
+        await api(`/assets/${a.id}/checkout`, { method: "POST", raw: fd });
+        beep(); toast(`${a.name} is checked out to you`); reload();
+      },
+    });
+  }
+  function checkInSheet(d) {
+    const a = d.asset, o = d.open;
+    sheet(`Check in ${a.name}`, `
+      ${a.meter_type !== "none" ? field(`${a.meter_type === "hours" ? "Hour meter" : "Odometer"} now`, inp("meter", "", `inputmode="decimal" required placeholder="Went out at ${esc(meterTxt(o && o.out_meter, a.meter_type))}"`)) + `<div class="mini" id="used"></div>` : ""}
+      ${photoField("photo", "Photos of it now", "Recommended: any side that took a hit, and where you parked it.")}
+      ${field("Any problems? (leave empty if none)", ta("problem", "", 'rows="2" placeholder="e.g. Check engine light came on, rear tire low"'))}
+      <div id="pbox" class="hidden">${photoField("problem_photo", "Photo of the problem")}
+        <label class="check"><input type="checkbox" name="down" value="1"> Unsafe — take it out of service until it's fixed</label></div>
+      ${field("Note (optional)", ta("note", "", 'rows="2"'))}
+      <label class="check hidden" id="bigbox"><input type="checkbox" name="confirm_big" value="1"> Yes, that's right</label>`, {
+      submitLabel: "Check in",
+      onOpen: (form) => {
+        wirePhotos(form);
+        form.problem.oninput = () => form.querySelector("#pbox").classList.toggle("hidden", !form.problem.value.trim());
+        if (form.meter && o && o.out_meter !== null) form.meter.oninput = () => { const v = +form.meter.value; form.querySelector("#used").textContent = v >= o.out_meter ? `${Math.round(v - o.out_meter).toLocaleString()} ${unit(a.meter_type)} today` : ""; };
+      },
+      submit: async (f, form) => {
+        const fd = new FormData();
+        for (const k of ["meter", "problem", "note"]) if (f[k]) fd.set(k, f[k]);
+        if (f.down) fd.set("down", "1"); if (f.confirm_big) fd.set("confirm_big", "1");
+        await addPhotos(fd, form, "photo"); await addPhotos(fd, form, "problem_photo");
+        try { await api(`/assets/${a.id}/checkin`, { method: "POST", raw: fd }); }
+        catch (e) { if (e.status === 409) form.querySelector("#bigbox").classList.remove("hidden"); throw e; }
+        beep(); toast(f.problem ? "Checked in — the office was told about the problem" : "Checked in. Thanks!");
+        location.hash === "#/" ? reload() : (location.hash = "#/");
+      },
+    });
+  }
+  function meterSheet(d) {
+    const a = d.asset;
+    sheet(`Log ${a.meter_type === "hours" ? "hours" : "miles"}: ${a.name}`, `${field(`${a.meter_type === "hours" ? "Hour meter" : "Odometer"} reading`, inp("value", "", `inputmode="decimal" required placeholder="Last: ${esc(meterTxt(a.meter, a.meter_type))}"`))}
+      ${mg() ? `<label class="check"><input type="checkbox" name="allow_lower" value="1"> It's lower on purpose (meter or engine replaced)</label>` : ""}`, {
+      submit: async (f) => { await api(`/assets/${a.id}/meter`, { method: "POST", body: { value: f.value, allow_lower: !!f.allow_lower } }); toast("Saved"); reload(); },
+    });
+  }
+  function problemSheet(d) {
+    const a = d.asset;
+    sheet(`Problem with ${a.name}`, `${field("What's wrong?", ta("text", "", 'rows="3" required'))}${photoField("photo", "Photos (optional)")}
+      <label class="check"><input type="checkbox" name="down" value="1"> Unsafe — take it out of service until it's fixed</label>
+      <p class="mini">The office gets an email right away.</p>`, {
+      submitLabel: "Send to the office", onOpen: (form) => wirePhotos(form),
+      submit: async (f, form) => { const fd = new FormData(); fd.set("text", f.text || ""); if (f.down) fd.set("down", "1"); await addPhotos(fd, form, "photo"); await api(`/assets/${a.id}/issues`, { method: "POST", raw: fd }); toast("Sent. Thanks for reporting it."); reload(); },
+    });
+  }
+
+  /* ---------- office: equipment, service, schedules ---------- */
+  async function assetSheet(a = null, pre = {}) {
+    const x = { kind: "Truck", meter_type: "miles", needs_photos: 1, status: "Available", ...(a || {}), ...pre };
+    const people = (await api("/people").catch(() => ({ people: [] }))).people;
+    sheet(a ? `Edit ${a.name}` : "Add equipment", `
+      <div class="grid2">${field("VIN", `<div style="display:flex;gap:6px"><input class="i" name="vin" value="${esc(x.vin || "")}" autocapitalize="characters" maxlength="20" style="flex:1"><button type="button" class="btn ghost small" id="dec">Look up</button></div>`)}
+        ${field("Type", `<select class="i" name="kind">${opts(S.me.kinds, x.kind)}</select>`)}</div>
+      <div class="mini" id="vinmsg" style="margin-top:-4px"></div>
+      <div class="grid2">${field("Name", inp("name", x.name, 'required placeholder="e.g. Pump truck 2, Kubota KX040"'))}${field("Unit #", inp("unit_no", x.unit_no))}</div>
+      <div class="grid2">${field("Year", inp("year", x.year, 'inputmode="numeric"'))}${field("Make", inp("make", x.make))}</div>
+      <div class="grid2">${field("Model", inp("model", x.model))}${field("Plate", inp("plate", x.plate, 'autocapitalize="characters"'))}</div>
+      <div class="grid2">${field("Serial # (machines, tools)", inp("serial", x.serial))}${field("Tracks", `<select class="i" name="meter_type">${opts([{ value: "miles", label: "Miles (odometer)" }, { value: "hours", label: "Hours (hour meter)" }, { value: "none", label: "Nothing (trailer, tool)" }], x.meter_type)}</select>`)}</div>
+      <div class="grid2">${field(a ? "Current reading" : "Reading now", inp("meter", a ? x.meter ?? "" : "", 'inputmode="decimal"'))}${field("Status", `<select class="i" name="status">${opts(S.me.statuses, x.status)}</select>`)}</div>
+      <div class="grid2">${field("Usually driven by", `<select class="i" name="assigned_user_id">${opts(people, x.assigned_user_id, "— Anyone —")}</select>`)}${field("Kept at", inp("location", x.location, 'placeholder="Shop, yard…"'))}</div>
+      <div class="grid2">${field("Registration / tag expires", inp("reg_expires", x.reg_expires, 'type="date"'))}${field("Insurance expires", inp("insurance_expires", x.insurance_expires, 'type="date"'))}</div>
+      <div class="grid2">${field("DOT / annual inspection due", inp("inspection_expires", x.inspection_expires, 'type="date"'))}${field("Bought (date)", inp("purchase_date", x.purchase_date, 'type="date"'))}</div>
+      <div class="grid2">${field("Price paid", inp("purchase_price", x.purchase_price, 'inputmode="decimal"'))}<div></div></div>
+      ${field("Notes", ta("notes", x.notes, 'rows="2" placeholder="Tire size, oil type, filter part numbers…"'))}
+      <label class="check"><input type="checkbox" name="needs_photos" value="1" ${x.needs_photos ? "checked" : ""}> Require photos when it's checked out</label>
+      ${a ? `<label class="check"><input type="checkbox" name="retire" value="1" ${a.active ? "" : "checked"}> Retired / sold (hide it)</label>` : `<label class="check"><input type="checkbox" name="starter" value="1" checked> Add common maintenance schedules (you can change them)</label>`}`, {
+      submitLabel: a ? "Save" : "Add",
+      onOpen: (form) => {
+        const msg = form.querySelector("#vinmsg");
+        const decode = async () => {
+          const v = form.vin.value.trim().toUpperCase().replace(/^I(?=[A-HJ-NPR-Z0-9]{17}$)/, "");
+          form.vin.value = v;
+          if (v.length !== 17) { msg.textContent = "A VIN has 17 characters."; return; }
+          msg.textContent = "Looking up…";
+          try {
+            const r = await api(`/vin/${v}`);
+            if (r.year && !form.year.value) form.year.value = r.year;
+            if (r.make && !form.make.value) form.make.value = r.make;
+            if (r.model && !form.model.value) form.model.value = r.model;
+            if (r.kind && !a) form.kind.value = r.kind;
+            if (!form.name.value && (r.make || r.model)) form.name.value = [r.year, r.make, r.model].filter(Boolean).join(" ");
+            msg.textContent = [r.year, r.make, r.model, r.trim, r.engine, r.gvwr].filter(Boolean).join(" · ") || r.error || "No details found for that VIN.";
+          } catch (e) { msg.textContent = e.message; }
+        };
+        form.querySelector("#dec").onclick = decode;
+        if (pre.vin && !a) decode();
+        form.kind.onchange = () => { if (!a) form.meter_type.value = form.kind.value === "Heavy equipment" ? "hours" : /Trailer|tool/.test(form.kind.value) ? "none" : "miles"; };
+      },
+      submit: async (f) => {
+        const body = { ...f, needs_photos: !!f.needs_photos };
+        if (a) { body.active = !f.retire; delete body.retire; if (String(f.meter) === String(a.meter ?? "")) delete body.meter; await api(`/assets/${a.id}`, { method: "PATCH", body }); toast("Saved"); reload(); }
+        else { body.starter_schedules = !!f.starter; const r = await api("/assets", { method: "POST", body }); toast("Added"); location.hash = `#/a/${r.id}`; }
+      },
+    });
+  }
+  function serviceSheet(d) {
+    const a = d.asset;
+    const open = d.issues.filter((i) => i.status === "Open");
+    sheet(`Record service: ${a.name}`, `
+      <div class="grid2">${field("Date", inp("date", today(), 'type="date" required'))}${a.meter_type !== "none" ? field(a.meter_type === "hours" ? "Hours at service" : "Miles at service", inp("meter", a.meter ?? "", 'inputmode="decimal"')) : "<div></div>"}</div>
+      <div class="grid2">${field("What was done", inp("title", "", 'required placeholder="e.g. Oil & filter change"'))}${field("Type", `<select class="i" name="kind">${opts(S.me.service_kinds, "Scheduled maintenance")}</select>`)}</div>
+      ${d.schedules.length ? `<label class="f">This takes care of</label>${d.schedules.map((s) => `<label class="check" style="margin:2px 0"><input type="checkbox" name="sch" value="${s.id}" ${s.status === "overdue" || s.status === "soon" ? "" : ""}> ${esc(s.name)} ${s.status === "overdue" ? `<span class="pill bad">overdue</span>` : s.status === "soon" ? `<span class="pill warn">due soon</span>` : ""}</label>`).join("")}` : ""}
+      ${open.length ? `<label class="f">Problems fixed</label>${open.map((i) => `<label class="check" style="margin:2px 0"><input type="checkbox" name="iss" value="${i.id}"> ${esc(i.text)}</label>`).join("")}` : ""}
+      ${field("Details", ta("details", "", 'rows="2"'))}${field("Parts used", ta("parts", "", 'rows="2" placeholder="Part #s, oil type and quantity"'))}
+      <div class="grid2">${field("Shop / vendor", inp("vendor", "", 'placeholder="In-house, or the shop name"'))}${field("Cost", inp("cost", "", 'inputmode="decimal"'))}</div>
+      ${field("Done by", inp("done_by", S.me.user.name))}
+      ${field("Receipts / photos", `<input class="i" type="file" name="file" multiple accept="image/*,application/pdf">`)}
+      ${a.status !== "Available" ? `<label class="check"><input type="checkbox" name="available" value="1" checked> Back in service (mark Available)</label>` : ""}`, {
+      submitLabel: "Save service",
+      submit: async (f, form) => {
+        const fd = new FormData();
+        for (const k of ["date", "meter", "title", "kind", "details", "parts", "vendor", "cost", "done_by"]) if (f[k] !== undefined) fd.set(k, f[k]);
+        fd.set("schedule_ids", [...form.querySelectorAll("input[name=sch]:checked")].map((x) => x.value).join(","));
+        fd.set("issue_ids", [...form.querySelectorAll("input[name=iss]:checked")].map((x) => x.value).join(","));
+        if (f.available) fd.set("available", "1");
+        for (const file of form.file.files) fd.append("file", await shrink(file));
+        await api(`/assets/${a.id}/service`, { method: "POST", raw: fd }); toast("Service saved"); reload();
+      },
+    });
+  }
+  function editServiceSheet(d, s) {
+    const a = d.asset;
+    sheet("Edit service", `<div class="grid2">${field("Date", inp("date", s.date, 'type="date"'))}${field("Reading", inp("meter", s.meter ?? "", 'inputmode="decimal"'))}</div>
+      <div class="grid2">${field("What was done", inp("title", s.title, "required"))}${field("Type", `<select class="i" name="kind">${opts(S.me.service_kinds, s.kind)}</select>`)}</div>
+      ${field("Details", ta("details", s.details, 'rows="2"'))}${field("Parts used", ta("parts", s.parts, 'rows="2"'))}
+      <div class="grid2">${field("Shop / vendor", inp("vendor", s.vendor))}${field("Cost", inp("cost", s.cost ?? "", 'inputmode="decimal"'))}</div>${field("Done by", inp("done_by", s.done_by))}`, {
+      foot: `<button type="button" class="btn danger" id="del" style="margin-right:auto">Delete</button><button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button>`,
+      onOpen: (form, close) => { form.querySelector("#del").onclick = async () => { if (!confirm("Delete this service record?")) return; await api(`/service/${s.id}`, { method: "DELETE" }); close(); reload(); }; },
+      submit: async (f) => { await api(`/service/${s.id}`, { method: "PATCH", body: f }); reload(); },
+    });
+    void a;
+  }
+  function scheduleSheet(d, s = null) {
+    const a = d.asset, u = a.meter_type === "hours" ? "hours" : "miles";
+    sheet(s ? `Edit: ${s.name}` : "Maintenance schedule", `${field("What", inp("name", s && s.name, 'required placeholder="e.g. Oil & filter"'))}
+      <div class="grid2">${a.meter_type !== "none" ? field(`Every how many ${u}`, inp("every_meter", s && s.every_meter, 'inputmode="decimal"')) : "<div></div>"}${field("…or every how many months", inp("every_months", s && s.every_months, 'inputmode="numeric"'))}</div>
+      <p class="mini">Whichever comes first.</p>
+      <div class="grid2">${field("Last done (date)", inp("last_date", s && s.last_date, 'type="date"'))}${a.meter_type !== "none" ? field(`Last done at (${u})`, inp("last_meter", s && s.last_meter, 'inputmode="decimal"')) : "<div></div>"}</div>
+      ${field("Notes", inp("notes", s && s.notes, 'placeholder="Filter part #, oil type…"'))}`, {
+      foot: `${s ? `<button type="button" class="btn danger" id="del" style="margin-right:auto">Remove</button>` : ""}<button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button>`,
+      onOpen: (form, close) => { const del = form.querySelector("#del"); if (del) del.onclick = async () => { await api(`/schedules/${s.id}`, { method: "DELETE" }); close(); reload(); }; },
+      submit: async (f) => { await api(s ? `/schedules/${s.id}` : `/assets/${a.id}/schedules`, { method: s ? "PATCH" : "POST", body: f }); reload(); },
+    });
+  }
+  function filesSheet(a) {
+    sheet(`Add to ${a.name}`, `${field("What is it", `<select class="i" name="kind"><option value="photo">Photo of the equipment</option><option value="doc">Paperwork (registration, title, manual…)</option></select>`)}
+      ${field("Files", `<input class="i" type="file" name="file" multiple required accept="image/*,application/pdf">`)}
+      <label class="check"><input type="checkbox" name="main" value="1" checked> Use the first photo as its picture</label>`, {
+      submitLabel: "Upload",
+      submit: async (f, form) => { const fd = new FormData(); fd.set("kind", f.kind); if (f.main) fd.set("main", "1"); for (const file of form.file.files) fd.append("file", await shrink(file)); await api(`/assets/${a.id}/files`, { method: "POST", raw: fd }); reload(); },
+    });
+  }
+  function fixSheet(id, a) {
+    sheet("Mark the problem fixed", `${field("What was done (optional)", ta("fix_note", "", 'rows="2"'))}
+      ${a.status !== "Available" ? `<label class="check"><input type="checkbox" name="available" value="1" checked> Back in service (mark Available)</label>` : ""}
+      <p class="mini">For a repair with parts or cost, use “Record service” instead and tick this problem there.</p>`, {
+      submitLabel: "Mark fixed", submit: async (f) => { await api(`/issues/${id}`, { method: "PATCH", body: { status: "Fixed", fix_note: f.fix_note, available: !!f.available } }); reload(); },
+    });
+  }
+
+  /* ---------- office pages ---------- */
+  async function duePage() {
+    $app.innerHTML = shell("due", loading());
+    const { due } = await api("/due");
+    const grp = (st) => due.filter((x) => x.status === st);
+    const row = (x) => `<a class="rowi" href="#/a/${x.asset_id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(x.asset)}${x.unit_no ? ` <span class="mini" style="display:inline">#${esc(x.unit_no)}</span>` : ""} — ${esc(x.name)}</b>
+      <div class="mini">${esc([x.left_meter !== null && x.left_meter !== undefined ? (x.left_meter <= 0 ? `${Math.round(-x.left_meter).toLocaleString()} ${unit(x.meter_type)} overdue` : `${Math.round(x.left_meter).toLocaleString()} ${unit(x.meter_type)} to go`) : "",
+        x.next_date ? (x.left_days < 0 ? `${-x.left_days} days overdue (${fmtDate(x.next_date)})` : `due ${fmtDate(x.next_date)}`) : "", x.status === "unknown" ? "Set when it was last done" : ""].filter(Boolean).join(" · "))}</div></div><span class="mini">›</span></a>`;
+    $app.querySelector("main").innerHTML = `<div class="pagehead"><h1>Maintenance due</h1></div>
+      <div class="two"><div><div class="card"><h3>Overdue <span class="count">${grp("overdue").length}</span></h3>${grp("overdue").map(row).join("") || `<p class="mini">Nothing overdue.</p>`}</div>
+        <div class="card"><h3>Due soon <span class="count">${grp("soon").length}</span></h3>${grp("soon").map(row).join("") || `<p class="mini">Nothing coming up.</p>`}</div></div>
+      <div><div class="card"><h3>Never recorded <span class="count">${grp("unknown").length}</span></h3><p class="mini" style="margin-top:0">Edit each schedule and enter when it was last done so the app can count down.</p>${grp("unknown").map(row).join("") || `<p class="mini">All set.</p>`}</div></div></div>`;
+  }
+  async function problemsPage() {
+    $app.innerHTML = shell("problems", loading());
+    const { issues } = await api("/issues");
+    $app.querySelector("main").innerHTML = `<div class="pagehead"><h1>Open problems</h1></div><div class="card">
+      ${issues.length ? issues.map((i) => `<a class="rowi" href="#/a/${i.asset_id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(i.name)}: ${esc(i.text)}</b><div class="mini">${esc(i.reported_by || "")} · ${esc(fmtDT(i.reported_at))}</div></div>
+        <div class="acts">${i.severity === "Unsafe" ? `<span class="pill bad">Unsafe</span>` : ""}${i.asset_status !== "Available" ? `<span class="pill bad">${esc(i.asset_status)}</span>` : ""}</div></a>`).join("") : `<p class="mini">No open problems.</p>`}</div>`;
+  }
+  async function logPage() {
+    $app.innerHTML = shell("log", loading());
+    const from = sessionStorage.getItem("flFrom") || new Date(Date.now() - 13 * 864e5).toLocaleDateString("en-CA"), to = sessionStorage.getItem("flTo") || today();
+    const who = sessionStorage.getItem("flWho") || "";
+    const [{ checkouts }, people] = await Promise.all([api(`/checkouts?from=${from}&to=${to}${who ? "&user=" + who : ""}`), mg() ? api("/people").then((r) => r.people) : Promise.resolve([])]);
+    const main = $app.querySelector("main");
+    const open = checkouts.filter((c) => !c.in_at);
+    main.innerHTML = `<div class="pagehead"><h1>${mg() ? "Who used what" : "My history"}</h1></div>
+      <div class="filters"><input class="i" type="date" id="f1" value="${esc(from)}"><input class="i" type="date" id="f2" value="${esc(to)}">${mg() ? `<select class="i" id="fw">${opts(people, who, "Everyone")}</select>` : ""}</div>
+      ${mg() && open.length ? `<div class="card"><h3>Out right now <span class="count">${open.length}</span></h3>${open.map(coRow).join("")}</div>` : ""}
+      <div class="card"><h3>${esc(fmtDate(from))} – ${esc(fmtDate(to))} <span class="count">${checkouts.length}</span></h3>${checkouts.length ? checkouts.map(coRow).join("") : `<p class="mini">Nothing in these dates.</p>`}</div>`;
+    const go = () => { sessionStorage.setItem("flFrom", main.querySelector("#f1").value); sessionStorage.setItem("flTo", main.querySelector("#f2").value); if (main.querySelector("#fw")) sessionStorage.setItem("flWho", main.querySelector("#fw").value); logPage(); };
+    main.querySelectorAll("#f1,#f2,#fw").forEach((x) => (x.onchange = go));
+  }
+  const coRow = (c) => `<a class="rowi" href="#/co/${c.id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(c.name)} · ${esc(c.user_name)}</b>
+    <div class="mini">${esc(fmtDT(c.out_at))} → ${c.in_at ? esc(fmtDT(c.in_at)) : "still out"}${c.meter_type !== "none" && c.in_meter !== null && c.out_meter !== null ? ` · ${Math.round(c.in_meter - c.out_meter).toLocaleString()} ${unit(c.meter_type)}` : ""}${c.job_no ? " · job #" + esc(c.job_no) : ""}${c.photos ? ` · ${c.photos} photo${c.photos > 1 ? "s" : ""}` : ""}</div>
+    ${c.problem ? `<div class="mini" style="color:var(--red)">${esc(c.problem)}</div>` : ""}</div><div class="acts">${!c.in_at ? `<span class="pill info">Out</span>` : ""}</div></a>`;
+  async function checkoutPage(id) {
+    $app.innerHTML = shell("log", loading());
+    const { checkout: c, files } = await api(`/checkouts/${id}`);
+    const g = (k) => files.filter((f) => f.kind === k);
+    const gal = (l) => l.length ? `<div class="gal">${l.map((f) => `<a href="${fileUrl(f.id)}" target="_blank" rel="noopener" style="background-image:url(${fileUrl(f.id)})"></a>`).join("")}</div>` : `<p class="mini">No photos.</p>`;
+    let checks = null; try { checks = JSON.parse(c.out_checks || "null"); } catch {}
+    $app.querySelector("main").innerHTML = `<a class="back" href="#/a/${c.asset_id}">${I.left} ${esc(c.name)}</a><div class="pagehead"><h1>${esc(c.name)} · ${esc(c.user_name)}</h1></div>
+      <div class="two"><div class="card"><h3>Checked out</h3><div class="kv"><span>When</span><b>${esc(fmtDT(c.out_at))}</b>${c.out_meter !== null ? `<span>Reading</span><b>${esc(meterTxt(c.out_meter, c.meter_type))}</b>` : ""}${c.job_no ? `<span>Job #</span><b>${esc(c.job_no)}</b>` : ""}</div>
+        ${checks ? `<div class="mini">${Object.entries(checks).map(([k, v]) => `${v ? "✓" : "✗"} ${esc(k)}`).join(" · ")}</div>` : ""}${c.out_note ? `<div class="statement pre">${esc(c.out_note)}</div>` : ""}${gal(g("out"))}</div>
+      <div class="card"><h3>Checked in</h3>${c.in_at ? `<div class="kv"><span>When</span><b>${esc(fmtDT(c.in_at))}</b>${c.in_meter !== null ? `<span>Reading</span><b>${esc(meterTxt(c.in_meter, c.meter_type))}</b><span>Used</span><b>${Math.round(c.in_meter - (c.out_meter || 0)).toLocaleString()} ${unit(c.meter_type)}</b>` : ""}${c.in_by && c.in_by !== c.user_name ? `<span>By</span><b>${esc(c.in_by)}</b>` : ""}</div>
+        ${c.problem ? `<div class="err">Problem: ${esc(c.problem)}</div>` : ""}${c.in_note ? `<div class="statement pre">${esc(c.in_note)}</div>` : ""}${gal(g("in"))}` : `<p>Still out.</p>`}</div></div>`;
+  }
+  async function tagsPage(only) {
+    $app.innerHTML = shell("tags", loading());
+    const { assets } = await api("/assets");
+    const pick = new Set(only ? [+only] : assets.map((a) => a.id));
+    const main = $app.querySelector("main");
+    const qr = (t) => { const q = window.qrcode(0, "M"); q.addData(t); q.make(); return q.createSvgTag({ cellSize: 4, margin: 0, scalable: true }); };
+    const draw = () => {
+      main.querySelector("#labels").innerHTML = assets.filter((a) => pick.has(a.id)).map((a) => `<div class="label">${qr(`${location.origin}/fleet/#/a/${a.tag}`)}<div><b>${esc(a.name)}</b><small>${esc([a.unit_no && "Unit #" + a.unit_no, a.tag].filter(Boolean).join(" · "))}</small><small>Septic Specialists · scan to check out</small></div></div>`).join("");
+    };
+    main.innerHTML = `<div class="pagehead noprint"><h1>Print QR tags</h1><div class="grow"></div><button class="btn primary small" onclick="print()">Print</button></div>
+      <p class="mini noprint" style="margin-top:-6px">Print on weatherproof label stock and stick one inside each cab or on each machine. Scanning it with the Fleet scanner — or just the phone's camera — opens that piece of equipment.</p>
+      <div class="card noprint" style="margin-bottom:12px"><div class="checks">${assets.map((a) => `<label class="check" style="margin:0"><input type="checkbox" data-t="${a.id}" ${pick.has(a.id) ? "checked" : ""}> ${esc(a.name)}</label>`).join("")}</div></div>
+      <div class="labels" id="labels"></div>`;
+    main.querySelectorAll("[data-t]").forEach((c) => (c.onchange = () => { c.checked ? pick.add(+c.dataset.t) : pick.delete(+c.dataset.t); draw(); }));
+    draw();
+  }
+
+  /* ---------- scanner ---------- */
+  let scanner = null, scanEl = null, paused = false;
+  function scanFormats() { const F = window.Html5QrcodeSupportedFormats; return F ? [F.QR_CODE, F.CODE_39, F.CODE_128, F.DATA_MATRIX, F.PDF_417, F.CODE_93, F.ITF, F.UPC_A, F.EAN_13] : undefined; }
+  async function openScanner() {
+    if (scanEl) return;
+    scanEl = document.createElement("div");
+    scanEl.className = "scanner";
+    scanEl.innerHTML = `<div class="sbar"><b>Scan a tag or VIN</b><button class="iconbtn" data-x aria-label="Close">${I.x}</button></div><div id="reader"></div>
+      <div class="hint">Point at the QR tag, or the VIN barcode on the driver's door jamb. Hold steady about 6 inches away.</div>
+      <form><input name="code" placeholder="Or type unit #, plate, or last 6 of the VIN" autocomplete="off" enterkeyhint="go"><button class="btn primary small">Go</button></form>`;
+    document.body.appendChild(scanEl); document.body.style.overflow = "hidden";
+    scanEl.querySelector("[data-x]").onclick = closeScanner;
+    scanEl.querySelector("form").onsubmit = (e) => { e.preventDefault(); const v = e.target.code.value.trim(); if (v) handleCode(v); };
+    const reader = scanEl.querySelector("#reader");
+    for (let i = 0; i < 40 && !window.Html5Qrcode; i++) await new Promise((r) => setTimeout(r, 100));
+    if (!window.Html5Qrcode) { reader.innerHTML = `<div class="camerr">The scanner didn't load. Type the code below.</div>`; return; }
+    try {
+      scanner = new window.Html5Qrcode("reader", { formatsToSupport: scanFormats(), verbose: false, experimentalFeatures: { useBarCodeDetectorIfSupported: true } });
+      await scanner.start({ facingMode: "environment" }, { fps: 12, aspectRatio: window.innerHeight / window.innerWidth,
+        qrbox: (w, h) => ({ width: Math.floor(Math.min(w * 0.9, 420)), height: Math.floor(Math.min(h * 0.35, 220)) }) }, onDecoded, () => {});
+      paused = false;
+    } catch (err) {
+      const msg = String(err && (err.message || err));
+      reader.innerHTML = `<div class="camerr">${/permission|NotAllowed/i.test(msg) ? "Camera access is blocked. Allow the camera for this site in your phone's settings (iPhone: Settings → Safari → Camera), then try again." : "Couldn't start the camera. " + esc(msg)}<br><br>You can still type a code below.</div>`;
+      scanner = null;
+    }
+  }
+  async function closeScanner() {
+    const s = scanner; scanner = null;
+    if (s) { try { await s.stop(); } catch {} try { s.clear(); } catch {} }
+    if (scanEl) scanEl.remove(); scanEl = null;
+    if (!document.querySelector(".scrim")) document.body.style.overflow = "";
+  }
+  function onDecoded(text) {
+    const now = Date.now();
+    if (paused || (text === S.lastScan.code && now - S.lastScan.t < 2500)) return;
+    S.lastScan = { code: text, t: now };
+    if (scanner) { try { scanner.pause(true); paused = true; } catch {} }
+    handleCode(text);
+  }
+  async function handleCode(code) {
+    try {
+      const r = await api("/lookup?code=" + encodeURIComponent(code));
+      if (r.id) { beep(); await closeScanner(); location.hash = `#/a/${r.id}`; return; }
+      if (r.new_vin) {
+        beep(); await closeScanner();
+        if (mg()) { toast("New VIN — add it to the fleet"); assetSheet(null, { vin: r.new_vin }); }
+        else toast(`VIN ${r.new_vin} isn't in the fleet yet. Ask the office to add it.`, 5000);
+        return;
+      }
+      toast(`Nothing matches “${r.code}”. Try the unit # or the last 6 of the VIN.`, 4000);
+    } catch (e) { toast(e.message); }
+    if (scanner && paused) setTimeout(() => { try { scanner.resume(); paused = false; } catch {} }, 1200);
+  }
+
+  /* ---------- router ---------- */
+  async function route() {
+    if (!S.me) return boot();
+    const p = location.hash.replace(/^#/, "") || "/";
+    let m;
+    try {
+      if (p === "/") return await home();
+      if ((m = p.match(/^\/a\/(\d+)$/))) return await assetPage(+m[1]);
+      if ((m = p.match(/^\/a\/([\w-]+)$/))) { const r = await api("/lookup?code=" + encodeURIComponent(m[1])); if (r.id) { history.replaceState(null, "", `#/a/${r.id}`); return await assetPage(r.id); } toast("That tag isn't in the fleet."); location.hash = "#/"; return; }
+      if ((m = p.match(/^\/co\/(\d+)$/))) return await checkoutPage(+m[1]);
+      if (p === "/log") return await logPage();
+      if (p === "/due" && mg()) return await duePage();
+      if (p === "/problems" && mg()) return await problemsPage();
+      if ((m = p.match(/^\/tags(?:\/(\d+))?$/)) && mg()) return await tagsPage(m[1]);
+      location.hash = "#/";
+    } catch (e) { const mn = $app.querySelector("main"); if (mn) mn.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+  }
+  async function boot() {
+    try {
+      const st = await apiAuth("/status");
+      if (!st.user) return login();
+      S.me = await api("/me");
+      route();
+    } catch (e) {
+      if (S.me === null && /log in/i.test(e.message)) return;
+      $app.innerHTML = `<div class="auth"><div class="card"><h1>Fleet & equipment</h1><p class="c">${esc(e.message)}</p><p style="text-align:center"><a href="/portal/">Back to the team portal</a></p></div></div>`;
+    }
+  }
+  window.addEventListener("hashchange", () => { closeScanner(); route(); });
+  if ("serviceWorker" in navigator) navigator.serviceWorker.register("/fleet/sw.js").catch(() => {});
+  boot();
+})();
