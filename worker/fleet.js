@@ -20,6 +20,7 @@
  */
 import { currentUser, json, bad, clean, nn, readJson, sendMail, mailHtml, mailText } from "./permits.js";
 import { ensureSchema as ensureStaffSchema, accessOf, nyToday, addDays, addMonths } from "./staff.js";
+import { twilioOn, twilioSend, e164 } from "./crm.js";
 
 const KINDS = ["Truck", "Vehicle", "Trailer", "Heavy equipment", "Small equipment / tool"];
 const STATUSES = ["Available", "Down for repair", "Out of service"];
@@ -88,10 +89,37 @@ const SCHEMA = [
     name TEXT, r2_key TEXT NOT NULL, mime TEXT, size INTEGER,
     by_name TEXT, at TEXT NOT NULL DEFAULT (datetime('now')))`,
   `CREATE INDEX IF NOT EXISTS fleet_files_ref ON fleet_files(asset_id, kind, ref_id)`,
+  `CREATE TABLE IF NOT EXISTS fleet_settings (key TEXT PRIMARY KEY, value TEXT)`,
+  `CREATE TABLE IF NOT EXISTS fleet_gps_devices (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id TEXT NOT NULL UNIQUE, name TEXT, asset_id INTEGER, active INTEGER NOT NULL DEFAULT 1,
+    last_lat REAL, last_lng REAL, last_speed REAL, last_heading REAL, last_at TEXT, last_battery REAL, ignition INTEGER,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')))`,
+  `CREATE TABLE IF NOT EXISTS fleet_gps_points (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    device_id INTEGER NOT NULL, asset_id INTEGER, lat REAL NOT NULL, lng REAL NOT NULL, speed REAL, heading REAL, at TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS fleet_gps_pts ON fleet_gps_points(asset_id, at)`,
+  `CREATE TABLE IF NOT EXISTS fleet_alerts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL, user_name TEXT, phone TEXT, asset_id INTEGER, kind TEXT NOT NULL, note TEXT,
+    lat REAL, lng REAL, accuracy REAL, first_lat REAL, first_lng REAL, loc_at TEXT,
+    status TEXT NOT NULL DEFAULT 'Open', at TEXT NOT NULL DEFAULT (datetime('now')),
+    ack_by TEXT, ack_at TEXT, ack_note TEXT, resolved_by TEXT, resolved_at TEXT, resolve_note TEXT, issue_id INTEGER)`,
+  `CREATE INDEX IF NOT EXISTS fleet_alerts_status ON fleet_alerts(status, at)`,
+];
+const ALTERS = [
+  "ALTER TABLE fleet_assets ADD COLUMN required_training TEXT",
+  "ALTER TABLE fleet_assets ADD COLUMN block_untrained INTEGER NOT NULL DEFAULT 0",
+  "ALTER TABLE fleet_checkouts ADD COLUMN untrained TEXT",
+  "ALTER TABLE fleet_checkouts ADD COLUMN out_by TEXT",
 ];
 let ready = null;
 function ensureSchema(env) {
-  if (!ready) ready = (async () => { await ensureStaffSchema(env); await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s))); })().catch((e) => { ready = null; throw e; });
+  if (!ready) ready = (async () => {
+    await ensureStaffSchema(env);
+    await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
+    for (const a of ALTERS) { try { await env.DB.prepare(a).run(); } catch (e) { if (!/duplicate column/i.test(String(e))) throw e; } }
+  })().catch((e) => { ready = null; throw e; });
   return ready;
 }
 
@@ -136,8 +164,7 @@ async function ctxFor(request, env) {
   const user = await currentUser(request, env);
   if (!user) return { err: bad("Please log in.", 401) };
   const acc = await accessOf(env, user);
-  if (!acc.apps.fleet) return { err: bad("Your login doesn't have the Fleet app. Ask the office.", 403) };
-  return { user, acc, manage: !!acc.fleetManage };
+  return { user, acc, fleet: !!acc.apps.fleet, manage: !!acc.fleetManage, office: user.role === "admin" || user.role === "staff" };
 }
 const notifyTo = (env) => String(env.FLEET_NOTIFY_TO || env.STAFF_NOTIFY_TO || env.LEAD_EMAIL_TO || "info@septicspecialistsllc.com").split(",").map((s) => s.trim()).filter(Boolean);
 async function notify(env, subject, heading, rows, link) {
@@ -180,7 +207,11 @@ export async function hubFleet(env, user, out) {
   try {
     await ensureSchema(env);
     const acc = await accessOf(env, user);
-    if (!acc.apps.fleet) { out.apps.fleet = false; return; }
+    if (!acc.apps.fleet) {
+      out.apps.fleet = false;
+      if (user.role === "admin" || user.role === "staff") out.help_alerts = (await env.DB.prepare("SELECT COUNT(*) n FROM fleet_alerts WHERE status != 'Resolved'").first()).n;
+      return;
+    }
     out.apps.fleet = true;
     const one = (sql, ...b) => env.DB.prepare(sql).bind(...b).first().then((r) => (r ? r.n : 0));
     const f = {
@@ -191,6 +222,7 @@ export async function hubFleet(env, user, out) {
       down: await one("SELECT COUNT(*) n FROM fleet_assets WHERE active = 1 AND status != 'Available'"),
     };
     if (acc.fleetManage) f.due = (await dueList(env)).filter((d) => d.status === "overdue" || d.status === "soon").length;
+    if (user.role === "admin" || user.role === "staff") f.alerts = await one("SELECT COUNT(*) n FROM fleet_alerts WHERE status != 'Resolved'");
     out.fleet = f;
   } catch (e) { console.log("hub fleet", String(e)); }
 }
@@ -208,13 +240,22 @@ export async function handleFleet(request, env, ctx) {
   }
   const run = async () => {
     await ensureSchema(env);
+    let m;
+    // GPS trackers post here with the account's secret key (no login).
+    if ((m = path.match(/^\/gps\/([0-9a-f]{32})$/))) return gpsIngest(request, env, url, m[1]);
     const C = await ctxFor(request, env);
     if (C.err) return C.err;
     C.origin = url.origin; C.ctx = ctx;
+    // "Get help" works for every team login (not inspectors), even without the Fleet app.
+    if (path === "/alerts" && method === "POST") return C.user.role === "inspector" ? bad("Not allowed.", 403) : createAlert(request, env, C);
+    if (path === "/alerts/mine" && method === "GET") return myAlerts(env, C);
+    if ((m = path.match(/^\/alerts\/(\d+)$/)) && method === "PATCH") return updateAlert(request, env, C, +m[1]);
+    if (path === "/alerts" && method === "GET") return C.office || C.manage ? listAlerts(env, url) : bad("Not allowed.", 403);
+    if (!C.fleet) return bad("Your login doesn't have the Fleet app. Ask the office.", 403);
     const M = () => (C.manage ? null : bad("Only the office can do that.", 403));
-    let m;
+    const MAP = () => (C.manage || C.office ? null : bad("Only the office can see the map.", 403));
     if (path === "/me" && method === "GET")
-      return json({ user: { id: C.user.id, name: C.user.name, role: C.user.role }, manage: C.manage, admin: C.acc.admin, today: nyToday(),
+      return json({ user: { id: C.user.id, name: C.user.name, role: C.user.role }, manage: C.manage, office: C.office, admin: C.acc.admin, today: nyToday(),
         kinds: KINDS, statuses: STATUSES, service_kinds: SERVICE_KINDS, meters: METERS });
     if (path === "/assets" && method === "GET") return listAssets(env, url);
     if (path === "/assets" && method === "POST") return M() || createAsset(request, env, C);
@@ -225,6 +266,13 @@ export async function handleFleet(request, env, ctx) {
     if (path === "/due" && method === "GET") return json({ due: await dueList(env), today: nyToday() });
     if (path === "/issues" && method === "GET") return allIssues(env, url);
     if (path === "/people" && method === "GET") return M() || people(env);
+    if (path === "/training-items" && method === "GET") return json({ items: (await env.DB.prepare("SELECT id, name, category FROM staff_training_items WHERE active = 1 ORDER BY category, name").all()).results });
+    if (path === "/map" && method === "GET") return MAP() || mapData(env);
+    if (path === "/gps/setup" && method === "GET") return M() || gpsSetup(env, C);
+    if (path === "/gps/devices" && method === "POST") return M() || saveDevice(request, env, null);
+    if ((m = path.match(/^\/gps\/devices\/(\d+)$/)) && method === "PATCH") return M() || saveDevice(request, env, +m[1]);
+    if ((m = path.match(/^\/gps\/devices\/(\d+)$/)) && method === "DELETE") return M() || deleteDevice(env, +m[1]);
+    if (path === "/gps/rotate" && method === "POST") return C.acc.admin ? rotateKey(env, C) : bad("Only an admin can do that.", 403);
     if ((m = path.match(/^\/assets\/(\d+)(\/[\w-]+)?$/))) {
       const a = await getAsset(env, +m[1]);
       if (!a) return bad("Not found", 404);
@@ -239,6 +287,13 @@ export async function handleFleet(request, env, ctx) {
       if (sub === "/schedules" && method === "POST") return M() || saveSchedule(request, env, a, null);
       if (sub === "/files" && method === "POST") return M() || uploadAssetFiles(request, env, C, a);
       if (sub === "/history" && method === "GET") return history(env, a, url);
+      if (sub === "/track" && method === "GET") return MAP() || track(env, a, url);
+      if (sub === "/training-check" && method === "GET") {
+        if (!C.manage) return M();
+        const items = url.searchParams.get("items");
+        const probe = items !== null ? { ...a, required_training: JSON.stringify(items.split(",").map(int).filter(Boolean)) } : a;
+        return json({ missing: await missingTraining(env, probe, int(url.searchParams.get("user"))) });
+      }
     }
     if ((m = path.match(/^\/schedules\/(\d+)$/))) {
       const s = await env.DB.prepare("SELECT * FROM fleet_schedules WHERE id = ?").bind(+m[1]).first();
@@ -296,6 +351,8 @@ const ASSET_FIELDS = {
   reg_expires: (v) => (okDate(v) ? v : null), insurance_expires: (v) => (okDate(v) ? v : null), inspection_expires: (v) => (okDate(v) ? v : null),
   purchase_date: (v) => (okDate(v) ? v : null), purchase_price: (v) => num(v), needs_photos: (v) => (v === false || v === "0" || v === 0 ? 0 : 1),
   active: (v) => (v === false || v === "0" || v === 0 ? 0 : 1), photo_id: (v) => int(v),
+  required_training: (v) => { const ids = (Array.isArray(v) ? v : String(v || "").split(",")).map(int).filter(Boolean); return ids.length ? JSON.stringify([...new Set(ids)]) : null; },
+  block_untrained: (v) => (v === true || v === "1" || v === 1 ? 1 : 0),
 };
 async function createAsset(request, env, C) {
   const b = await readJson(request);
@@ -327,6 +384,23 @@ async function updateAsset(request, env, C, a) {
   if ("meter" in b && num(b.meter) !== null && num(b.meter) !== a.meter) await logMeter(env, a, num(b.meter), "office", C, true);
   return json({ ok: true });
 }
+// Which of this equipment's required training the person isn't signed off on (or has let expire).
+async function missingTraining(env, a, userId) {
+  let ids = [];
+  try { ids = JSON.parse(a.required_training || "[]").map(Number).filter(Boolean); } catch {}
+  if (!ids.length) return [];
+  const items = (await env.DB.prepare(`SELECT id, name FROM staff_training_items WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all()).results;
+  const today = nyToday();
+  const have = (await env.DB.prepare(`SELECT item_id FROM staff_training WHERE user_id = ? AND status = 'Trained' AND signed_off_at IS NOT NULL AND (expires_on IS NULL OR expires_on >= ?)`).bind(userId, today).all()).results.map((r) => r.item_id);
+  return items.filter((i) => !have.includes(i.id)).map((i) => i.name);
+}
+async function requiredNames(env, a) {
+  let ids = [];
+  try { ids = JSON.parse(a.required_training || "[]").map(Number).filter(Boolean); } catch {}
+  if (!ids.length) return [];
+  return (await env.DB.prepare(`SELECT id, name FROM staff_training_items WHERE id IN (${ids.map(() => "?").join(",")})`).bind(...ids).all()).results;
+}
+
 async function assetDetail(env, C, a) {
   const today = nyToday();
   const q = (sql, ...b) => env.DB.prepare(sql).bind(...b).all().then((r) => r.results);
@@ -343,7 +417,10 @@ async function assetDetail(env, C, a) {
   let assigned = null;
   if (a.assigned_user_id) assigned = await env.DB.prepare("SELECT id, name FROM users WHERE id = ?").bind(a.assigned_user_id).first();
   const cost = await env.DB.prepare("SELECT COALESCE(SUM(cost), 0) total, COALESCE(SUM(CASE WHEN date >= ? THEN cost END), 0) year FROM fleet_service WHERE asset_id = ?").bind(today.slice(0, 4) + "-01-01", a.id).first();
-  return json({ asset: a, assigned, open, schedules, dates_due: datesDue(a, today), service, checkouts, meter, issues, files, cost, today, can_manage: C.manage });
+  const gps = await env.DB.prepare("SELECT id, device_id, name, last_lat, last_lng, last_speed, last_at FROM fleet_gps_devices WHERE asset_id = ? AND active = 1 ORDER BY last_at DESC LIMIT 1").bind(a.id).first();
+  return json({ asset: a, assigned, open, schedules, dates_due: datesDue(a, today), service, checkouts, meter, issues, files, cost, today, can_manage: C.manage,
+    required_training: await requiredNames(env, a), my_missing: await missingTraining(env, a, C.user.id),
+    assigned_missing: a.assigned_user_id ? await missingTraining(env, a, a.assigned_user_id) : [], gps: C.manage || C.office ? gps : null });
 }
 async function history(env, a, url) {
   const limit = Math.min(500, int(url.searchParams.get("limit")) || 200);
@@ -387,9 +464,21 @@ async function decodeVin(vin) {
 async function checkOut(request, env, C, a) {
   if (!a.active) return bad("This one is retired.");
   const fd = await request.formData();
+  // The office can check something out to someone else (assigning it for the day).
+  let who = { id: C.user.id, name: C.user.name, email: C.user.email };
+  const forId = int(fd.get("for_user"));
+  if (forId && forId !== C.user.id) {
+    if (!C.manage) return bad("Only the office can check equipment out to someone else.", 403);
+    const u = await env.DB.prepare("SELECT id, name, email FROM users WHERE id = ? AND active = 1").bind(forId).first();
+    if (!u) return bad("Pick who's taking it.");
+    who = u;
+  }
+  const missing = await missingTraining(env, a, who.id);
+  if (missing.length && a.block_untrained && !(C.manage && fd.get("force") === "1"))
+    return bad(`${who.id === C.user.id ? "You're" : who.name + " is"} not signed off on: ${missing.join(", ")}. The office has to sign off the training before this can be checked out.`, 403);
   const open = await openCheckout(env, a.id);
   if (open) {
-    if (open.user_id === C.user.id) return bad("You already have this checked out.");
+    if (open.user_id === who.id) return bad(`${who.id === C.user.id ? "You already have" : who.name + " already has"} this checked out.`);
     if (!(C.manage && fd.get("force") === "1")) return bad(`${open.user_name} has this checked out since ${open.out_at.slice(5, 16)}. They need to check it in first, or the office can.`);
     await env.DB.prepare("UPDATE fleet_checkouts SET in_at = datetime('now'), in_by = ?, in_note = 'Checked in by the office' WHERE id = ?").bind(C.user.name, open.id).run();
   }
@@ -401,16 +490,21 @@ async function checkOut(request, env, C, a) {
   if (a.meter_type !== "none") await logMeter(env, a, meter, "check-out", C, false);
   let checks = null;
   try { const x = JSON.parse(String(fd.get("checks") || "null")); if (x && typeof x === "object") checks = JSON.stringify(x); } catch {}
-  const id = (await env.DB.prepare("INSERT INTO fleet_checkouts (asset_id, user_id, user_name, out_meter, out_note, out_checks, job_no) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .bind(a.id, C.user.id, C.user.name, a.meter_type === "none" ? null : meter, nn(fd.get("note"), 1000), checks, nn(fd.get("job_no"), 30)).run()).meta.last_row_id;
+  const id = (await env.DB.prepare("INSERT INTO fleet_checkouts (asset_id, user_id, user_name, out_meter, out_note, out_checks, job_no, untrained, out_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+    .bind(a.id, who.id, who.name, a.meter_type === "none" ? null : meter, nn(fd.get("note"), 1000), checks, nn(fd.get("job_no"), 30),
+      missing.length ? missing.join(", ") : null, who.id !== C.user.id ? C.user.name : null).run()).meta.last_row_id;
+  if (missing.length)
+    C.ctx.waitUntil(notify(env, `${who.name} took ${a.name} without training sign-off`, "Checked out without training sign-off",
+      [["Equipment", a.name], ["Checked out to", who.name], ["Not signed off on", missing.join(", ")], ["By", who.id !== C.user.id ? C.user.name : ""]],
+      `${C.origin}/staff/#/e/${who.id}/training`));
   await saveFiles(env, C, a.id, "out", id, photos);
   const failed = checks ? Object.entries(JSON.parse(checks)).filter(([, v]) => v === false).map(([k]) => k) : [];
   if (failed.length) {
     const text = `Pre-use check: ${failed.join(", ")}${fd.get("note") ? ` — ${clean(fd.get("note"), 500)}` : ""}`;
-    await env.DB.prepare("INSERT INTO fleet_issues (asset_id, text, severity, reported_by, checkout_id) VALUES (?, ?, 'Minor', ?, ?)").bind(a.id, text, C.user.name, id).run();
-    C.ctx.waitUntil(notify(env, `${a.name}: problem found at check-out`, "Problem found at check-out", [["Equipment", a.name], ["By", C.user.name], ["Found", text]], `${C.origin}/fleet/#/a/${a.id}`));
+    await env.DB.prepare("INSERT INTO fleet_issues (asset_id, text, severity, reported_by, checkout_id) VALUES (?, ?, 'Minor', ?, ?)").bind(a.id, text, who.name, id).run();
+    C.ctx.waitUntil(notify(env, `${a.name}: problem found at check-out`, "Problem found at check-out", [["Equipment", a.name], ["By", who.name], ["Found", text]], `${C.origin}/fleet/#/a/${a.id}`));
   }
-  return json({ ok: true, id });
+  return json({ ok: true, id, untrained: missing });
 }
 async function checkIn(request, env, C, a) {
   const open = await openCheckout(env, a.id);
@@ -453,7 +547,9 @@ async function mine(env, C) {
     WHERE c.user_id = ? AND c.in_at IS NULL ORDER BY c.out_at`).bind(C.user.id).all()).results;
   const recent = (await env.DB.prepare(`SELECT c.asset_id, a.name, a.unit_no, a.kind, MAX(c.out_at) last FROM fleet_checkouts c JOIN fleet_assets a ON a.id = c.asset_id
     WHERE c.user_id = ? AND a.active = 1 GROUP BY c.asset_id ORDER BY last DESC LIMIT 8`).bind(C.user.id).all()).results;
-  return json({ out: rows, recent, today: nyToday() });
+  const assigned = (await env.DB.prepare(`SELECT a.id, a.name, a.unit_no, a.kind, a.photo_id, a.status, c.user_name AS co_user FROM fleet_assets a
+    LEFT JOIN fleet_checkouts c ON c.asset_id = a.id AND c.in_at IS NULL WHERE a.active = 1 AND a.assigned_user_id = ? ORDER BY a.name`).bind(C.user.id).all()).results;
+  return json({ out: rows, recent, assigned, today: nyToday() });
 }
 async function checkouts(env, C, url) {
   const where = [], b = [];
@@ -601,4 +697,199 @@ async function deleteFile(env, id) {
   await bucket(env).delete(f.r2_key).catch(() => {});
   await env.DB.batch([env.DB.prepare("DELETE FROM fleet_files WHERE id = ?").bind(id), env.DB.prepare("UPDATE fleet_assets SET photo_id = NULL WHERE id = ? AND photo_id = ?").bind(f.asset_id, id)]);
   return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ GPS tracking */
+// Any tracker or app that speaks the OsmAnd / Traccar Client protocol, or a Traccar server forwarding positions, posts to
+//   https://<site>/api/fleet/gps/<key>?id=<device id>&lat=..&lon=..&timestamp=..&speed=<knots>&bearing=..&batt=..
+// or POSTs JSON (Traccar Client 8+ body, Traccar forward {position, device}, or {id, lat, lng, speed_mph, heading, time}).
+
+async function gpsKey(env, create) {
+  const r = await env.DB.prepare("SELECT value FROM fleet_settings WHERE key = 'gps_key'").first();
+  if (r || !create) return r && r.value;
+  const k = [...crypto.getRandomValues(new Uint8Array(16))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  await env.DB.prepare("INSERT OR IGNORE INTO fleet_settings (key, value) VALUES ('gps_key', ?)").bind(k).run();
+  return (await env.DB.prepare("SELECT value FROM fleet_settings WHERE key = 'gps_key'").first()).value;
+}
+const pickNum = (...v) => { for (const x of v) { const n = num(x); if (n !== null) return n; } return null; };
+function toIso(t) {
+  if (t === null || t === undefined || t === "") return null;
+  const n = Number(t);
+  const d = Number.isFinite(n) ? new Date(n > 1e12 ? n : n * 1000) : new Date(String(t));
+  return isNaN(d) ? null : d.toISOString().slice(0, 19).replace("T", " ");
+}
+async function gpsIngest(request, env, url, key) {
+  const want = await gpsKey(env, false);
+  if (!want || key !== want) return bad("Unknown key", 403);
+  const q = Object.fromEntries(url.searchParams);
+  let b = {};
+  if (request.method === "POST") {
+    const ct = request.headers.get("content-type") || "";
+    try {
+      if (ct.includes("json")) b = await request.json();
+      else { const t = await request.text(); b = Object.fromEntries(new URLSearchParams(t)); }
+    } catch {}
+  }
+  const loc = b.location || {}, coords = loc.coords || {}, pos = b.position || {}, dev = b.device || {};
+  const deviceId = String(q.id || q.deviceid || q.device_id || b.device_id || b.id || b.deviceId || dev.uniqueId || "").trim().slice(0, 80);
+  const lat = pickNum(q.lat, b.lat, b.latitude, coords.latitude, pos.latitude);
+  const lng = pickNum(q.lon, q.lng, b.lon, b.lng, b.longitude, coords.longitude, pos.longitude);
+  if (!deviceId || lat === null || lng === null || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) return bad("Need id, lat and lon.");
+  // Speed: OsmAnd and Traccar send knots; Traccar Client JSON sends m/s; generic JSON may send mph.
+  let mph = null;
+  if (num(b.speed_mph) !== null) mph = num(b.speed_mph);
+  else if (num(coords.speed) !== null) mph = num(coords.speed) * 2.23694;
+  else { const kn = pickNum(q.speed, pos.speed, b.speed); if (kn !== null) mph = kn * 1.15078; }
+  const heading = pickNum(q.bearing, q.heading, b.heading, b.bearing, coords.heading, pos.course);
+  const at = toIso(q.timestamp || b.timestamp || loc.timestamp || pos.fixTime || pos.deviceTime || b.time) || nowUtc();
+  const batt = pickNum(q.batt, b.batt, loc.battery && loc.battery.level !== undefined ? loc.battery.level * 100 : null, pos.attributes && pos.attributes.batteryLevel);
+  const ign = q.ignition !== undefined ? (q.ignition === "true" || q.ignition === "1" ? 1 : 0) : pos.attributes && pos.attributes.ignition !== undefined ? (pos.attributes.ignition ? 1 : 0) : null;
+  let d = await env.DB.prepare("SELECT id, asset_id, active, last_at FROM fleet_gps_devices WHERE device_id = ?").bind(deviceId).first();
+  if (!d) {
+    const r = await env.DB.prepare("INSERT INTO fleet_gps_devices (device_id, name) VALUES (?, ?)").bind(deviceId, clean(dev.name, 80) || null).run();
+    d = { id: r.meta.last_row_id, asset_id: null, active: 1 };
+  }
+  if (!d.active) return json({ ok: true, ignored: true });
+  const newer = !d.last_at || at >= d.last_at;
+  const stmts = [env.DB.prepare("INSERT INTO fleet_gps_points (device_id, asset_id, lat, lng, speed, heading, at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(d.id, d.asset_id, lat, lng, mph, heading, at)];
+  if (newer) stmts.push(env.DB.prepare("UPDATE fleet_gps_devices SET last_lat = ?, last_lng = ?, last_speed = ?, last_heading = ?, last_at = ?, last_battery = COALESCE(?, last_battery), ignition = COALESCE(?, ignition) WHERE id = ?")
+    .bind(lat, lng, mph, heading, at, batt, ign, d.id));
+  if (Math.random() < 0.005) stmts.push(env.DB.prepare("DELETE FROM fleet_gps_points WHERE at < datetime('now', '-120 days')"));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}
+async function gpsSetup(env, C) {
+  const key = await gpsKey(env, true);
+  const devices = (await env.DB.prepare(`SELECT d.*, a.name AS asset_name FROM fleet_gps_devices d LEFT JOIN fleet_assets a ON a.id = d.asset_id ORDER BY d.asset_id IS NULL DESC, a.name, d.device_id`).all()).results;
+  return json({ url: `${C.origin}/api/fleet/gps/${key}`, host: new URL(C.origin).host, key, devices });
+}
+async function saveDevice(request, env, id) {
+  const b = await readJson(request);
+  const did = clean(b.device_id, 80);
+  if (!id) {
+    if (!did) return bad("Enter the device's ID (IMEI or the identifier set in the tracker app).");
+    if (await env.DB.prepare("SELECT 1 FROM fleet_gps_devices WHERE device_id = ?").bind(did).first()) return bad("That device ID is already listed.");
+    id = (await env.DB.prepare("INSERT INTO fleet_gps_devices (device_id, name, asset_id) VALUES (?, ?, ?)").bind(did, nn(b.name, 80), int(b.asset_id)).run()).meta.last_row_id;
+    return json({ ok: true, id });
+  }
+  const d = await env.DB.prepare("SELECT * FROM fleet_gps_devices WHERE id = ?").bind(id).first();
+  if (!d) return bad("Not found", 404);
+  const asset = "asset_id" in b ? int(b.asset_id) : d.asset_id;
+  await env.DB.prepare("UPDATE fleet_gps_devices SET name = ?, asset_id = ?, active = ? WHERE id = ?").bind("name" in b ? nn(b.name, 80) : d.name, asset, b.active === false ? 0 : 1, id).run();
+  if (asset !== d.asset_id) await env.DB.prepare("UPDATE fleet_gps_points SET asset_id = ? WHERE device_id = ? AND at >= datetime('now', '-1 day')").bind(asset, id).run();
+  return json({ ok: true });
+}
+async function deleteDevice(env, id) {
+  await env.DB.batch([env.DB.prepare("DELETE FROM fleet_gps_points WHERE device_id = ?").bind(id), env.DB.prepare("DELETE FROM fleet_gps_devices WHERE id = ?").bind(id)]);
+  return json({ ok: true });
+}
+async function rotateKey(env, C) {
+  await env.DB.prepare("DELETE FROM fleet_settings WHERE key = 'gps_key'").run();
+  return gpsSetup(env, C);
+}
+const ageMin = (at) => (at ? (Date.now() - Date.parse(at.replace(" ", "T") + "Z")) / 60000 : Infinity);
+async function mapData(env) {
+  const rows = (await env.DB.prepare(`SELECT a.id, a.name, a.unit_no, a.kind, a.status, a.photo_id, d.last_lat AS lat, d.last_lng AS lng, d.last_speed AS speed, d.last_heading AS heading,
+      d.last_at, d.last_battery AS battery, d.ignition, d.device_id, c.user_name AS driver
+    FROM fleet_assets a JOIN fleet_gps_devices d ON d.asset_id = a.id AND d.active = 1 AND d.last_at IS NOT NULL
+    LEFT JOIN fleet_checkouts c ON c.asset_id = a.id AND c.in_at IS NULL
+    WHERE a.active = 1 ORDER BY d.last_at DESC`).all()).results;
+  const seen = new Set(), vehicles = [];
+  for (const r of rows) {
+    if (seen.has(r.id)) continue; seen.add(r.id);
+    const age = ageMin(r.last_at);
+    r.state = age > 30 ? "offline" : (r.speed || 0) > 3 ? "moving" : "stopped";
+    r.age_min = Math.round(age);
+    vehicles.push(r);
+  }
+  const tracked = (await env.DB.prepare("SELECT COUNT(DISTINCT asset_id) n FROM fleet_gps_devices WHERE asset_id IS NOT NULL AND active = 1").first()).n;
+  const unlinked = (await env.DB.prepare("SELECT COUNT(*) n FROM fleet_gps_devices WHERE asset_id IS NULL AND active = 1").first()).n;
+  const alerts = (await env.DB.prepare(`SELECT al.*, a.name AS asset_name FROM fleet_alerts al LEFT JOIN fleet_assets a ON a.id = al.asset_id WHERE al.status != 'Resolved' ORDER BY al.at DESC`).all()).results;
+  return json({ vehicles, alerts, tracked, unlinked, at: nowUtc() });
+}
+async function track(env, a, url) {
+  const day = okDate(url.searchParams.get("date")) ? url.searchParams.get("date") : nyToday();
+  // Eastern time day, close enough for a trail (ignores the DST hour).
+  const pts = (await env.DB.prepare("SELECT lat, lng, speed, at FROM fleet_gps_points WHERE asset_id = ? AND at >= ? AND at < ? ORDER BY at LIMIT 5000")
+    .bind(a.id, day + " 05:00:00", addDays(day, 1) + " 05:00:00").all()).results;
+  return json({ date: day, points: pts });
+}
+
+/* ------------------------------------------------------------------ "Get help" alerts */
+
+const ALERT_KINDS = ["Breakdown", "Accident", "Flat tire", "Stuck", "Injury", "Other"];
+const alertTo = (env) => String(env.FLEET_ALERT_SMS || "").split(",").map(e164).filter(Boolean);
+const mapsLink = (lat, lng) => (lat !== null && lat !== undefined ? `https://maps.google.com/?q=${lat},${lng}` : "");
+async function createAlert(request, env, C) {
+  const b = await readJson(request);
+  const kind = ALERT_KINDS.includes(b.kind) ? b.kind : "Other";
+  const lat = num(b.lat), lng = num(b.lng);
+  const ok = lat !== null && lng !== null && Math.abs(lat) <= 90 && Math.abs(lng) <= 180;
+  let assetId = int(b.asset_id);
+  if (!assetId) { const o = await env.DB.prepare("SELECT asset_id FROM fleet_checkouts WHERE user_id = ? AND in_at IS NULL ORDER BY id DESC LIMIT 1").bind(C.user.id).first(); if (o) assetId = o.asset_id; }
+  const a = assetId ? await getAsset(env, assetId) : null;
+  const prof = await env.DB.prepare("SELECT phone FROM staff_profiles WHERE user_id = ?").bind(C.user.id).first().catch(() => null);
+  const phone = nn(b.phone, 40) || (prof && prof.phone) || null;
+  const note = nn(b.note, 1000);
+  const id = (await env.DB.prepare(`INSERT INTO fleet_alerts (user_id, user_name, phone, asset_id, kind, note, lat, lng, accuracy, first_lat, first_lng, loc_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
+    .bind(C.user.id, C.user.name, phone, a ? a.id : null, kind, note, ok ? lat : null, ok ? lng : null, num(b.accuracy), ok ? lat : null, ok ? lng : null, ok ? nowUtc() : null).run()).meta.last_row_id;
+  if (a && kind !== "Injury") {
+    const iid = (await env.DB.prepare("INSERT INTO fleet_issues (asset_id, text, severity, reported_by) VALUES (?, ?, ?, ?)")
+      .bind(a.id, `Help requested: ${kind}${note ? " — " + note : ""}`, kind === "Accident" ? "Unsafe" : "Minor", C.user.name).run()).meta.last_row_id;
+    await env.DB.prepare("UPDATE fleet_alerts SET issue_id = ? WHERE id = ?").bind(iid, id).run();
+  }
+  const where = ok ? mapsLink(lat, lng) : "Location not shared";
+  const link = `${C.origin}/fleet/#/map`;
+  const sms = `HELP NEEDED – ${C.user.name}: ${kind}${a ? ` (${a.name})` : ""}${note ? `. ${note}` : ""}. ${ok ? "Location: " + where : "No location shared."}${phone ? ` Call ${phone}.` : ""} Map: ${link}`;
+  C.ctx.waitUntil((async () => {
+    await notify(env, `HELP NEEDED: ${C.user.name} – ${kind}`, `${C.user.name} needs help`,
+      [["What", kind], ["Equipment", a ? a.name : ""], ["Note", note || ""], ["Location", where], ["Phone", phone || ""], ["Sent", new Date().toLocaleString("en-US", { timeZone: "America/New_York" })]], link);
+    if (twilioOn(env)) for (const to of alertTo(env)) { const r = await twilioSend(env, to, sms.slice(0, 600), C.origin); if (!r.ok) console.log("alert sms", to, r.error); }
+  })());
+  return json({ ok: true, id, texted: twilioOn(env) && alertTo(env).length > 0 });
+}
+async function myAlerts(env, C) {
+  const rows = (await env.DB.prepare(`SELECT al.*, a.name AS asset_name FROM fleet_alerts al LEFT JOIN fleet_assets a ON a.id = al.asset_id
+    WHERE al.user_id = ? AND (al.status != 'Resolved' OR al.resolved_at >= datetime('now', '-1 day')) ORDER BY al.id DESC LIMIT 5`).bind(C.user.id).all()).results;
+  const out = (await env.DB.prepare(`SELECT a.id, a.name FROM fleet_checkouts c JOIN fleet_assets a ON a.id = c.asset_id WHERE c.user_id = ? AND c.in_at IS NULL`).bind(C.user.id).all()).results;
+  const assets = (await env.DB.prepare("SELECT id, name, unit_no FROM fleet_assets WHERE active = 1 ORDER BY name").all()).results;
+  return json({ alerts: rows, out, assets, kinds: ALERT_KINDS });
+}
+async function listAlerts(env, url) {
+  const all = url.searchParams.get("all") === "1";
+  const rows = (await env.DB.prepare(`SELECT al.*, a.name AS asset_name FROM fleet_alerts al LEFT JOIN fleet_assets a ON a.id = al.asset_id
+    ${all ? "WHERE al.at >= datetime('now', '-60 days')" : "WHERE al.status != 'Resolved'"} ORDER BY al.id DESC LIMIT 200`).all()).results;
+  return json({ alerts: rows });
+}
+async function updateAlert(request, env, C, id) {
+  const b = await readJson(request);
+  const al = await env.DB.prepare("SELECT * FROM fleet_alerts WHERE id = ?").bind(id).first();
+  const officeSide = C.office || C.manage;
+  if (!al || !(al.user_id === C.user.id || officeSide)) return bad("Not found", 404);
+  // The employee's phone keeps sending its position while help is on the way.
+  if (b.lat !== undefined && al.user_id === C.user.id) {
+    const lat = num(b.lat), lng = num(b.lng);
+    if (lat !== null && lng !== null && al.status !== "Resolved")
+      await env.DB.prepare("UPDATE fleet_alerts SET lat = ?, lng = ?, accuracy = ?, loc_at = datetime('now'), first_lat = COALESCE(first_lat, ?), first_lng = COALESCE(first_lng, ?) WHERE id = ?")
+        .bind(lat, lng, num(b.accuracy), lat, lng, id).run();
+    return json({ ok: true });
+  }
+  if (b.cancel && al.user_id === C.user.id) {
+    await env.DB.prepare("UPDATE fleet_alerts SET status = 'Resolved', resolved_by = ?, resolved_at = datetime('now'), resolve_note = 'Cancelled — no longer needs help' WHERE id = ?").bind(C.user.name, id).run();
+    C.ctx.waitUntil(notify(env, `Help no longer needed: ${al.user_name}`, `${al.user_name} cancelled the help request`, [["What", al.kind]], `${C.origin}/fleet/#/map`));
+    return json({ ok: true });
+  }
+  if (!officeSide) return bad("Not allowed.", 403);
+  if (b.status === "Acknowledged") {
+    const note = nn(b.ack_note, 500);
+    await env.DB.prepare("UPDATE fleet_alerts SET status = 'Acknowledged', ack_by = ?, ack_at = datetime('now'), ack_note = ? WHERE id = ?").bind(C.user.name, note, id).run();
+    const to = e164(al.phone);
+    if (to && twilioOn(env)) C.ctx.waitUntil(twilioSend(env, to, `Septic Specialists: ${C.user.name} got your help request.${note ? " " + note : ""}`, C.origin));
+    return json({ ok: true });
+  }
+  if (b.status === "Resolved") {
+    await env.DB.prepare("UPDATE fleet_alerts SET status = 'Resolved', resolved_by = ?, resolved_at = datetime('now'), resolve_note = ? WHERE id = ?").bind(C.user.name, nn(b.resolve_note, 500), id).run();
+    return json({ ok: true });
+  }
+  return bad("Nothing to change.");
 }

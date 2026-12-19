@@ -19,6 +19,7 @@
   const money = (v) => (v === null || v === undefined || v === "" ? "" : "$" + Number(v).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   const fileUrl = (id) => `/api/fleet/file/${id}`;
   const mg = () => S.me && S.me.manage;
+  const canMap = () => S.me && (S.me.manage || S.me.office);
   const today = () => (S.me && S.me.today) || new Date().toISOString().slice(0, 10);
   const field = (label, html) => `<div><label class="f">${label}</label>${html}</div>`;
   const inp = (name, val = "", extra = "") => `<input class="i" name="${name}" value="${esc(val ?? "")}" ${extra}>`;
@@ -40,6 +41,8 @@
     wrench: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.7 6.3a4 4 0 0 0 5 5L12 19a2.1 2.1 0 0 1-3-3z"/></svg>',
     warn: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3 2 20h20z"/><path d="M12 10v4M12 17v.5"/></svg>',
     list: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/></svg>',
+    map: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 4 3 6v14l6-2 6 2 6-2V4l-6 2z"/><path d="M9 4v14M15 6v14"/></svg>',
+    pin: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z"/><circle cx="12" cy="10" r="2.5"/></svg>',
   };
   const kindIcon = (k) => (k === "Heavy equipment" ? I.dig : /tool/i.test(k || "") ? I.tool : I.truck);
 
@@ -113,9 +116,10 @@
   /* ---------- shell ---------- */
   function shell(active, inner) {
     const nav = mg()
-      ? [["#/", "home", "Equipment", I.home], ["#/due", "due", "Maintenance due", I.wrench], ["#/problems", "problems", "Problems", I.warn], ["#/log", "log", "Who used what", I.list], ["#/tags", "tags", "Print tags", I.scan]]
+      ? [["#/", "home", "Equipment", I.home], ["#/map", "map", "Map", I.map], ["#/due", "due", "Maintenance due", I.wrench], ["#/problems", "problems", "Problems", I.warn], ["#/log", "log", "Who used what", I.list], ["#/tags", "tags", "Print tags", I.scan]]
+      : canMap() ? [["#/", "home", "Home", I.home], ["#/map", "map", "Map", I.map], ["#/log", "log", "My history", I.list]]
       : [["#/", "home", "Home", I.home], ["#/log", "log", "My history", I.list]];
-    const tabs = mg() ? nav.filter((n) => n[1] !== "tags").map((n) => (n[1] === "due" ? [n[0], n[1], "Due", n[3]] : n[1] === "log" ? [n[0], n[1], "Used", n[3]] : n)) : nav;
+    const tabs = mg() ? nav.filter((n) => n[1] !== "tags" && n[1] !== "problems").map((n) => (n[1] === "due" ? [n[0], n[1], "Due", n[3]] : n[1] === "log" ? [n[0], n[1], "Used", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Fleet</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
       <div class="apps"><a href="/portal/">All apps</a></div><div class="spacer"></div>
@@ -161,11 +165,14 @@
     const kinds = [...new Set(assets.map((a) => a.kind))];
     const main = $app.querySelector("main");
     main.innerHTML = `
+      <div id="helpban"></div>
+      ${!mg() ? `<div style="margin-bottom:14px">${window.SSHelp ? window.SSHelp.button() : ""}</div>` : ""}
       ${!mg() || my.out.length ? `<div class="card"><h3>${my.out.length ? "Checked out to you" : "Start your day"}</h3>
         ${my.out.map((c) => `<div class="rowi"><div class="sp"><b>${esc(c.name)}</b><div class="mini">Since ${esc(fmtDT(c.out_at))}${c.out_meter !== null ? " · out at " + esc(meterTxt(c.out_meter, c.meter_type)) : ""}${localDay(c.out_at) < today() ? ` · <b style="display:inline;color:var(--red)">out overnight</b>` : ""}</div></div>
           <div class="acts"><a class="btn ghost small" href="#/a/${c.asset_id}">Open</a><button class="btn primary small" data-in="${c.asset_id}">Check in</button></div></div>`).join("")}
         <button class="scanbtn" data-scan style="margin-top:${my.out.length ? 12 : 0}px">${I.scan} Scan to check out</button>
         <p class="mini" style="margin:8px 0 0">Scan the QR tag on the equipment or the VIN sticker in the door, or pick it below.</p></div>` : ""}
+      ${my.assigned.length ? `<div class="card"><h3>Assigned to you <span class="count">${my.assigned.length}</span></h3><div class="agrid">${my.assigned.map((a) => `<a class="acard" href="#/a/${a.id}">${thumb(a)}<div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc(a.unit_no ? "#" + a.unit_no : a.kind)}</div><div style="margin-top:4px">${statusPill(a)}</div></div></a>`).join("")}</div></div>` : ""}
       ${mg() ? `<div class="kpis"><div class="kpi"><b>${out}</b><span>Checked out now</span></div><a class="kpi ${due ? "warn" : ""}" href="#/due"><b>${due}</b><span>Service due</span></a>
         <a class="kpi ${probs ? "warn" : ""}" href="#/problems"><b>${probs}</b><span>Open problems</span></a><div class="kpi ${down ? "bad" : ""}"><b>${down}</b><span>Down / out of service</span></div></div>` : ""}
       <div class="pagehead" style="margin-top:14px"><h1 style="font-size:1.3rem">Equipment</h1><div class="grow"></div>${mg() ? `<button class="btn primary small" id="add">${I.plus} Add equipment</button>` : ""}</div>
@@ -179,6 +186,7 @@
     };
     main.querySelector("#q").oninput = filter; main.querySelector("#k").onchange = filter;
     const add = main.querySelector("#add"); if (add) add.onclick = () => assetSheet();
+    if (window.SSHelp) window.SSHelp.mount(main.querySelector("#helpban"));
     main.querySelectorAll("[data-in]").forEach((b) => b.onclick = async () => checkInSheet(await api(`/assets/${b.dataset.in}`)));
   }
 
@@ -207,19 +215,23 @@
     const pill = (st) => st === "overdue" ? `<span class="pill bad">Overdue</span>` : st === "soon" ? `<span class="pill warn">Due soon</span>` : st === "unknown" ? `<span class="pill">Not set</span>` : `<span class="pill ok">OK</span>`;
     $app.querySelector("main").innerHTML = `
       <a class="back" href="#/">${I.left} Equipment</a>
-      <div class="hero">${thumb({ ...a, kind: a.kind }, "ph")}<div style="flex:1;min-width:220px">
+      <div class="hero">${mg() ? `<button type="button" id="setphoto" title="${a.photo_id ? "Change the picture" : "Add a picture"}" style="border:0;padding:0;background:none;cursor:pointer;position:relative">${thumb({ ...a, kind: a.kind }, "ph")}<span class="pill" style="position:absolute;left:6px;bottom:6px;background:#fff">${I.cam.replace("<svg", '<svg width="14" height="14"')} ${a.photo_id ? "Change" : "Add picture"}</span></button>` : a.photo_id ? `<a href="${fileUrl(a.photo_id)}" target="_blank" rel="noopener">${thumb(a, "ph")}</a>` : thumb(a, "ph")}<div style="flex:1;min-width:220px">
         <h1>${esc(a.name)}${a.active ? "" : ` <span class="pill">Retired</span>`}</h1>
         <div class="mini">${esc([a.unit_no && "Unit #" + a.unit_no, a.kind, [a.year, a.make, a.model].filter(Boolean).join(" ")].filter(Boolean).join(" · "))}</div>
         <div class="mini">${esc([a.vin && "VIN " + a.vin, a.plate && "Plate " + a.plate, a.serial && "S/N " + a.serial, a.tag].filter(Boolean).join(" · "))}</div>
         <div style="margin-top:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center">${d.open ? `<span class="pill info">Out with ${esc(outBy)} since ${esc(fmtDT(d.open.out_at))}</span>` : a.status === "Available" ? `<span class="pill ok">Available</span>` : `<span class="pill bad">${esc(a.status)}</span>`}
           ${a.meter_type !== "none" ? `<span class="meterbig">${esc(meterTxt(a.meter, a.meter_type))}</span><span class="mini">${a.meter_at ? "as of " + esc(fmtDT(a.meter_at)) : ""}</span>` : ""}</div>
-        ${d.assigned ? `<div class="mini" style="margin-top:4px">Usually driven by ${esc(d.assigned.name)}</div>` : ""}${a.location ? `<div class="mini">Kept at ${esc(a.location)}</div>` : ""}</div></div>
+        ${d.assigned ? `<div class="mini" style="margin-top:4px">Assigned to ${esc(d.assigned.name)}${d.assigned_missing.length && mg() ? ` <span class="pill warn">not signed off: ${esc(d.assigned_missing.join(", "))}</span>` : ""}</div>` : ""}${a.location ? `<div class="mini">Kept at ${esc(a.location)}</div>` : ""}
+        ${d.required_training.length ? `<div class="mini" style="margin-top:4px">Training needed: ${esc(d.required_training.map((t) => t.name).join(", "))}${a.block_untrained ? " (required to check out)" : ""}</div>` : ""}
+        ${d.gps && d.gps.last_at ? `<div class="mini" style="margin-top:4px">${I.pin.replace("<svg", '<svg width="13" height="13" style="vertical-align:-2px"')} GPS: last seen ${esc(fmtDT(d.gps.last_at))}${d.gps.last_speed > 3 ? ` · moving ${Math.round(d.gps.last_speed)} mph` : ""} · <a href="#/map?a=${a.id}">Show on map</a></div>` : ""}</div></div>
+      ${d.my_missing.length && !d.open ? `<div class="${a.block_untrained ? "err" : "note-info"}" style="margin-bottom:10px">You're not signed off on: <b style="display:inline">${esc(d.my_missing.join(", "))}</b>. ${a.block_untrained ? "You can't check this out until the office signs off your training." : "If you check it out, the office will be told."}</div>` : ""}
       ${a.status !== "Available" && !d.open ? `<div class="err" style="margin-bottom:10px">Marked “${esc(a.status)}”. Don't use it until the office clears it.</div>` : ""}
       <div class="actbar">
         ${d.open ? (mine || mg() ? `<button class="btn primary" id="cin">Check in${mine ? "" : ` for ${esc(outBy.split(" ")[0])}`}</button>` : `<button class="btn" disabled>Out with ${esc(outBy.split(" ")[0])}</button>`)
           : `<button class="btn primary" id="cout" ${a.status !== "Available" && !mg() ? "disabled" : ""}>Check out</button>`}
         ${a.meter_type !== "none" ? `<button class="btn ghost" id="mtr">Log ${a.meter_type === "hours" ? "hours" : "miles"}</button>` : ""}
         <button class="btn ghost" id="prob">Report a problem</button>
+        <button class="btn" data-help data-asset="${a.id}" style="background:#C62828;color:#fff">Get help</button>
         ${mg() ? `<button class="btn dark" id="svc">Record service</button><button class="btn ghost" id="edit">Edit</button>` : ""}
       </div>
       <div class="two"><div>
@@ -261,6 +273,7 @@
     if ($("edit")) $("edit").onclick = () => assetSheet(a);
     if ($("addsch")) $("addsch").onclick = () => scheduleSheet(d);
     if ($("addf")) $("addf").onclick = () => filesSheet(a);
+    if ($("setphoto")) $("setphoto").onclick = () => pictureSheet(a);
     document.querySelectorAll("[data-sch]").forEach((b) => b.onclick = () => scheduleSheet(d, d.schedules.find((s) => s.id === +b.dataset.sch)));
     document.querySelectorAll("[data-svc]").forEach((b) => b.onclick = () => editServiceSheet(d, d.service.find((s) => s.id === +b.dataset.svc)));
     document.querySelectorAll("[data-fix]").forEach((b) => b.onclick = () => fixSheet(+b.dataset.fix, a));
@@ -274,28 +287,44 @@
     tool: ["Good condition", "Guards & safety parts", "Cords / hoses OK"],
   };
   const checksFor = (a) => (a.kind === "Heavy equipment" ? CHECKS.machine : /tool/i.test(a.kind) ? CHECKS.tool : CHECKS.vehicle);
-  function checkOutSheet(d) {
+  async function checkOutSheet(d) {
     const a = d.asset;
     const list = checksFor(a);
+    const people = mg() ? (await api("/people").catch(() => ({ people: [] }))).people : [];
     sheet(`Check out ${a.name}`, `
+      ${a.photo_id ? `<div style="display:flex;gap:10px;align-items:center;margin-bottom:6px"><div class="thumb" style="width:84px;height:64px;background-image:url(${fileUrl(a.photo_id)})"></div><div class="mini">Make sure this is the one you're taking.</div></div>` : ""}
+      ${mg() ? field("Who's taking it", `<select class="i" name="for_user">${opts(people, S.me.user.id)}</select>`) + `<div class="mini" id="trw"></div>` : ""}
+      ${!mg() && d.my_missing.length ? `<div class="note-info">You're not signed off on ${esc(d.my_missing.join(", "))}. The office will be told you took it.</div>` : ""}
       ${a.meter_type !== "none" ? field(`${a.meter_type === "hours" ? "Hour meter" : "Odometer"} now`, inp("meter", "", `inputmode="decimal" required placeholder="Last: ${esc(meterTxt(a.meter, a.meter_type))}"`)) : ""}
       ${photoField("photo", `Photos of it now${a.needs_photos ? " (at least one)" : ""}`, "Walk around it: each side, plus any damage already there.")}
       <label class="f">Quick check — untick anything that isn't right</label>
       <div class="checks">${list.map((c) => `<label class="check" style="margin:0"><input type="checkbox" data-chk="${esc(c)}" checked> ${esc(c)}</label>`).join("")}</div>
       ${field("Job # (optional)", inp("job_no", "", 'inputmode="numeric"'))}
       ${field("Note (optional)", ta("note", "", 'rows="2" placeholder="Anything the office should know"'))}
-      ${mg() && (d.open || a.status !== "Available") ? `<label class="check"><input type="checkbox" name="force" value="1"> Office override: ${d.open ? `check it in from ${esc(d.open.user_name)} first` : `use it even though it's “${esc(a.status)}”`}</label>` : ""}`, {
+      ${mg() && (d.open || a.status !== "Available" || a.block_untrained) ? `<label class="check"><input type="checkbox" name="force" value="1"> Office override: ${[d.open && `check it in from ${esc(d.open.user_name)} first`, a.status !== "Available" && `use it even though it's “${esc(a.status)}”`, a.block_untrained && "allow without training sign-off"].filter(Boolean).join("; ")}</label>` : ""}`, {
       submitLabel: "Check out",
-      onOpen: (form) => wirePhotos(form),
+      onOpen: (form) => {
+        wirePhotos(form);
+        const sel = form.for_user, out = form.querySelector("#trw");
+        if (sel && d.required_training.length) {
+          const show = async () => {
+            out.textContent = "";
+            if (+sel.value === S.me.user.id) { if (d.my_missing.length) out.innerHTML = `<span style="color:var(--amber);font-weight:700">You're not signed off on ${esc(d.my_missing.join(", "))}.</span>`; return; }
+            try { const r = await api(`/assets/${a.id}/training-check?user=${sel.value}`); if (r.missing.length) out.innerHTML = `<span style="color:var(--amber);font-weight:700">Not signed off on ${esc(r.missing.join(", "))}.${a.block_untrained ? " Tick the office override below to let them take it anyway." : " The office will get an email."}</span>`; } catch {}
+          };
+          sel.onchange = show; show();
+        }
+      },
       submit: async (f, form) => {
         if (a.needs_photos && !form._photos.photo.length) throw new Error("Take at least one photo of it before you head out.");
         const fd = new FormData();
         if (f.meter) fd.set("meter", f.meter);
-        fd.set("job_no", f.job_no || ""); fd.set("note", f.note || ""); if (f.force) fd.set("force", "1");
+        fd.set("job_no", f.job_no || ""); fd.set("note", f.note || ""); if (f.force) fd.set("force", "1"); if (f.for_user) fd.set("for_user", f.for_user);
         const checks = {}; form.querySelectorAll("[data-chk]").forEach((c) => (checks[c.dataset.chk] = c.checked)); fd.set("checks", JSON.stringify(checks));
         await addPhotos(fd, form, "photo");
-        await api(`/assets/${a.id}/checkout`, { method: "POST", raw: fd });
-        beep(); toast(`${a.name} is checked out to you`); reload();
+        const r = await api(`/assets/${a.id}/checkout`, { method: "POST", raw: fd });
+        const to = f.for_user && +f.for_user !== S.me.user.id ? people.find((p) => p.id === +f.for_user)?.name : null;
+        beep(); toast(`${a.name} is checked out to ${to || "you"}${r.untrained && r.untrained.length ? " — the office was told about the missing training" : ""}`, 4000); reload();
       },
     });
   }
@@ -347,7 +376,8 @@
   /* ---------- office: equipment, service, schedules ---------- */
   async function assetSheet(a = null, pre = {}) {
     const x = { kind: "Truck", meter_type: "miles", needs_photos: 1, status: "Available", ...(a || {}), ...pre };
-    const people = (await api("/people").catch(() => ({ people: [] }))).people;
+    const [people, items] = await Promise.all([api("/people").then((r) => r.people).catch(() => []), api("/training-items").then((r) => r.items).catch(() => [])]);
+    let req = []; try { req = JSON.parse(x.required_training || "[]"); } catch {}
     sheet(a ? `Edit ${a.name}` : "Add equipment", `
       <div class="grid2">${field("VIN", `<div style="display:flex;gap:6px"><input class="i" name="vin" value="${esc(x.vin || "")}" autocapitalize="characters" maxlength="20" style="flex:1"><button type="button" class="btn ghost small" id="dec">Look up</button></div>`)}
         ${field("Type", `<select class="i" name="kind">${opts(S.me.kinds, x.kind)}</select>`)}</div>
@@ -362,10 +392,23 @@
       <div class="grid2">${field("DOT / annual inspection due", inp("inspection_expires", x.inspection_expires, 'type="date"'))}${field("Bought (date)", inp("purchase_date", x.purchase_date, 'type="date"'))}</div>
       <div class="grid2">${field("Price paid", inp("purchase_price", x.purchase_price, 'inputmode="decimal"'))}<div></div></div>
       ${field("Notes", ta("notes", x.notes, 'rows="2" placeholder="Tire size, oil type, filter part numbers…"'))}
+      ${a ? "" : photoField("pic", "Picture of it (so it's easy to spot)", "One clear shot of the whole thing, with the unit # showing if it has one.")}
+      ${items.length ? `<label class="f">Training needed to use it</label><div style="max-height:180px;overflow:auto;border:1px solid var(--line);border-radius:12px;padding:4px 12px">${items.map((t) => `<label class="check" style="margin:4px 0"><input type="checkbox" name="rt" value="${t.id}" ${req.includes(t.id) ? "checked" : ""}> ${esc(t.name)} <span class="mini" style="display:inline">${esc(t.category || "")}</span></label>`).join("")}</div>
+        <label class="check"><input type="checkbox" name="block_untrained" value="1" ${x.block_untrained ? "checked" : ""}> Don't let anyone check it out until they're signed off (otherwise they can, and the office is emailed)</label>
+        <p class="mini">Edit the list in Staff → Training list.</p>` : ""}
       <label class="check"><input type="checkbox" name="needs_photos" value="1" ${x.needs_photos ? "checked" : ""}> Require photos when it's checked out</label>
       ${a ? `<label class="check"><input type="checkbox" name="retire" value="1" ${a.active ? "" : "checked"}> Retired / sold (hide it)</label>` : `<label class="check"><input type="checkbox" name="starter" value="1" checked> Add common maintenance schedules (you can change them)</label>`}`, {
       submitLabel: a ? "Save" : "Add",
       onOpen: (form) => {
+        wirePhotos(form);
+        const as = form.assigned_user_id, warn = document.createElement("div");
+        warn.className = "mini"; as.parentNode.appendChild(warn);
+        as.onchange = async () => {
+          warn.textContent = "";
+          const ids = [...form.querySelectorAll("input[name=rt]:checked")].map((c) => +c.value);
+          if (!as.value || !ids.length || !a) return;
+          try { const r = await api(`/assets/${a.id}/training-check?user=${as.value}&items=${ids.join(",")}`); if (r.missing.length) warn.innerHTML = `<span style="color:var(--amber);font-weight:700">Not signed off on ${esc(r.missing.join(", "))}</span>`; } catch {}
+        };
         const msg = form.querySelector("#vinmsg");
         const decode = async () => {
           const v = form.vin.value.trim().toUpperCase().replace(/^I(?=[A-HJ-NPR-Z0-9]{17}$)/, "");
@@ -386,10 +429,16 @@
         if (pre.vin && !a) decode();
         form.kind.onchange = () => { if (!a) form.meter_type.value = form.kind.value === "Heavy equipment" ? "hours" : /Trailer|tool/.test(form.kind.value) ? "none" : "miles"; };
       },
-      submit: async (f) => {
-        const body = { ...f, needs_photos: !!f.needs_photos };
+      submit: async (f, form) => {
+        const body = { ...f, needs_photos: !!f.needs_photos, block_untrained: !!f.block_untrained, required_training: [...form.querySelectorAll("input[name=rt]:checked")].map((c) => +c.value) };
+        delete body.rt;
         if (a) { body.active = !f.retire; delete body.retire; if (String(f.meter) === String(a.meter ?? "")) delete body.meter; await api(`/assets/${a.id}`, { method: "PATCH", body }); toast("Saved"); reload(); }
-        else { body.starter_schedules = !!f.starter; const r = await api("/assets", { method: "POST", body }); toast("Added"); location.hash = `#/a/${r.id}`; }
+        else {
+          body.starter_schedules = !!f.starter;
+          const r = await api("/assets", { method: "POST", body });
+          if (form._photos.pic.length) { const fd = new FormData(); fd.set("kind", "photo"); fd.set("main", "1"); await addPhotos(fd, form, "pic", "file"); await api(`/assets/${r.id}/files`, { method: "POST", raw: fd }).catch((e) => toast(e.message)); }
+          toast("Added"); location.hash = `#/a/${r.id}`;
+        }
       },
     });
   }
@@ -440,6 +489,16 @@
       foot: `${s ? `<button type="button" class="btn danger" id="del" style="margin-right:auto">Remove</button>` : ""}<button type="button" class="btn ghost" data-close>Cancel</button><button class="btn primary" type="submit">Save</button>`,
       onOpen: (form, close) => { const del = form.querySelector("#del"); if (del) del.onclick = async () => { await api(`/schedules/${s.id}`, { method: "DELETE" }); close(); reload(); }; },
       submit: async (f) => { await api(s ? `/schedules/${s.id}` : `/assets/${a.id}/schedules`, { method: s ? "PATCH" : "POST", body: f }); reload(); },
+    });
+  }
+  function pictureSheet(a) {
+    sheet(a.photo_id ? "Change the picture" : "Add a picture", `${photoField("pic", "Picture of it", "One clear shot of the whole thing, with the unit # showing if it has one.")}`, {
+      submitLabel: "Save picture", onOpen: (form) => { wirePhotos(form); form.querySelector("[data-pbtn]").click(); },
+      submit: async (f, form) => {
+        if (!form._photos.pic.length) throw new Error("Take or pick a photo first.");
+        const fd = new FormData(); fd.set("kind", "photo"); fd.set("main", "1"); await addPhotos(fd, form, "pic", "file");
+        await api(`/assets/${a.id}/files`, { method: "POST", raw: fd }); toast("Picture saved"); reload();
+      },
     });
   }
   function filesSheet(a) {
@@ -524,6 +583,86 @@
     draw();
   }
 
+  /* ---------- live map ---------- */
+  let mapTimer = null;
+  async function mapPage(focusId) {
+    $app.innerHTML = shell("map", loading());
+    const main = $app.querySelector("main");
+    main.innerHTML = `<div class="pagehead"><h1>Map</h1><div class="grow"></div>${mg() ? `<a class="btn ghost small" href="#/gps">${I.pin} GPS trackers</a>` : ""}</div>
+      <div id="alertbox"></div>
+      <div class="two twomap"><div class="card" style="padding:0;overflow:hidden"><div id="lmap" style="height:min(70vh,640px)"></div></div>
+      <div><div class="card"><h3>Vehicles <span class="count" id="vc"></span></h3><div id="vlist">${loading()}</div><p class="mini" id="upd" style="margin:8px 0 0"></p></div></div></div>`;
+    let map, vLayer, aLayer, tLayer, first = true;
+    try { await window.SSMap.load(); } catch (e) { main.querySelector("#lmap").innerHTML = `<div class="empty">${esc(e.message)}</div>`; return; }
+    map = window.SSMap.create(main.querySelector("#lmap"));
+    vLayer = window.L.layerGroup().addTo(map); aLayer = window.L.layerGroup().addTo(map); tLayer = window.L.layerGroup().addTo(map);
+    const showTrail = async (id) => {
+      const a = (await api(`/assets/${id}/track`)).points;
+      const b = window.SSMap.trail(tLayer, a);
+      if (b) map.fitBounds(b, { padding: [40, 40] }); else toast("No trail for today yet.");
+    };
+    map.on("popupopen", (e) => { const t = e.popup.getElement().querySelector("[data-trail]"); if (t) t.onclick = () => showTrail(+t.dataset.trail); });
+    const ack = (a) => sheet(`Reply to ${a.user_name}`, `${field("Message (texted to them if texting is set up)", inp("ack_note", "", 'placeholder="e.g. Heath is on the way, about 20 minutes"'))}`, {
+      submitLabel: "Send", submit: async (f) => { await api(`/alerts/${a.id}`, { method: "PATCH", body: { status: "Acknowledged", ack_note: f.ack_note } }); toast("Sent"); tick(); } });
+    const resolve = (a) => sheet("Mark resolved", `${field("What happened (optional)", inp("resolve_note", "", 'placeholder="Towed to the shop, tire changed…"'))}`, {
+      submitLabel: "Resolved", submit: async (f) => { await api(`/alerts/${a.id}`, { method: "PATCH", body: { status: "Resolved", resolve_note: f.resolve_note } }); toast("Resolved"); tick(); } });
+    const tick = async () => {
+      if (!document.body.contains(main) || location.hash.indexOf("#/map") !== 0) { clearInterval(mapTimer); return; }
+      let d; try { d = await api("/map"); } catch (e) { main.querySelector("#upd").textContent = e.message; return; }
+      window.SSMap.vehicles(vLayer, d.vehicles);
+      window.SSMap.alerts(aLayer, d.alerts, { onAck: ack, onResolve: resolve });
+      main.querySelector("#alertbox").innerHTML = d.alerts.map((a) => `<div class="err" style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:10px">
+        <div style="flex:1;min-width:200px"><b style="display:inline">${esc(a.user_name)} needs help — ${esc(a.kind)}</b>${a.asset_name ? " · " + esc(a.asset_name) : ""} · ${esc(fmtDT(a.at))}${a.note ? `<br>“${esc(a.note)}”` : ""}
+          ${a.lat === null ? "<br>No location shared." : ""}${a.status === "Acknowledged" ? `<br>${esc(a.ack_by)}: ${esc(a.ack_note || "on it")}` : ""}</div>
+        ${a.phone ? `<a class="btn small ghost" href="tel:${esc(a.phone)}">Call</a>` : ""}${a.lat !== null ? `<button class="btn small ghost" data-go="${a.id}">Show</button>` : ""}
+        ${a.status === "Open" ? `<button class="btn small" style="background:#C62828;color:#fff" data-ak="${a.id}">On it</button>` : ""}<button class="btn small ghost" data-rs="${a.id}">Resolved</button></div>`).join("");
+      main.querySelectorAll("[data-go]").forEach((b) => b.onclick = () => { const a = d.alerts.find((x) => x.id === +b.dataset.go); map.setView([a.lat, a.lng], 15); });
+      main.querySelectorAll("[data-ak]").forEach((b) => b.onclick = () => ack(d.alerts.find((x) => x.id === +b.dataset.ak)));
+      main.querySelectorAll("[data-rs]").forEach((b) => b.onclick = () => resolve(d.alerts.find((x) => x.id === +b.dataset.rs)));
+      main.querySelector("#vc").textContent = d.vehicles.length;
+      main.querySelector("#vlist").innerHTML = d.vehicles.length ? d.vehicles.map((v) => `<div class="rowi" style="cursor:pointer" data-v="${v.id}"><i style="width:12px;height:12px;border-radius:50%;margin-top:5px;background:${window.SSMap.STATE[v.state][0]}"></i><div class="sp"><b>${esc(v.name)}</b>
+        <div class="mini">${esc(window.SSMap.STATE[v.state][1])}${v.state === "moving" ? ` · ${Math.round(v.speed)} mph` : ""} · ${v.age_min < 1 ? "now" : v.age_min < 60 ? v.age_min + " min ago" : Math.round(v.age_min / 60) + " hr ago"}${v.driver ? " · " + esc(v.driver) : ""}</div></div></div>`).join("")
+        : `<p class="mini">No trackers reporting yet.${mg() ? ` <a href="#/gps">Link your GPS devices</a>.` : ""}${d.unlinked ? ` ${d.unlinked} device${d.unlinked > 1 ? "s are" : " is"} waiting to be linked.` : ""}</p>`;
+      main.querySelectorAll("[data-v]").forEach((r) => r.onclick = () => { const v = d.vehicles.find((x) => x.id === +r.dataset.v); map.setView([v.lat, v.lng], 15); });
+      main.querySelector("#upd").textContent = `Updates every 15 seconds · last ${new Date().toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", second: "2-digit" })}`;
+      if (first) {
+        first = false;
+        const f = focusId && d.vehicles.find((v) => v.id === focusId);
+        if (f) { map.setView([f.lat, f.lng], 15); showTrail(f.id); }
+        else window.SSMap.fit(map, [...d.vehicles.map((v) => [v.lat, v.lng]), ...d.alerts.filter((a) => a.lat !== null).map((a) => [a.lat, a.lng])]);
+      }
+    };
+    clearInterval(mapTimer); await tick(); mapTimer = setInterval(tick, 15000);
+  }
+  async function gpsPage() {
+    $app.innerHTML = shell("map", loading());
+    const [g, { assets }] = await Promise.all([api("/gps/setup"), api("/assets")]);
+    const main = $app.querySelector("main");
+    const aopts = (sel) => opts(assets.map((a) => ({ value: a.id, label: a.name + (a.unit_no ? " #" + a.unit_no : "") })), sel, "— Not linked —");
+    main.innerHTML = `<a class="back" href="#/map">${I.left} Map</a><div class="pagehead"><h1>GPS trackers</h1></div>
+      <div class="two"><div>
+        <div class="card"><h3>Devices <button class="act btn primary small" id="addd">${I.plus} Add a device</button></h3>
+          ${g.devices.length ? g.devices.map((d) => `<div class="rowi"><div class="sp"><b>${esc(d.name || d.device_id)}</b><div class="mini">ID ${esc(d.device_id)} · ${d.last_at ? "last report " + esc(fmtDT(d.last_at)) : "no reports yet"}${d.active ? "" : " · paused"}</div></div>
+            <div class="acts" style="min-width:220px"><select class="i" data-link="${d.id}" style="min-height:38px">${aopts(d.asset_id)}</select><button class="btn ghost small" data-del="${d.id}">Remove</button></div></div>`).join("")
+            : `<p class="mini">No devices yet. Once a tracker reports to the address on the right it shows up here to link to a truck — or add it by its ID first.</p>`}
+          ${g.devices.some((d) => !d.asset_id) ? `<div class="note-info">Pick a vehicle for each device so it shows on the map.</div>` : ""}</div>
+      </div><div>
+        <div class="card"><h3>Connect a tracker</h3>
+          <p class="mini" style="margin-top:0">Point any tracker that can send to a web address (the OsmAnd / Traccar protocol) here. Each device uses its own ID (usually its IMEI).</p>
+          <label class="f">Server address</label><div style="display:flex;gap:6px"><input class="i" readonly value="${esc(g.url)}" id="gurl"><button class="btn ghost small" id="cp">Copy</button></div>
+          <p class="mini"><b style="display:inline">Phone in the truck (free):</b> install <b style="display:inline">Traccar Client</b> (iPhone or Android), set its server URL to the address above, set the device identifier to something like <i>pumptruck2</i>, frequency 30 seconds, and turn on the service. Then link the ID here.</p>
+          <p class="mini"><b style="display:inline">Plug-in / hard-wired trackers</b> (OBD or 12-volt units like Teltonika, Queclink, Concox): most speak their own protocol, so they go through a free Traccar server, which forwards positions to the address above. Already paying for Samsara, Bouncie, Motive or similar? Tell Claude which one — it can pull positions from their system instead.</p>
+          <p class="mini">Keep this address private: anything sent to it shows on your map.${S.me.admin ? ` <button class="btn ghost small" id="rot">Make a new address</button>` : ""}</p></div>
+      </div></div>`;
+    main.querySelector("#cp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(g.url); toast("Copied"); };
+    main.querySelectorAll("[data-link]").forEach((s) => s.onchange = async () => { await api(`/gps/devices/${s.dataset.link}`, { method: "PATCH", body: { asset_id: s.value || null } }); toast("Linked"); });
+    main.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => { if (!confirm("Remove this device and its history?")) return; await api(`/gps/devices/${b.dataset.del}`, { method: "DELETE" }); gpsPage(); });
+    const rot = main.querySelector("#rot");
+    if (rot) rot.onclick = async () => { if (!confirm("Make a new address? Every tracker will have to be updated to the new one.")) return; await api("/gps/rotate", { method: "POST" }); gpsPage(); };
+    main.querySelector("#addd").onclick = () => sheet("Add a GPS device", `${field("Device ID (IMEI, or the identifier in the tracker app)", inp("device_id", "", "required"))}${field("Name (optional)", inp("name", "", 'placeholder="e.g. Pump truck 2 tracker"'))}${field("Vehicle / equipment", `<select class="i" name="asset_id">${aopts("")}</select>`)}`, {
+      submitLabel: "Add", submit: async (f) => { await api("/gps/devices", { method: "POST", body: f }); gpsPage(); } });
+  }
+
   /* ---------- scanner ---------- */
   let scanner = null, scanEl = null, paused = false;
   function scanFormats() { const F = window.Html5QrcodeSupportedFormats; return F ? [F.QR_CODE, F.CODE_39, F.CODE_128, F.DATA_MATRIX, F.PDF_417, F.CODE_93, F.ITF, F.UPC_A, F.EAN_13] : undefined; }
@@ -590,6 +729,8 @@
       if ((m = p.match(/^\/a\/([\w-]+)$/))) { const r = await api("/lookup?code=" + encodeURIComponent(m[1])); if (r.id) { history.replaceState(null, "", `#/a/${r.id}`); return await assetPage(r.id); } toast("That tag isn't in the fleet."); location.hash = "#/"; return; }
       if ((m = p.match(/^\/co\/(\d+)$/))) return await checkoutPage(+m[1]);
       if (p === "/log") return await logPage();
+      if ((m = p.match(/^\/map(?:\?a=(\d+))?$/)) && canMap()) return await mapPage(m[1] ? +m[1] : null);
+      if (p === "/gps" && mg()) return await gpsPage();
       if (p === "/due" && mg()) return await duePage();
       if (p === "/problems" && mg()) return await problemsPage();
       if ((m = p.match(/^\/tags(?:\/(\d+))?$/)) && mg()) return await tagsPage(m[1]);
@@ -607,7 +748,7 @@
       $app.innerHTML = `<div class="auth"><div class="card"><h1>Fleet & equipment</h1><p class="c">${esc(e.message)}</p><p style="text-align:center"><a href="/portal/">Back to the team portal</a></p></div></div>`;
     }
   }
-  window.addEventListener("hashchange", () => { closeScanner(); route(); });
+  window.addEventListener("hashchange", () => { closeScanner(); if (location.hash.indexOf("#/map") !== 0) clearInterval(mapTimer); route(); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/fleet/sw.js").catch(() => {});
   boot();
 })();

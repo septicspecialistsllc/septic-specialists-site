@@ -106,6 +106,7 @@ div.kv{display:grid;grid-template-columns:auto 1fr;gap:7px 14px;font-size:.95rem
 .labels{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:10px}
 .label{border:1px dashed #999;border-radius:8px;padding:10px;display:flex;gap:10px;align-items:center;background:#fff;break-inside:avoid}
 .label svg{width:92px;height:92px;flex:none}.label b{display:block;font-size:1rem}.label small{display:block;color:#444}
+.twomap{grid-template-columns:2fr 1fr}@media (max-width:900px){.twomap{grid-template-columns:1fr}}
 @media print{header.top,nav.tabs,.noprint{display:none!important}main{padding:0!important}.label{border-color:#bbb}}
 </style>
 </head>
@@ -113,6 +114,8 @@ div.kv{display:grid;grid-template-columns:auto 1fr;gap:7px 14px;font-size:.95rem
 <div id="app"><div class="loading"><div class="spin"></div></div></div>
 <script src="/inventory/vendor/qrcode.js"></script>
 <script src="/inventory/vendor/html5-qrcode.min.js" defer></script>
-<script src="/fleet/app.js?v=1"></script>
+<script src="/fleet/help.js?v=1"></script>
+<script src="/fleet/live-map.js?v=1"></script>
+<script src="/fleet/app.js?v=2"></script>
 </body>
 </html>
