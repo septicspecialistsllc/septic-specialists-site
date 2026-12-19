@@ -2096,6 +2096,7 @@
   function showStaff() {
     const admin = isAdmin();
     $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Staff</h1><div class="grow"></div>${admin ? `<button class="btn primary" data-new>${I.plus} Add</button>` : ""}</div>
+      <div class="note-info" style="margin-bottom:12px">People, logins and access are managed in the <a href="/staff/#/team">Staff app</a>. Everyone active here is brought in automatically; name, title, phone, board row and colour saved there update this list.</div>
       <div class="card"><table class="t"><tr><th></th><th>Name</th><th>On schedule</th><th>Login</th><th></th></tr>
       ${S.meta.staff.map((s) => `<tr style="${s.active ? "" : "opacity:.5"}"><td><span class="swatch" style="display:inline-block;background:${esc(s.color || "#5A6652")}"></span></td>
         <td><b>${esc(s.name)}</b><div class="mini">${esc(s.job_title || "")}${s.email ? " · " + esc(s.email) : ""}</div></td>

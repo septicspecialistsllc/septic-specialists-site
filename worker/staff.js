@@ -27,13 +27,13 @@ import { currentUser, json, bad, clean, nn, validEmail, readJson, randomToken, s
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
 const MAX_FILE = 25 * 1024 * 1024;
-const APPS = ["crm", "permits", "inventory", "driver", "staff"];
-const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", staff: "Staff" };
+const APPS = ["crm", "permits", "inventory", "driver", "fleet", "staff"];
+const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", staff: "Staff" };
 const ROLE_APPS = {
-  admin: ["crm", "permits", "inventory", "driver", "staff"],
-  staff: ["crm", "permits", "inventory", "driver", "staff"],
-  crew: ["crm", "inventory", "driver", "staff"],
-  driver: ["driver", "staff"],
+  admin: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
+  staff: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
+  crew: ["crm", "inventory", "driver", "fleet", "staff"],
+  driver: ["driver", "fleet", "staff"],
   inspector: ["permits"],
 };
 const ROLES = [
@@ -59,13 +59,13 @@ const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart
 const sha256 = async (s) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
 const safeName = (n) => String(n || "file").replace(/[^\w.\- ]+/g, "_").slice(-120) || "file";
 
-function nyToday(offsetDays = 0) {
+export function nyToday(offsetDays = 0) {
   const d = new Date(Date.now() + offsetDays * 864e5);
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(d).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day}`;
 }
-const addDays = (ymd, n) => { const d = new Date(ymd + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
-const addMonths = (ymd, n) => { const d = new Date(ymd + "T12:00:00Z"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); };
+export const addDays = (ymd, n) => { const d = new Date(ymd + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
+export const addMonths = (ymd, n) => { const d = new Date(ymd + "T12:00:00Z"); d.setUTCMonth(d.getUTCMonth() + n); return d.toISOString().slice(0, 10); };
 const bucket = (env) => env.STAFF_FILES || env.CRM_FILES;
 
 /* ------------------------------------------------------------------ schema (created on first use) */
@@ -140,9 +140,11 @@ export function accessFor(user, raw) {
   const apps = {};
   for (const k of APPS) apps[k] = allowed.includes(k) && !(a.apps && a.apps[k] === false);
   const manage = user.role === "admin" || (user.role === "staff" && a.manage === true && apps.staff);
-  return { apps, manage, admin: user.role === "admin" };
+  // Fleet: office logins record maintenance and edit equipment; a field login can be given that too (e.g. the mechanic).
+  const fleetManage = apps.fleet && (user.role === "admin" || user.role === "staff" || a.fleet_manage === true);
+  return { apps, manage, fleetManage, admin: user.role === "admin" };
 }
-async function accessOf(env, user) {
+export async function accessOf(env, user) {
   const r = await env.DB.prepare("SELECT access FROM users WHERE id = ?").bind(user.id).first();
   return accessFor(user, r && r.access);
 }
@@ -162,6 +164,7 @@ export function appForPath(pathname) {
   let m;
   if ((m = pathname.match(/^\/api\/permits(\/.*)?$/))) return /^\/auth\//.test(m[1] || "") ? null : "permits";
   if (pathname === "/api/inventory" || pathname.startsWith("/api/inventory/")) return "inventory";
+  if (pathname === "/api/fleet" || pathname.startsWith("/api/fleet/")) return "fleet";
   if ((m = pathname.match(/^\/api\/crm(\/.*)?$/))) {
     const p = m[1] || "/";
     if (/^\/(hub|suggestions|public\/|stats\/me$)/.test(p)) return null;
@@ -324,11 +327,11 @@ async function crmStaffFor(env, emp) {
   if (!env.CRM_DB) return null;
   const { user, profile } = emp;
   if (profile && profile.crm_staff_id) {
-    const s = await env.CRM_DB.prepare("SELECT id, name, email, color FROM crm_staff WHERE id = ?").bind(profile.crm_staff_id).first();
+    const s = await env.CRM_DB.prepare("SELECT id, name, email, color, mobile, job_title, on_schedule, active FROM crm_staff WHERE id = ?").bind(profile.crm_staff_id).first();
     if (s) return s;
   }
   return env.CRM_DB.prepare(
-    "SELECT id, name, email, color FROM crm_staff WHERE active = 1 AND (user_id = ? OR (email IS NOT NULL AND lower(email) = lower(?)) OR lower(name) = lower(?)) ORDER BY user_id = ? DESC LIMIT 1"
+    "SELECT id, name, email, color, mobile, job_title, on_schedule, active FROM crm_staff WHERE (user_id = ? OR (email IS NOT NULL AND lower(email) = lower(?)) OR lower(name) = lower(?)) ORDER BY user_id = ? DESC LIMIT 1"
   ).bind(user.id, user.email, user.name, user.id).first().catch(() => null);
 }
 const notifyTo = (env) => String(env.STAFF_NOTIFY_TO || env.LEAD_EMAIL_TO || "info@septicspecialistsllc.com").split(",").map((s) => s.trim()).filter(Boolean);
@@ -353,7 +356,7 @@ export async function handleStaff(request, env, ctx) {
     const o = request.headers.get("Origin");
     if (o) { try { if (new URL(o).host !== url.host) return bad("Forbidden", 403); } catch { return bad("Forbidden", 403); } }
   }
-  try {
+  const run = async () => {
     await ensureSchema(env);
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
@@ -366,6 +369,8 @@ export async function handleStaff(request, env, ctx) {
     if (path === "/me" && method === "GET") return me(env, C);
     if (path === "/people" && method === "GET") return acc.manage ? people(env, C, url) : bad("Not allowed.", 403);
     if (path === "/people" && method === "POST") return acc.admin ? addPerson(request, env, C) : bad("Only an admin can add logins.", 403);
+    if (path === "/people/from-crm" && method === "POST") return acc.admin ? addFromCrm(request, env, C) : bad("Only an admin can add logins.", 403);
+    if (path === "/people/invite-all" && method === "POST") return acc.admin ? inviteAll(env, C) : bad("Only an admin can send invites.", 403);
     if (path === "/team-hours" && method === "GET") return acc.manage ? teamHours(env, url) : bad("Not allowed.", 403);
     if (path === "/uattend/users" && method === "GET") return acc.manage ? json({ users: await uaUsers(env) }) : bad("Not allowed.", 403);
     if (path === "/crm-staff" && method === "GET") return acc.manage ? crmStaffList(env) : bad("Not allowed.", 403);
@@ -414,6 +419,9 @@ export async function handleStaff(request, env, ctx) {
       if (method === "DELETE") return acc.manage ? deleteTraining(env, +m[1]) : bad("Not allowed.", 403);
     }
     return bad("Not found", 404);
+  };
+  try {
+    return await run();
   } catch (e) {
     if (e && e.code) return bad(e.message, e.code);
     console.log("staff error", path, String((e && e.stack) || e));
@@ -433,10 +441,47 @@ async function me(env, C) {
   });
 }
 
+// Everyone active on the CRM schedule gets a Staff login (no email is sent; the office sends set-password links when ready).
+const PLACEHOLDER = /\b(temp|holding|placeholder|test|unassigned|tbd|sub ?contractor|crew \d)\b/i;
+const guessRole = (title) => (/office|admin|manager|dispatch|account|bookkeep|secretar|reception/i.test(title || "") ? "staff" : "crew");
+export async function syncFromCrm(env) {
+  const out = { linked: [], created: [], skipped: [] };
+  if (!env.CRM_DB) return out;
+  const staff = (await env.CRM_DB.prepare("SELECT id, name, email, mobile, job_title, user_id FROM crm_staff WHERE active = 1 ORDER BY name").all()).results;
+  const users = (await env.DB.prepare("SELECT id, email, name, role FROM users").all()).results;
+  const byId = new Map(users.map((u) => [u.id, u]));
+  const taken = new Set(staff.filter((s) => s.user_id && byId.has(s.user_id)).map((s) => s.user_id));
+  for (const s of staff) {
+    if (s.user_id && byId.has(s.user_id)) continue;
+    const email = String(s.email || "").trim().toLowerCase();
+    const nm = s.name.trim().toLowerCase(), first = nm.split(/\s+/)[0];
+    let u = (email && users.find((x) => x.email.toLowerCase() === email && x.role !== "inspector")) || users.find((x) => x.role !== "inspector" && x.name.trim().toLowerCase() === nm);
+    if (!u) { const one = users.filter((x) => x.role !== "inspector" && x.name.trim().toLowerCase() === first && !taken.has(x.id)); if (one.length === 1) u = one[0]; }
+    if (u && taken.has(u.id)) u = null;
+    if (!u) {
+      if (PLACEHOLDER.test(s.name)) { out.skipped.push({ crm_id: s.id, name: s.name, why: "Looks like a placeholder" }); continue; }
+      if (!validEmail(email)) { out.skipped.push({ crm_id: s.id, name: s.name, why: "No email in the CRM" }); continue; }
+      if (users.some((x) => x.email.toLowerCase() === email)) { out.skipped.push({ crm_id: s.id, name: s.name, why: "Their email is used by another login" }); continue; }
+      const r = await env.DB.prepare("INSERT INTO users (email, name, role) VALUES (?, ?, ?)").bind(email, clean(s.name, 100), guessRole(s.job_title)).run();
+      u = { id: r.meta.last_row_id, email, name: s.name, role: guessRole(s.job_title) };
+      users.push(u); byId.set(u.id, u);
+      out.created.push(s.name);
+    } else out.linked.push(s.name);
+    taken.add(u.id);
+    await env.CRM_DB.prepare("UPDATE crm_staff SET user_id = ? WHERE id = ?").bind(u.id, s.id).run();
+    await env.DB.prepare("INSERT OR IGNORE INTO staff_profiles (user_id) VALUES (?)").bind(u.id).run();
+    await env.DB.prepare(`UPDATE staff_profiles SET crm_staff_id = COALESCE(crm_staff_id, ?), job_title = COALESCE(job_title, ?), phone = COALESCE(phone, ?) WHERE user_id = ?`)
+      .bind(s.id, nn(s.job_title, 100), nn(s.mobile, 40), u.id).run();
+  }
+  return out;
+}
+
 async function people(env, C, url) {
   const all = url.searchParams.get("all") === "1";
+  let sync = null;
+  if (C.acc.admin) { try { sync = await syncFromCrm(env); } catch (e) { console.log("crm sync", String(e)); } }
   const today = nyToday();
-  const rows = (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.access,
+  const rows = (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.access, (u.pw_hash IS NOT NULL) AS has_pw,
       p.job_title, p.hire_date, p.phone, p.crm_staff_id, p.uattend_user_id,
       (SELECT COUNT(*) FROM staff_timeoff t WHERE t.user_id = u.id AND t.status = 'Pending') AS pending,
       (SELECT COUNT(*) FROM staff_timeoff t WHERE t.user_id = u.id AND t.status = 'Approved' AND t.start_date <= ?1 AND t.end_date >= ?1) AS off_today,
@@ -448,8 +493,8 @@ async function people(env, C, url) {
       (SELECT MAX(pay_date) FROM staff_files f WHERE f.user_id = u.id AND f.kind = 'paystub') AS last_stub
     FROM users u LEFT JOIN staff_profiles p ON p.user_id = u.id
     WHERE u.role != 'inspector' ${all ? "" : "AND u.active = 1"} ORDER BY u.active DESC, u.name`).bind(today, addDays(today, 30)).all()).results;
-  for (const r of rows) { r.apps = accessFor(r, r.access).apps; delete r.access; }
-  return json({ people: rows, today });
+  for (const r of rows) { r.apps = accessFor(r, r.access).apps; r.never_logged_in = !r.has_pw; delete r.access; delete r.has_pw; }
+  return json({ people: rows, today, sync });
 }
 
 async function addPerson(request, env, C) {
@@ -463,9 +508,36 @@ async function addPerson(request, env, C) {
   await env.DB.prepare(`INSERT INTO staff_profiles (user_id, job_title, hire_date, phone, crm_staff_id, uattend_user_id) VALUES (?, ?, ?, ?, ?, ?)`)
     .bind(uid, nn(b.job_title, 100), okDate(b.hire_date) ? b.hire_date : null, nn(b.phone, 40), intOrNull(b.crm_staff_id), intOrNull(b.uattend_user_id)).run();
   if (b.crm_staff_id && env.CRM_DB) await env.CRM_DB.prepare("UPDATE crm_staff SET user_id = ? WHERE id = ? AND user_id IS NULL").bind(uid, intOrNull(b.crm_staff_id)).run().catch(() => {});
+  else if (b.add_to_schedule && env.CRM_DB) {
+    const colors = ["#2E7D32", "#1565C0", "#6A1B9A", "#C62828", "#EF6C00", "#00838F", "#4E342E", "#AD1457", "#558B2F", "#283593"];
+    const cid = (await env.CRM_DB.prepare("INSERT INTO crm_staff (name, email, mobile, job_title, color, user_id) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(name, email, nn(b.phone, 40), nn(b.job_title, 80), colors[uid % colors.length], uid).run()).meta.last_row_id;
+    await env.DB.prepare("UPDATE staff_profiles SET crm_staff_id = ? WHERE user_id = ?").bind(cid, uid).run();
+  }
   let sent = false;
   if (b.invite !== false) sent = await sendInvite(env, C, { id: uid, name, email });
   return json({ ok: true, id: uid, invited: sent });
+}
+
+// Bring in one CRM person who was skipped (placeholder name / no email), with an email the office types.
+async function addFromCrm(request, env, C) {
+  const b = await readJson(request);
+  const s = await env.CRM_DB.prepare("SELECT id, name, mobile, job_title FROM crm_staff WHERE id = ?").bind(intOrNull(b.crm_id)).first();
+  if (!s) return bad("Not found", 404);
+  const email = clean(b.email, 200).toLowerCase();
+  if (!validEmail(email)) return bad("Enter their email.");
+  if (await env.DB.prepare("SELECT 1 FROM users WHERE lower(email) = ?").bind(email).first()) return bad("That email already has a login.");
+  const role = ROLE_APPS[b.role] && b.role !== "inspector" ? b.role : guessRole(s.job_title);
+  const uid = (await env.DB.prepare("INSERT INTO users (email, name, role) VALUES (?, ?, ?)").bind(email, s.name, role).run()).meta.last_row_id;
+  await env.DB.prepare("INSERT INTO staff_profiles (user_id, crm_staff_id, job_title, phone) VALUES (?, ?, ?, ?)").bind(uid, s.id, nn(s.job_title, 100), nn(s.mobile, 40)).run();
+  await env.CRM_DB.prepare("UPDATE crm_staff SET user_id = ?, email = COALESCE(email, ?) WHERE id = ?").bind(uid, email, s.id).run();
+  return json({ ok: true, id: uid });
+}
+async function inviteAll(env, C) {
+  const rows = (await env.DB.prepare("SELECT id, name, email FROM users WHERE active = 1 AND pw_hash IS NULL AND role != 'inspector'").all()).results;
+  let sent = 0;
+  for (const u of rows) if (await sendInvite(env, C, u)) sent++;
+  return json({ ok: true, sent, of: rows.length });
 }
 
 async function sendInvite(env, C, u) {
@@ -526,11 +598,29 @@ async function saveProfile(request, env, C, emp) {
     if ("uattend_user_id" in b) set("uattend_user_id", intOrNull(b.uattend_user_id));
     if (C.acc.manage && "name" in b && clean(b.name, 100)) await env.DB.prepare("UPDATE users SET name = ? WHERE id = ?").bind(clean(b.name, 100), uid).run();
   }
-  if (!sets.length) return json({ ok: true });
-  sets.push("updated_at = datetime('now')");
-  await env.DB.prepare(`UPDATE staff_profiles SET ${sets.join(", ")} WHERE user_id = ?`).bind(...vals, uid).run();
+  if (sets.length) {
+    sets.push("updated_at = datetime('now')");
+    await env.DB.prepare(`UPDATE staff_profiles SET ${sets.join(", ")} WHERE user_id = ?`).bind(...vals, uid).run();
+  }
   if (C.acc.manage && "crm_staff_id" in b && intOrNull(b.crm_staff_id) && env.CRM_DB)
     await env.CRM_DB.prepare("UPDATE crm_staff SET user_id = ? WHERE id = ?").bind(uid, intOrNull(b.crm_staff_id)).run().catch(() => {});
+  // Keep the CRM schedule in step: name, title, mobile, on the dispatch board, colour.
+  if (env.CRM_DB) {
+    const emp2 = await employee(env, uid);
+    const st = await crmStaffFor(env, emp2);
+    if (st) {
+      const cs = [], cv = [];
+      const cset = (c, v) => { cs.push(`${c} = ?`); cv.push(v); };
+      if ("phone" in b) cset("mobile", nn(b.phone, 40));
+      if (C.acc.manage) {
+        if ("name" in b && clean(b.name, 100)) cset("name", clean(b.name, 100));
+        if ("job_title" in b) cset("job_title", nn(b.job_title, 80));
+        if ("on_schedule" in b) cset("on_schedule", b.on_schedule ? 1 : 0);
+        if ("color" in b && /^#[0-9a-f]{6}$/i.test(b.color || "")) cset("color", b.color);
+      }
+      if (cs.length) await env.CRM_DB.prepare(`UPDATE crm_staff SET ${cs.join(", ")} WHERE id = ?`).bind(...cv, st.id).run().catch((e) => console.log("crm staff sync", String(e)));
+    }
+  }
   return json({ ok: true });
 }
 
@@ -544,7 +634,7 @@ async function crmStaffList(env) {
 
 async function getAccess(env, emp) {
   const a = accessFor(emp.user, emp.user.access);
-  return json({ role: emp.user.role, active: !!emp.user.active, apps: a.apps, manage: a.manage, role_apps: ROLE_APPS[emp.user.role] || [] });
+  return json({ role: emp.user.role, active: !!emp.user.active, apps: a.apps, manage: a.manage, fleet_manage: a.fleetManage, role_apps: ROLE_APPS[emp.user.role] || [] });
 }
 async function saveAccess(request, env, C, emp) {
   const b = await readJson(request);
@@ -560,9 +650,15 @@ async function saveAccess(request, env, C, emp) {
   const access = {};
   if (Object.keys(off).length) access.apps = off;
   if (role === "staff" && b.manage === true) access.manage = true;
+  if ((role === "crew" || role === "driver") && b.fleet_manage === true) access.fleet_manage = true;
   const raw = Object.keys(access).length ? JSON.stringify(access) : null;
   await env.DB.prepare("UPDATE users SET role = ?, active = ?, access = ? WHERE id = ?").bind(role, active, raw, uid).run();
   if (!active) await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(uid).run();
+  // One place: turning a login off takes them off the CRM schedule too, and back on.
+  if (env.CRM_DB && !!active !== !!emp.user.active) {
+    const s = await crmStaffFor(env, emp);
+    if (s) await env.CRM_DB.prepare("UPDATE crm_staff SET active = ? WHERE id = ?").bind(active, s.id).run().catch(() => {});
+  }
   restrictCache = { t: 0, any: true };
   return json({ ok: true });
 }

@@ -1,7 +1,7 @@
 // Staff app service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; hours, pay stubs and records always come from the network.
-const CACHE = "staff-v1";
-const SHELL = ["/staff/", "/staff/app.js?v=1", "/crm/app.css?v=1", "/staff/icon-192.png", "/staff/icon-180.png"];
+const CACHE = "staff-v2";
+const SHELL = ["/staff/", "/staff/app.js?v=2", "/crm/app.css?v=1", "/staff/icon-192.png", "/staff/icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

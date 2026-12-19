@@ -10,6 +10,7 @@
     inventory: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7.5 12 3l9 4.5v9L12 21l-9-4.5z"/><path d="M3 7.5 12 12l9-4.5M12 12v9"/></svg>',
     truck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 6h11v10H2zM13 9h4l4 4v3h-8z"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>',
     staff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2.5"/><path d="M5 17a4 4 0 0 1 8 0M15 9h3M15 13h3"/></svg>',
+    fleet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h11v-5H8l-2 3H3zM14 13l3-7 4 4-2 2"/><circle cx="6" cy="19.5" r="1.5"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -25,7 +26,7 @@
 
   function login(kind = "login") {
     const forms = {
-      login: `<h1>Team login</h1><p class="c">CRM · Permits · Inventory · Staff</p>
+      login: `<h1>Team login</h1><p class="c">CRM · Permits · Inventory · Fleet · Staff</p>
         <label class="f">Email</label><input class="i" name="email" type="email" autocomplete="username" required>
         <label class="f">Password</label><input class="i" name="password" type="password" autocomplete="current-password" required>
         <div class="errbox"></div><button class="btn primary block" style="margin-top:16px">Log in</button>
@@ -72,6 +73,13 @@
       <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
     if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">Sand pit receipts (dump station coming) · sent to the job and the pit</div></div></a>
       <a class="open" href="/driver/">Open receipts <span>›</span></a></div>`);
+    if (d.apps.fleet) {
+      const f = d.fleet || {};
+      tiles.push(`<div class="tile fleet"><a class="hd" href="/fleet/"><div class="ico">${I.fleet}</div><div><h2>Fleet & equipment</h2><div class="d">${f.manage ? "Trucks and machines: check-outs, miles and hours, maintenance and problems" : "Scan to check out a truck or machine, log miles and hours, report problems"}</div></div></a>
+      <div class="quick"><a href="/fleet/">Scan</a>${f.manage ? `<a href="/fleet/#/due">Due</a><a href="/fleet/#/problems">Problems</a><a href="/fleet/#/log">Who used what</a>` : `<a href="/fleet/#/log">My history</a>`}</div>
+      ${f.manage ? stats(stat(f.out, "Out now"), stat(f.due, "Service due", "warn"), stat(f.issues, "Problems", "bad")) : stats(stat(f.mine, "Out to you", "warn"), stat(f.out, "Out now"), stat(f.down, "Down"))}
+      <a class="open" href="/fleet/">Open Fleet <span>›</span></a></div>`);
+    }
     if (d.apps.staff) {
       const s = d.staff || {}, mg = s.manage;
       tiles.push(`<div class="tile staff"><a class="hd" href="/staff/"><div class="ico">${I.staff}</div><div><h2>Staff</h2><div class="d">${mg ? "Timecards, pay stubs, time off, training, records and app access" : "Your hours, pay stubs, jobs, time off and training"}</div></div></a>
