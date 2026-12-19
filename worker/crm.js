@@ -2578,7 +2578,8 @@ async function recordCard(url) {
 /* ---- directions from the nearest major intersection (OpenStreetMap: Overpass + OSRM) ---- */
 // The main Overpass server often refuses Cloudflare; try the public mirrors in turn.
 const OVERPASS_URLS = ["https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter"];
-const OSRM_URL = "https://router.project-osrm.org/route/v1/driving/";
+// Free OSRM route servers, tried in turn (the first one turns Cloudflare away).
+const OSRM_URLS = ["https://routing.openstreetmap.de/routed-car/route/v1/driving/", "https://router.project-osrm.org/route/v1/driving/"];
 const mi = (m) => { const x = m / 1609.344; return x < 0.1 ? `${Math.max(50, Math.round((m * 3.28084) / 50) * 50)} ft` : `${x < 1 ? x.toFixed(1) : x.toFixed(1)} mi`; };
 const compass = (b) => ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"][Math.round(((b % 360) + 360) % 360 / 45) % 8];
 const ROAD_ABBR = [[/\bNorth\b/g, "N"], [/\bSouth\b/g, "S"], [/\bEast\b/g, "E"], [/\bWest\b/g, "W"], [/\bBoulevard\b/g, "Blvd"], [/\bRoad\b/g, "Rd"], [/\bStreet\b/g, "St"],
@@ -2594,12 +2595,18 @@ async function directionsTo(env, url) {
   if (!inter) inter = await osmIntersection(env, lat, lng).catch((e) => { console.log("osm roads", String(e)); return null; });
   if (!inter) return bad("Couldn't find a major intersection nearby. Type the directions instead.", 404);
   // 2) Drive from there to the property.
-  let route;
-  try {
-    const u = `${env.OSRM_URL || OSRM_URL}${inter.pt[0]},${inter.pt[1]};${lng},${lat}?steps=true&overview=false`;
-    const r = await getJsonT(u, 12000);
-    route = r && r.routes && r.routes[0];
-  } catch (e) { console.log("osrm", String(e)); }
+  let route = null;
+  for (const base of env.OSRM_URL ? [env.OSRM_URL] : OSRM_URLS) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 10000);
+      const res = await fetch(`${base}${inter.pt[0]},${inter.pt[1]};${lng},${lat}?steps=true&overview=false`, { signal: ctl.signal, headers: { "User-Agent": "SepticSpecialists-CRM/1.0 (info@septicspecialistsllc.com)", Accept: "application/json" } });
+      clearTimeout(t);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const r = await res.json();
+      route = r && r.routes && r.routes[0];
+      if (route) break;
+    } catch (e) { console.log("osrm", base, String(e)); }
+  }
   if (!route) {
     // No route service: give the general way from the intersection.
     const dx = (lng - inter.pt[0]) * Math.cos((lat * Math.PI) / 180), dy = lat - inter.pt[1], miles = (Math.hypot(dx, dy) * 69.05).toFixed(1);
