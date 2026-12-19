@@ -955,7 +955,7 @@
           <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "PROPOSED HOUSE")}" placeholder="PROPOSED HOUSE"></div></div>
         <label class="f">Add to the site plan</label>
         <div class="featctl">${Object.entries(window.SitePlan.FEATURES).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
-          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
+          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : k === "nwell" ? "Neighbor's well (outside the lot)" : "Shed"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
               <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
             <span class="fdist mini" data-fdist="${k}"></span></div>`; }).join("")}</div>
@@ -974,7 +974,7 @@
         frame = L.frame;
         planBox.querySelectorAll("[data-fdist]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
-          el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
+          el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot || f.outside_ok ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
         });
         q("[data-dragtip]").textContent = (p2.features || []).length ? "Drag the items on the drawing to move them." : "";
         q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`

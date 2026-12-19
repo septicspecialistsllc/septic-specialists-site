@@ -15,6 +15,7 @@
     dosing: { label: "DOSING TANK", short: "DT", w: 6, h: 8 },
     drainfield: { label: "DRAIN FIELD", short: "DF", w: 20, h: 40, dash: [5, 3] },
     shed: { label: "SHED", short: "SHED", w: 10, h: 12 },
+    nwell: { label: "NEIGHBOR WELL", short: "NW", w: 4, h: 4, round: true, min: 9, outside: true },
   };
   function toFeet(ring) {
     const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length, lon0 = ring.reduce((s, p) => s + p[0], 0) / ring.length;
@@ -132,7 +133,13 @@
       house.size = [w, dpt];
     }
     // Fit to a standard engineer's scale.
-    const all = lot.concat(house || [], ...blds);
+    // A neighbor's well sits outside the lot: start it just off the left side, and keep it in the drawing.
+    const lx = lot.map((p) => p[0]), ly = lot.map((p) => p[1]);
+    for (const f of plan.features || []) if (f.type === "nwell") {
+      if (f.x === undefined || f.y === undefined) { f.x = Math.round(Math.min(...lx) - 25); f.y = Math.round((Math.min(...ly) + Math.max(...ly)) / 2); }
+      f.x = Math.min(Math.max(f.x, Math.min(...lx) - 150), Math.max(...lx) + 150); f.y = Math.min(Math.max(f.y, -30), Math.max(...ly) + 150);
+    }
+    const all = lot.concat(house || [], ...blds, (plan.features || []).filter((f) => f.type === "nwell").map((f) => [f.x, f.y]));
     const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys, -24), maxY = Math.max(...ys);
     const availW = DRAW.x1 - DRAW.x0 - 70, availH = DRAW.y1 - DRAW.y0 - 90;
@@ -197,7 +204,7 @@
     const outline = (f) => { const d = FEATURES[f.type]; const w = f.rot ? +f.h || d.h : +f.w || d.w, h = f.rot ? +f.w || d.w : +f.h || d.h;
       return [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]]; };
     for (const f of plan.features || []) {
-      if (!FEATURES[f.type]) continue;
+      if (!FEATURES[f.type] || FEATURES[f.type].outside) continue;
       if (f.x === undefined || f.y === undefined) { const o = spot[f.type] || [0, 0]; f.x = Math.round(cx0 + o[0] * spanX); f.y = Math.round(cy0 + o[1] * spanY); }
       f.x = Math.min(Math.max(f.x, minX - 15), maxX + 15); f.y = Math.min(Math.max(f.y, -10), maxY + 15);
     }
@@ -227,7 +234,7 @@
       };
       const inLot = shape.every((p) => inside(p, lot));
       const toLot = measure(lot);
-      const homes = house ? [house] : blds;
+      const homes = def.outside ? [] : house ? [house] : blds;
       let toHouse = null;
       for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
       if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
@@ -244,7 +251,7 @@
         dim(toLot); dim(toHouse);
       }
       let toSeptic = null;
-      if (f.type === "well" || f.type === "meter") {
+      if (f.type === "well" || f.type === "meter" || f.type === "nwell") {
         for (const o of plan.features || []) {
           if (!SEPTIC.includes(o.type) || o.x === undefined) continue;
           const g = measure(outline(o)); if (g && (!toSeptic || g.d < toSeptic.d)) toSeptic = { ...g, name: FEATURES[o.type].label.toLowerCase() };
@@ -261,7 +268,7 @@
         }
       }
       for (let j = start; j < out.length; j++) out[j].fid = i;
-      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      feats.push({ i, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, to_lot: toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
