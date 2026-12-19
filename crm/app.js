@@ -50,6 +50,7 @@
     money: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/><path d="M10 9h2"/></svg>',
     cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M3 10h18M8 3v4M16 3v4"/></svg>',
     people: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 4.5a3.5 3.5 0 0 1 0 7M18 14.5a6 6 0 0 1 3.5 5.5"/></svg>',
+    chart: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>',
     more: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></svg>',
     search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
     plus: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M12 5v14M5 12h14"/></svg>',
@@ -118,7 +119,7 @@
     const office = isOffice();
     const nav = office
       ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
-      : [["#/", "home", "My jobs", I.jobs], ["#/more", "more", "More", I.more]];
+      : [["#/", "home", "My jobs", I.jobs], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]];
     const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
@@ -1565,6 +1566,33 @@
       submitLabel: "Move", submit: async (f) => { const r = await api(`/texts/${b.dataset.move}`, { method: "PATCH", body: { job_no: f.job_no, read: true } }); toast("Moved"); location.hash = `#/job/${r.job_id}`; } })));
   }
 
+  /* ---------- work tracking ---------- */
+  function showTeam() {
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Team</h1><button class="btn ghost" data-wt>Work types</button></div>
+      <p class="mini" style="margin-top:-6px">How much work each person did, by day, week or month. Tap someone for their board.</p><div id="ws"></div>`, { wide: true });
+    window.WorkStats.team(document.getElementById("ws"), { onPick: (id) => (location.hash = `#/team/${id}`) });
+    $app.querySelector("[data-wt]").addEventListener("click", async () => {
+      const r = await api(`/stats/team?period=day`);
+      sheet("Work types", `<p class="mini" style="margin-top:0">Which job categories count as installs, service calls and pump-outs.</p>
+        ${r.categories.map((c) => `<div class="grid2" style="align-items:center"><div><b>${esc(c.name)}</b></div><select class="i" name="c${c.id}">${opts(Object.entries(r.types).map(([id, name]) => ({ id, name })), c.type)}</select></div>`).join("")}`, {
+        submitLabel: "Save",
+        submit: async (f) => {
+          const map = {}; for (const [k, v] of Object.entries(f)) map[k.slice(1)] = v;
+          await api("/stats/work-types", { method: "PUT", body: { map } }); toast("Saved"); showTeam();
+        },
+      });
+    });
+  }
+  function showTeamMember(id) {
+    const st = (S.meta.staff || []).find((x) => x.id === id);
+    $app.innerHTML = shell("more", `<a class="back" href="#/team">${I.left} Team</a><div class="pagehead"><h1>${esc(st ? st.name : "Employee")}</h1></div><div id="ws"></div>`, { wide: true });
+    window.WorkStats.board(document.getElementById("ws"), { staffId: id, jobHref: (jid) => `#/job/${jid}` });
+  }
+  function showProgress() {
+    $app.innerHTML = shell("progress", `<div class="pagehead"><h1>My progress</h1></div><div id="ws"></div>`, { wide: true });
+    window.WorkStats.board(document.getElementById("ws"), { jobHref: (jid) => `#/job/${jid}` });
+  }
+
   /* ---------- suppliers: sand pits & dump stations (truck receipts) ---------- */
   async function showSuppliers() {
     $app.innerHTML = shell("more", `<div class="empty">Loading…</div>`);
@@ -1818,6 +1846,7 @@
         ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/team"><span>Team<br><small>Work by day, week and month: installs, service calls, pump-outs, loads and revenue per person</small></span>›</a>` : `<a class="row" href="#/progress"><span>My progress<br><small>Your installs, service calls, pump-outs and loads by day, week and month</small></span>›</a>`}
         ${isOffice() ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
@@ -1938,6 +1967,9 @@
       if (p === "/materials") return await showMaterials();
       if (p === "/wording") return showWording();
       if (p === "/texts") return await showTexts(params);
+      if (p === "/team" && isOffice()) return showTeam();
+      if (p.startsWith("/team/") && isOffice()) return showTeamMember(+p.split("/")[2]);
+      if (p === "/progress") return showProgress();
       if (p === "/forms") return await showForms();
       if (p === "/suppliers" && isOffice()) return await showSuppliers();
       if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);

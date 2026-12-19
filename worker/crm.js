@@ -44,7 +44,7 @@ const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
 const isAdmin = (u) => u && u.role === "admin";
 const canUse = (u) => u && ["admin", "staff", "crew", "driver"].includes(u.role);
 // Truck drivers only get the receipt screens (plus the portal hub and suggestions).
-const DRIVER_PATHS = /^\/(hub|suggestions|driver\/|receipts|suppliers$)/;
+const DRIVER_PATHS = /^\/(hub|suggestions|driver\/|receipts|suppliers$|stats\/me$)/;
 const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
 const numOrNull = (v) => {
   if (v === null || v === undefined || String(v).trim() === "") return null;
@@ -137,6 +137,12 @@ export async function handleCrm(request, env, ctx) {
     const rm = path.match(/^\/receipts\/(\d+)\/(pdf|file)$/);
     if (rm && rm[2] === "pdf" && method === "POST") return receiptPdf(request, env, user, +rm[1]);
     if (rm && rm[2] === "file" && method === "GET") return receiptFile(env, user, +rm[1]);
+    // Work tracking: office sees everyone (with revenue); each employee sees their own board.
+    if (path === "/stats/team" && method === "GET") return isOffice(user) ? teamStats(env, url) : bad("Only office staff can do that.", 403);
+    if (path === "/stats/me" && method === "GET") return myStats(env, user, url);
+    const stm = path.match(/^\/stats\/staff\/(\d+)$/);
+    if (stm && method === "GET") return isOffice(user) ? staffStats(env, url, +stm[1], true) : bad("Only office staff can do that.", 403);
+    if (path === "/stats/work-types" && method === "PUT") return isOffice(user) ? saveWorkTypes(request, env) : bad("Only office staff can do that.", 403);
     if (path === "/suppliers" && method === "GET") return listSuppliers(env, url);
     if (path === "/suppliers" && method === "POST") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveSupplier(request, env, null);
     const supm = path.match(/^\/suppliers\/(\d+)$/);
@@ -2386,4 +2392,139 @@ async function receiptFile(env, user, id) {
   if (!rec || (!isOffice(user) && rec.user_id !== user.id)) return bad("Not found.", 404);
   const obj = await env.CRM_FILES.get(rec.r2_key); if (!obj) return bad("That file is gone.", 404);
   return new Response(obj.body, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${rec.name.replace(/"/g, "")}"`, "Cache-Control": "private, max-age=300" } });
+}
+
+/* ------------------------------------------------------------------ work tracking (day / week / month) */
+
+const WORK_TYPES = { install: "Installs", service: "Service calls", pump: "Pump-outs", other: "Other" };
+const guessType = (name) => /install/i.test(name) ? "install" : /pump/i.test(name) ? "pump" : /repair|maint|warrant|service|after|call/i.test(name) ? "service" : "other";
+async function workTypes(env) {
+  const cats = (await env.CRM_DB.prepare("SELECT id, name FROM crm_categories").all()).results;
+  let saved = {}; try { saved = JSON.parse((await getSetting(env, "work_types")) || "{}"); } catch {}
+  const map = {};
+  for (const c of cats) map[c.id] = WORK_TYPES[saved[c.id]] ? saved[c.id] : guessType(c.name);
+  return { map, cats: cats.map((c) => ({ ...c, type: map[c.id] })) };
+}
+async function saveWorkTypes(request, env) {
+  const b = await readJson(request); const out = {};
+  for (const [k, v] of Object.entries((b && b.map) || {})) if (WORK_TYPES[v] && /^\d+$/.test(k)) out[k] = v;
+  await setSetting(env, "work_types", JSON.stringify(out));
+  return json({ ok: true });
+}
+// The period around a date: day, week (Mon–Sun) or month. Times are Jacksonville local, like the schedule.
+function periodRange(url) {
+  const kind = ["day", "week", "month"].includes(url.searchParams.get("period")) ? url.searchParams.get("period") : "week";
+  const anchor = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("date") || "") ? url.searchParams.get("date") : nyNowString().slice(0, 10);
+  const d = new Date(anchor + "T12:00:00Z"), iso = (x) => x.toISOString().slice(0, 10);
+  let from, to;
+  if (kind === "day") from = to = anchor;
+  else if (kind === "week") { const dow = (d.getUTCDay() + 6) % 7; const a = new Date(d); a.setUTCDate(d.getUTCDate() - dow); const b = new Date(a); b.setUTCDate(a.getUTCDate() + 6); from = iso(a); to = iso(b); }
+  else { from = anchor.slice(0, 8) + "01"; const b = new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth() + 1, 0)); to = iso(b); }
+  const days = []; for (let x = new Date(from + "T12:00:00Z"); iso(x) <= to; x.setUTCDate(x.getUTCDate() + 1)) days.push(iso(x));
+  // Count work that has happened: nothing booked later than right now.
+  const now = nyNowString(), toTs = (to + " 23:59:59") < now ? to + " 23:59:59" : now;
+  return { kind, anchor, from, to, days, fromTs: from + " 00:00:00", toTs };
+}
+// Hours on a booking; a booking that runs over several days counts as 8 hours a day.
+const hoursBetween = (a, b) => { const t = (Date.parse(String(b).replace(" ", "T") + "Z") - Date.parse(String(a).replace(" ", "T") + "Z")) / 3600000; return !isFinite(t) || t <= 0 ? 0 : t <= 14 ? t : Math.min(Math.ceil(t / 24), 30) * 8; };
+// Login (Permit Progress user) → schedule name, for truck receipts.
+async function userStaffMap(env, staff) {
+  const users = (await env.DB.prepare("SELECT id, email, name FROM users").all()).results;
+  const m = {};
+  for (const u of users) {
+    const s = staff.find((x) => x.user_id === u.id) || staff.find((x) => x.email && u.email && x.email.toLowerCase() === u.email.toLowerCase()) || staff.find((x) => x.name.toLowerCase() === String(u.name || "").toLowerCase());
+    if (s) m[u.id] = s.id;
+  }
+  return m;
+}
+// Everything for one period, worked out per employee.
+async function computeStats(env, R, onlyStaffId) {
+  const { map } = await workTypes(env);
+  const staff = (await env.CRM_DB.prepare("SELECT id, name, job_title, color, active, email, user_id FROM crm_staff").all()).results;
+  const visits = (await env.CRM_DB.prepare(`SELECT v.staff_id, v.job_id, v.start_at, v.end_at, j.job_no, j.category_id, j.status, j.site_address, c.name AS customer
+     FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+     WHERE v.active = 1 AND v.staff_id IS NOT NULL AND v.start_at BETWEEN ? AND ?`).bind(R.fromTs, R.toTs).all()).results;
+  // Revenue: completed jobs in the period, split by each person's hours on the job.
+  const done = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.total, j.completion_date, j.category_id, j.site_address, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+     WHERE j.status = 'Completed' AND j.active = 1 AND j.completion_date BETWEEN ? AND ? AND ifnull(j.total, 0) != 0`).bind(R.fromTs, R.toTs).all()).results;
+  const shares = {};
+  if (done.length) {
+    const ids = done.map((j) => j.id);
+    const jv = [];
+    for (let i = 0; i < ids.length; i += 90) {
+      const chunk = ids.slice(i, i + 90);
+      jv.push(...(await env.CRM_DB.prepare(`SELECT job_id, staff_id, start_at, end_at FROM crm_visits WHERE active = 1 AND staff_id IS NOT NULL AND job_id IN (${chunk.map(() => "?").join(",")})`).bind(...chunk).all()).results);
+    }
+    for (const j of done) {
+      const vs = jv.filter((v) => v.job_id === j.id);
+      const per = {}; let tot = 0;
+      for (const v of vs) { const h = hoursBetween(v.start_at, v.end_at) || 1; per[v.staff_id] = (per[v.staff_id] || 0) + h; tot += h; }
+      shares[j.id] = { job: j, per, tot };
+    }
+  }
+  const receipts = (await env.CRM_DB.prepare("SELECT user_id, kind, loads, receipt_date, job_id, receipt_no FROM crm_receipts WHERE receipt_date BETWEEN ? AND ?").bind(R.from, R.to).all()).results;
+  const u2s = receipts.length ? await userStaffMap(env, staff) : {};
+  const blank = () => ({ jobs: { install: new Set(), service: new Set(), pump: new Set(), other: new Set() }, visits: 0, hours: 0, loads: 0, receipts: 0, revenue: 0, completed: 0, daily: Object.fromEntries(R.days.map((d) => [d, { jobs: new Set(), revenue: 0, loads: 0, hours: 0 }])), list: {} });
+  const by = {};
+  const get = (sid) => (by[sid] = by[sid] || blank());
+  for (const v of visits) {
+    if (onlyStaffId && v.staff_id !== onlyStaffId) continue;
+    const S0 = get(v.staff_id), t = map[v.category_id] || "other", day = v.start_at.slice(0, 10), h = hoursBetween(v.start_at, v.end_at);
+    S0.jobs[t].add(v.job_id); S0.visits++; S0.hours += h;
+    if (S0.daily[day]) { S0.daily[day].jobs.add(v.job_id); S0.daily[day].hours += h; }
+    const L = (S0.list[v.job_id] = S0.list[v.job_id] || { job_id: v.job_id, job_no: v.job_no, customer: v.customer, street: String(v.site_address || "").split(",")[0], type: t, status: v.status, dates: new Set(), hours: 0, revenue: 0, loads: 0 });
+    L.dates.add(day); L.hours += h;
+  }
+  for (const { job, per, tot } of Object.values(shares)) {
+    for (const [sid, h] of Object.entries(per)) {
+      if (onlyStaffId && +sid !== onlyStaffId) continue;
+      const amt = (job.total * h) / (tot || 1), S0 = get(+sid), day = String(job.completion_date).slice(0, 10);
+      S0.revenue += amt; S0.completed++;
+      if (S0.daily[day]) S0.daily[day].revenue += amt;
+      const L = (S0.list[job.id] = S0.list[job.id] || { job_id: job.id, job_no: job.job_no, customer: job.customer, street: String(job.site_address || "").split(",")[0], type: map[job.category_id] || "other", status: "Completed", dates: new Set(), hours: 0, revenue: 0, loads: 0 });
+      L.revenue += amt; L.completed = day;
+    }
+  }
+  for (const r of receipts) {
+    const sid = u2s[r.user_id]; if (!sid || (onlyStaffId && sid !== onlyStaffId)) continue;
+    const S0 = get(sid); S0.loads += +r.loads || 0; S0.receipts++;
+    if (S0.daily[r.receipt_date]) S0.daily[r.receipt_date].loads += +r.loads || 0;
+    if (r.job_id && S0.list[r.job_id]) S0.list[r.job_id].loads += +r.loads || 0;
+  }
+  const unassigned = Object.values(shares).filter((x) => !x.tot).reduce((a, x) => a + (x.job.total || 0), 0);
+  const rows = Object.entries(by).map(([sid, S0]) => {
+    const st = staff.find((x) => x.id === +sid) || { name: "Unknown" };
+    return { staff_id: +sid, name: st.name, job_title: st.job_title, color: st.color, active: st.active,
+      installs: S0.jobs.install.size, service: S0.jobs.service.size, pumpouts: S0.jobs.pump.size, other: S0.jobs.other.size,
+      jobs: new Set([...S0.jobs.install, ...S0.jobs.service, ...S0.jobs.pump, ...S0.jobs.other]).size,
+      visits: S0.visits, hours: Math.round(S0.hours * 10) / 10, loads: S0.loads, receipts: S0.receipts, completed: S0.completed, revenue: Math.round(S0.revenue * 100) / 100,
+      daily: R.days.map((d) => ({ date: d, jobs: S0.daily[d].jobs.size, hours: Math.round(S0.daily[d].hours * 10) / 10, loads: S0.daily[d].loads, revenue: Math.round(S0.daily[d].revenue) })),
+      list: Object.values(S0.list).map((L) => ({ ...L, dates: [...L.dates].sort(), hours: Math.round(L.hours * 10) / 10, revenue: Math.round(L.revenue * 100) / 100 })).sort((a, b) => String(b.dates[b.dates.length - 1] || b.completed || "").localeCompare(String(a.dates[a.dates.length - 1] || a.completed || ""))),
+    };
+  }).sort((a, b) => b.revenue - a.revenue || b.jobs - a.jobs);
+  return { rows, unassigned: Math.round(unassigned) };
+}
+const periodOut = (R) => ({ period: R.kind, date: R.anchor, from: R.from, to: R.to, days: R.days });
+async function teamStats(env, url) {
+  const R = periodRange(url);
+  const { rows, unassigned } = await computeStats(env, R);
+  const total = (k) => Math.round(rows.reduce((a, r) => a + (r[k] || 0), 0) * 100) / 100;
+  const wt = await workTypes(env);
+  return json({ ...periodOut(R), rows: rows.map(({ list, ...r }) => r), unassigned_revenue: unassigned, types: WORK_TYPES, categories: wt.cats,
+    totals: { installs: total("installs"), service: total("service"), pumpouts: total("pumpouts"), loads: total("loads"), hours: total("hours"), revenue: total("revenue") + unassigned } });
+}
+async function staffStats(env, url, staffId, withRevenue) {
+  const R = periodRange(url);
+  const st = await env.CRM_DB.prepare("SELECT id, name, job_title, color FROM crm_staff WHERE id = ?").bind(staffId).first();
+  if (!st) return bad("Not found.", 404);
+  const { rows } = await computeStats(env, R, staffId);
+  let row = rows[0] || { staff_id: staffId, name: st.name, installs: 0, service: 0, pumpouts: 0, other: 0, jobs: 0, visits: 0, hours: 0, loads: 0, receipts: 0, completed: 0, revenue: 0, daily: R.days.map((d) => ({ date: d, jobs: 0, hours: 0, loads: 0, revenue: 0 })), list: [] };
+  row = { ...row, name: st.name, job_title: st.job_title, color: st.color };
+  if (!withRevenue) { delete row.revenue; row.daily = row.daily.map(({ revenue, ...d }) => d); row.list = row.list.map(({ revenue, ...l }) => l); }
+  return json({ ...periodOut(R), staff: row, show_revenue: withRevenue, types: WORK_TYPES });
+}
+async function myStats(env, user, url) {
+  const me = await myStaff(env, user);
+  if (!me) return bad("Your login isn't linked to your name on the schedule yet. Ask the office.", 404);
+  return staffStats(env, url, me.id, isOffice(user));
 }

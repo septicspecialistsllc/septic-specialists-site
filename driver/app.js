@@ -32,12 +32,14 @@
           <button type="button" class="rc-tile" data-k="dump" disabled><span class="ic">🚛</span><span><b>Dump station receipt</b><small>Pump truck · several jobs per receipt · coming soon</small></span></button>
         </div>
         <h2>${office ? "Recent receipts" : "My recent receipts"}</h2><div id="recent"></div>
+        ${!office && window.WorkStats ? `<h2>My progress</h2><div id="prog"></div>` : ""}
         ${window.Suggest ? window.Suggest.card() : ""}</div>`;
     const refresh = () => window.Receipts.recent(document.getElementById("recent"), { mine: !office });
     $app.querySelector('[data-k="pit"]').addEventListener("click", () => window.Receipts.pickJob({ onPick: (job) => window.Receipts.pit({ job, onDone: refresh }) }));
     const lo = document.getElementById("lo");
     if (lo) lo.addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
     refresh();
+    const pr = document.getElementById("prog"); if (pr) window.WorkStats.board(pr);
   }
   async function boot() {
     try {

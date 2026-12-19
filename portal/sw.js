@@ -1,7 +1,7 @@
 // Team portal service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; job data and files always come from the network.
-const CACHE = "portal-v4";
-const SHELL = ["/portal/", "/portal/app.js?v=4", "/portal/suggest.js?v=1", "/crm/app.css?v=1", "/portal/icon-192.png", "/portal/icon-180.png"];
+const CACHE = "portal-v5";
+const SHELL = ["/portal/", "/portal/app.js?v=5", "/portal/suggest.js?v=1", "/crm/app.css?v=1", "/portal/icon-192.png", "/portal/icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
