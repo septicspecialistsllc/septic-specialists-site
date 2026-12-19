@@ -844,7 +844,7 @@
     const uc = String(a.use_code ?? "").padStart(3, "0");
     const residential = !a.use_code || /^00\d$/.test(uc);
     const beds = a.bedrooms ? String(a.bedrooms) : "";
-    return { kind: "New System", lot: a.lot || lg.lot, block: a.block || lg.block, subdivision: a.subdivision || lg.subdivision, recorded: "",
+    return { kind: "New System", lot: a.lot || lg.lot, block: a.block || lg.block, subdivision: a.subdivision || lg.subdivision, recorded: a.year_built ? String(a.year_built) : "",
       use: residential ? "Residential" : "Commercial", establishment: residential ? "Single Family Residence" : "",
       bedrooms: beds, occupants: beds ? String(+beds * OCC_PER_BEDROOM) : "", occ_auto: true, sqft: a.heated_sqft ? String(a.heated_sqft) : a.living_sqft ? String(a.living_sqft) : "",
       sewer: "No", directions: "", subtype: "", subtype_other: "", nitrogen: "", water: "", gpd: "" };
@@ -854,7 +854,7 @@
   const NITROGEN = [["", "No"], ["Enhanced NutrientReducing OSTDS", "Enhanced nutrient-reducing OSTDS"], ["Inground Nitrogen Reducing Biofilter", "In-ground nitrogen-reducing biofilter"]];
   const APP_KINDS = ["New System", "Repair", "Abandonment", "Existing System"];
   const needsPage7 = (k) => k === "Repair" || k === "Existing System";
-  const agentInfo = () => S.meta.agent || { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
+  const agentInfo = () => S.meta.agent || { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor", address: "2615 Dawin Rd N, Jacksonville, FL 32207" };
   // Fill one page of the state's DEP 4015 form, flatten it, and copy it into `out`.
   async function fillDep(PDFLib, out, url, set, stamp) {
     const res = await fetch(url); if (!res.ok) throw new Error("Couldn't load the DEP 4015 form.");
@@ -894,7 +894,7 @@
     const sig = await api("/signature").then((r) => r.signature).catch(() => null);
     await fillDep(PDFLib, out, "/crm/forms/dep-4015-page1.pdf", (T, C, R, TFit) => {
       C(ap.kind);
-      T("Applicant", a.owner); T("Email", ag.email); T("Agent", ag.name); T("Telephone", ag.phone); T("Mailing Address 1", a.owner_address);
+      T("Applicant", a.owner); T("Email", ag.email); T("Agent", ag.name); T("Telephone", ag.phone); T("Mailing Address 1", ag.address || "2615 Dawin Rd N, Jacksonville, FL 32207");
       T("Lot", ap.lot); T("Block", ap.block); T("Subdivision", ap.subdivision); T("Property Id", a.parcel_id); T("Property Size", acres);
       R("Is Sewer Available As Per 3810065 FS", ap.sewer === "Yes" ? "Yes_2" : "No_2");
       T("Property Address", a.site_address);
@@ -971,8 +971,8 @@
           <span class="${ap.water === "Public" ? "" : "hidden"}" data-gpd>${[["le", "≤ 2000 gpd"], ["gt", "> 2000 gpd"]].map(([v, l]) => `<label class="kind ${ap.gpd === v ? "on" : ""}"><input type="radio" name="_gpd" value="${v}" ${ap.gpd === v ? "checked" : ""}> ${l}</label>`).join("")}</span></div>
         <div class="err ${ap.water === "Public" && !ap.gpd ? "" : "hidden"}" data-gpdwarn style="margin-top:6px">Public not limited use: pick ≤ 2000 gpd or > 2000 gpd.</div>
         <div class="grid3">${fi("lot", "Lot")}${fi("block", "Block")}${fi("subdivision", "Subdivision")}</div>
-        <div class="grid2"><div><label class="f">Date lot recorded (plat date)</label><input class="i" data-ak="recorded" value="${esc(ap.recorded || "")}" placeholder="MM/DD/YY"></div>
-          <div class="mini" style="align-self:end;padding-bottom:10px">${a0.plat_book ? `Plat Book ${esc(a0.plat_book)}, Page ${esc(a0.plat_page)} — the plat's recording date isn't in the county's online record; get it from the plat.` : "Only needed when asking for the grandfather provisions."}${a0.card_url ? ` <a href="${esc(a0.card_url)}" target="_blank" rel="noopener">Property card ↗</a>` : ""}</div></div>
+        <div class="grid2"><div><label class="f">Date lot recorded (year)</label><input class="i" data-ak="recorded" value="${esc(ap.recorded || "")}" placeholder="YYYY" inputmode="numeric" maxlength="4"></div>
+          <div class="mini" style="align-self:end;padding-bottom:10px">${a0.year_built ? `Year built on the property record: ${esc(a0.year_built)}.` : "No year built on the property record."}${a0.plat_book ? ` Plat Book ${esc(a0.plat_book)}, Page ${esc(a0.plat_page)}.` : ""}${a0.card_url ? ` <a href="${esc(a0.card_url)}" target="_blank" rel="noopener">Property card ↗</a>` : ""}</div></div>
         <div class="grid4">
           <div><label class="f">Building</label><select class="i" data-ak="use">${opts(["Residential", "Commercial"], ap.use)}</select></div>
           ${fi("bedrooms", "Bedrooms", 'inputmode="numeric"')}${fi("sqft", "Building sq ft", 'inputmode="numeric"')}
@@ -1813,6 +1813,7 @@
       <div class="card" style="max-width:620px"><p class="mini" style="margin-top:0">Used on every new permit: the <b>applicant</b> is always the owner of record from the county parcel records (not the customer). These fill the agent and "submitted by" blanks, and the date is the day the permit was started.</p>
       <form id="agf">${row("name", "Agent name")}<div class="grid2">${row("phone", "Agent phone", 'inputmode="tel"')}${row("email", "Agent email", 'type="email"')}</div>
         <div class="grid2">${row("submitted_by", "Submitted by")}${row("title", "Title")}</div>
+        ${row("address", "Mailing address on the application (office)")}
         <button class="btn primary" style="margin-top:12px">Save</button></form></div>
       ${isAdmin() ? `<div class="card" style="max-width:620px"><h3>Signature</h3><p class="mini" style="margin-top:0">Signed on the SIGNATURE line of every DEP 4015 application packet. Sign with your finger or mouse, or upload a picture of your signature (dark ink on white paper works best).</p>
         <div class="sigbox"><canvas id="sigc" width="900" height="240" aria-label="Signature pad"></canvas><div class="sigline">Sign above the line</div></div>

@@ -2008,7 +2008,7 @@ async function formPdf(env, id) {
 /* ------------------------------------------------------------------ property lookup (permits & site plans) */
 
 // Who signs permit applications for the company (More → Permit applications).
-const DEFAULT_AGENT = { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor" };
+const DEFAULT_AGENT = { name: "Aqua Breeze Plumbing and AC", phone: "904-999-0087", email: "info@septicspecialistsllc.com", submitted_by: "Aqua Breeze Plumbing and AC", title: "Contractor", address: "2615 Dawin Rd N, Jacksonville, FL 32207" };
 // Florida Department of Revenue county numbers.
 const FL_COUNTY = { 11: "Alachua", 12: "Baker", 13: "Bay", 14: "Bradford", 15: "Brevard", 16: "Broward", 17: "Calhoun", 18: "Charlotte", 19: "Citrus", 20: "Clay", 21: "Collier", 22: "Columbia",
   23: "Miami-Dade", 24: "DeSoto", 25: "Dixie", 26: "Duval", 27: "Escambia", 28: "Flagler", 29: "Franklin", 30: "Gadsden", 31: "Gilchrist", 32: "Glades", 33: "Gulf", 34: "Hamilton", 35: "Hardee",
@@ -2576,7 +2576,8 @@ async function recordCard(url) {
 }
 
 /* ---- directions from the nearest major intersection (OpenStreetMap: Overpass + OSRM) ---- */
-const OVERPASS_URL = "https://overpass-api.de/api/interpreter";
+// The main Overpass server often refuses Cloudflare; try the public mirrors in turn.
+const OVERPASS_URLS = ["https://overpass.private.coffee/api/interpreter", "https://overpass.kumi.systems/api/interpreter", "https://maps.mail.ru/osm/tools/overpass/api/interpreter", "https://overpass-api.de/api/interpreter"];
 const OSRM_URL = "https://router.project-osrm.org/route/v1/driving/";
 const mi = (m) => { const x = m / 1609.344; return x < 0.1 ? `${Math.max(50, Math.round((m * 3.28084) / 50) * 50)} ft` : `${x < 1 ? x.toFixed(1) : x.toFixed(1)} mi`; };
 const compass = (b) => ["north", "northeast", "east", "southeast", "south", "southwest", "west", "northwest"][Math.round(((b % 360) + 360) % 360 / 45) % 8];
@@ -2591,14 +2592,17 @@ async function directionsTo(env, url) {
   let inter = null;
   for (const radius of [2500, 6000, 12000]) {
     const q = `[out:json][timeout:20];way(around:${radius},${lat},${lng})[highway~"^(motorway_link|trunk|trunk_link|primary|secondary)$"][name];out body;>;out skel qt;`;
-    let d;
-    try {
-      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 15000);
-      const r = await fetch(env.OVERPASS_URL || OVERPASS_URL, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "SepticSpecialists-CRM/1.0" }, signal: ctl.signal });
-      clearTimeout(t);
-      if (!r.ok) throw new Error("HTTP " + r.status);
-      d = await r.json();
-    } catch (e) { console.log("overpass", String(e)); return bad("The map service for directions didn't answer. Try again in a minute, or type the directions.", 502); }
+    let d = null;
+    for (const base of env.OVERPASS_URL ? [env.OVERPASS_URL] : OVERPASS_URLS) {
+      try {
+        const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 9000);
+        const r = await fetch(base, { method: "POST", body: "data=" + encodeURIComponent(q), headers: { "Content-Type": "application/x-www-form-urlencoded", "User-Agent": "SepticSpecialists-CRM/1.0 (info@septicspecialistsllc.com)", Accept: "application/json" }, signal: ctl.signal });
+        clearTimeout(t);
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        d = await r.json(); break;
+      } catch (e) { console.log("overpass", base, String(e)); }
+    }
+    if (!d) return bad("The map service for directions didn't answer. Try Redo in a minute, or type the directions.", 502);
     const nodes = {}, names = {};
     for (const el of d.elements || []) if (el.type === "node") nodes[el.id] = [el.lon, el.lat];
     for (const el of d.elements || []) if (el.type === "way") for (const n of el.nodes || []) { (names[n] = names[n] || new Set()).add(roadName(el.tags.ref && !el.tags.name ? el.tags.ref : el.tags.name)); }
