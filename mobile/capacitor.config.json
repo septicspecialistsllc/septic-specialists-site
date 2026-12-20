@@ -1,0 +1,25 @@
+{
+  "appId": "com.septicspecialistsllc.team",
+  "appName": "Septic Team",
+  "webDir": "www",
+  "server": {
+    "url": "https://septicspecialistsllc.com/portal/",
+    "allowNavigation": ["septicspecialistsllc.com", "www.septicspecialistsllc.com"],
+    "errorPath": "offline.html"
+  },
+  "ios": {
+    "contentInset": "never",
+    "limitsNavigationsToAppBoundDomains": true,
+    "appendUserAgent": "SepticTeamApp"
+  },
+  "android": {
+    "appendUserAgent": "SepticTeamApp"
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 800,
+      "backgroundColor": "#ffffff",
+      "showSpinner": false
+    }
+  }
+}
