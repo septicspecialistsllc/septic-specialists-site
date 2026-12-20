@@ -367,7 +367,7 @@
       : d.can_edit ? `<div class="sandbox"><div><small>No sand or fill on the quote.</small></div><button class="btn small ghost" data-sandset>Loads needed</button></div>` : "";
     const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;
     const visitsHtml = d.visits.length ? d.visits.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
-        <div class="when">${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
+        <div class="when">${v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${v.kind === "pump" ? "Pump-out" : "Dump truck"}</span> ` : ""}${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
         ${!v.checked_out_at && (edit || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
 
@@ -382,9 +382,10 @@
           <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
-        ${d.billing ? invoiceCard(j, d.billing) : ""}
-        <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}</div>
-        <div class="card diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
+        ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
+        <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}
+          ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
+        <div class="card diary fold" data-fold="diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
           <div class="composer">
             <div class="ctabs"><button class="on" data-ct="note">${I.edit} Note</button><label>${I.cam} Photo / file<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label>
               ${edit ? `<button data-ct="email">${I.mail} Email</button>` : ""}<button data-ct="sms">${I.sms} Text</button><button data-ct="form">${I.file} Form</button></div>
@@ -393,18 +394,19 @@
           <div class="dfilter">${[["all", "All"], ["msg", "Texts & emails"], ["file", "Photos & files"], ["note", "Notes"]].map(([k, l]) => `<button class="chip ${k === "all" ? "on" : ""}" data-df="${k}">${l}</button>`).join("")}</div>
           <div data-diary>${diaryHtml(d.diary)}</div></div>
       </div><div>
-        ${edit ? `<div class="card"><h3>Queue & badges</h3>
+        ${d.customer && edit ? `<div class="card"><h3>Customer<a class="btn small ghost act" href="#/customer/${d.customer.id}">Open</a></h3><b>${esc(d.customer.name)}</b>
+          <div class="mini">${[tel(d.customer.mobile), tel(d.customer.phone), d.customer.email ? esc(d.customer.email) : ""].filter(Boolean).join(" · ")}</div></div>` : ""}
+        <div class="card"><h3>Contacts${edit ? `<button class="btn small ghost act" data-contact-new>${I.plus} Add</button>` : ""}</h3>${contactHtml}</div>
+        ${edit ? `<div class="card fold" data-fold="queue"><h3>Queue & badges</h3>
           <label class="f" style="margin-top:0">Queue</label><select class="i" id="queue">${opts(S.meta.queues.filter((x) => x.active || x.id === j.queue_id), j.queue_id || "", "Not in a queue")}</select>
           <div class="grid2"><div><label class="f">Assigned to</label><select class="i" id="qstaff">${opts(S.meta.staff.filter((s) => s.active), j.queue_staff_id || "", "Nobody")}</select></div>
             <div><label class="f">Due back</label><input class="i ${over ? "overdue" : ""}" id="quntil" type="date" value="${esc(j.queue_until || "")}"></div></div>
           <label class="f">Badges</label><div>${S.meta.badges.filter((b) => b.active || active.has(b.id)).map((b) => `<button type="button" class="bdg toggle ${active.has(b.id) ? "on" : ""}" data-badge="${b.id}">${esc(b.name)}</button>`).join("")}</div>
         </div>` : q ? `<div class="card"><h3>Queue</h3><b>${esc(q.name)}</b></div>` : ""}
-        <div class="card"><h3>Contacts${edit ? `<button class="btn small ghost act" data-contact-new>${I.plus} Add</button>` : ""}</h3>${contactHtml}</div>
-        ${permitCard}${matCard}${rcptCard}
-        ${d.customer && edit ? `<div class="card"><h3>Customer<a class="btn small ghost act" href="#/customer/${d.customer.id}">Open</a></h3><b>${esc(d.customer.name)}</b>
-          <div class="mini">${[tel(d.customer.mobile), tel(d.customer.phone), d.customer.email ? esc(d.customer.email) : ""].filter(Boolean).join(" · ")}</div></div>` : ""}
+        ${fold("permit", permitCard)}${fold("materials", matCard)}${fold("receipts", rcptCard)}
       </div></div>`);
 
+    setupFolds($app);
     const reload = () => showJob(id);
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
     const stSel = document.getElementById("status");
@@ -436,8 +438,10 @@
     $app.querySelectorAll("[data-ct=form]").forEach((b) => b.addEventListener("click", () => pickForm(j, d, reload)));
     wireDiary(d.diary);
     $app.querySelectorAll("[data-ct=note]").forEach((b) => b.addEventListener("click", () => document.getElementById("note").focus()));
-    $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { id: j.id, job_no: j.job_no, customer: j.customer } }, reload)));
-    $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => bookSheet({ visit: d.visits.find((v) => v.id === +b.dataset.visit), job: j }, reload)));
+    const bj = { id: j.id, job_no: j.job_no, customer: j.customer, sand: d.sand, kind: cat && /pump/i.test(cat.name || "") ? "pump" : "job" };
+    $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: bj }, reload)));
+    $app.querySelectorAll("[data-kbook]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { ...bj, kind: b.dataset.kbook } }, reload)));
+    $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => bookSheet({ visit: d.visits.find((v) => v.id === +b.dataset.visit), job: bj }, reload)));
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); reload(); } catch (e) { toast(e.message); }
     }));
@@ -1912,6 +1916,30 @@
     document.getElementById("nf").addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); } });
   }
 
+  /* ---------- job card: fold away the less-used cards (remembered per device) ---------- */
+  function fold(key, html) {
+    if (!html) return "";
+    return html.replace(/<div class="card([^"]*)"/, (m, c) => `<div class="card${c} fold" data-fold="${key}"`);
+  }
+  function setupFolds(root) {
+    let open = {};
+    try { open = JSON.parse(localStorage.getItem("jobFolds") || "{}"); } catch (e) {}
+    root.querySelectorAll(".card.fold").forEach((c) => {
+      const k = c.dataset.fold, h = c.querySelector("h3");
+      if (!open[k]) c.classList.add("shut");
+      if (!h) return;
+      h.setAttribute("role", "button"); h.tabIndex = 0;
+      const tog = (e) => {
+        if (e.target.closest("button, a, input, select, label") && e.target.closest("h3") === h && !e.target.closest(".foldtog")) return;
+        c.classList.toggle("shut");
+        open[k] = !c.classList.contains("shut");
+        try { localStorage.setItem("jobFolds", JSON.stringify(open)); } catch (err) {}
+      };
+      h.addEventListener("click", tog);
+      h.addEventListener("keydown", (e) => { if ((e.key === "Enter" || e.key === " ") && e.target === h) { e.preventDefault(); tog(e); } });
+    });
+  }
+
   /* ---------- book / edit a visit ---------- */
   function bookSheet({ job, visit, staffId, start }, done) {
     const v = visit || {};
@@ -1920,8 +1948,14 @@
     let en = (v.end_at || "").slice(11, 16);
     if (!en) { const [h, m] = st.split(":").map(Number); en = `${pad(Math.min(h + 2, 23))}:${pad(m)}`; }
     const staff = S.meta.staff.filter((s) => s.active && s.on_schedule);
+    const sand = job && job.sand;
+    const kind0 = v.kind || (job && job.kind) || "job";
+    const loads0 = sand && (sand.needed || sand.quoted) ? sand.needed || sand.quoted : "";
     sheet(v.id ? "Change booking" : `Schedule${job && job.job_no ? " job #" + job.job_no : ""}`, `
       ${job ? `<p class="mini" style="margin-bottom:4px">${esc(job.customer || "")}</p>` : `<label class="f">Job number</label><input class="i" name="job_no" inputmode="numeric" placeholder="e.g. 1433" required>`}
+      <label class="f">What for</label><div class="kindpick">${[["job", "Job visit"], ["pump", "Pump-out"], ["dump", "Dump truck"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <div data-loads ${kind0 === "dump" ? "" : "hidden"}><label class="f">Loads needed on this job</label><input class="i" name="loads" inputmode="decimal" value="${esc(loads0)}" placeholder="e.g. 4">
+        <p class="mini">${sand && sand.quoted ? `The quote has ${esc(sand.quoted)}. ` : ""}${sand && sand.delivered ? `${esc(sand.delivered)} delivered so far. ` : ""}Shows on the dump truck board.</p></div>
       <label class="f">Who</label><select class="i" name="staff_id" required>${opts(staff, v.staff_id || staffId || "", "Pick someone")}</select>
       <label class="f">Day</label><input class="i" type="date" name="day" value="${esc(day)}" required>
       <div class="grid2"><div><label class="f">Start</label><input class="i" type="time" name="start" step="900" value="${esc(st)}" required></div>
@@ -1930,6 +1964,8 @@
       submitLabel: v.id ? "Save" : "Book it",
       extraFoot: v.id ? `<button type="button" class="btn danger" data-del>${I.trash}</button>` : "",
       onOpen: (form, close) => {
+        const lb = form.querySelector("[data-loads]");
+        form.querySelectorAll("[name=kind]").forEach((r) => r.addEventListener("change", () => (lb.hidden = form.querySelector("[name=kind]:checked").value !== "dump")));
         const del = form.querySelector("[data-del]");
         if (del) del.addEventListener("click", async () => {
           if (!confirm("Remove this booking?")) return;
@@ -1937,7 +1973,8 @@
         });
       },
       submit: async (f) => {
-        const body = { staff_id: f.staff_id, start_at: `${f.day} ${f.start}`, end_at: `${f.day} ${f.end}`, note: f.note };
+        const body = { staff_id: f.staff_id, start_at: `${f.day} ${f.start}`, end_at: `${f.day} ${f.end}`, note: f.note, kind: f.kind || "job" };
+        if (f.kind === "dump" && String(f.loads || "").trim() !== "" && String(f.loads) !== String(loads0)) body.loads = f.loads;
         if (v.id) await api(`/visits/${v.id}`, { method: "PATCH", body });
         else {
           let jobId = job && job.id;

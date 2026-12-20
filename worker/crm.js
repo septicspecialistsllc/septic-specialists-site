@@ -836,6 +836,7 @@ async function mySchedule(env, user, url) {
   return json({ me: { id: me.id, name: me.name }, day, visits: await visitsBetween(env, day + " 00:00:00", end.toISOString().slice(0, 10) + " 23:59:59", me.id) });
 }
 
+const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", dump: "Dump truck" };
 async function saveVisit(request, env, user, visitId, jobId) {
   const b = await readJson(request);
   let old = null;
@@ -851,6 +852,7 @@ async function saveVisit(request, env, user, visitId, jobId) {
   const staffId = "staff_id" in b ? intOrNull(b.staff_id) : old?.staff_id;
   if (!staffId) return bad("Pick who's doing it.");
   const note = "note" in b ? nn(b.note, 1000) : old?.note ?? null;
+  const kind = "kind" in b ? (VISIT_KINDS[b.kind] ? b.kind : "job") : old?.kind || "job";
   const job = await env.CRM_DB.prepare("SELECT id, job_no, sm8_uuid, status FROM crm_jobs WHERE id = ?").bind(jobId).first();
   if (!job) return bad("Job not found.", 404);
   // Clash check (warn, don't block: two-person jobs are normal).
@@ -860,10 +862,10 @@ async function saveVisit(request, env, user, visitId, jobId) {
   ).bind(staffId, e, s, visitId || -1).first();
   let id = visitId;
   if (visitId) {
-    await env.CRM_DB.prepare("UPDATE crm_visits SET staff_id = ?, start_at = ?, end_at = ?, note = ? WHERE id = ?").bind(staffId, s, e, note, visitId).run();
+    await env.CRM_DB.prepare("UPDATE crm_visits SET staff_id = ?, start_at = ?, end_at = ?, note = ?, kind = ? WHERE id = ?").bind(staffId, s, e, note, kind, visitId).run();
   } else {
-    const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(jobId, staffId, s, e, note, user.name).run();
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by, kind) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, staffId, s, e, note, user.name, kind).run();
     id = r.meta.last_row_id;
     // Booking a quote turns it into a work order, like ServiceM8 does.
     if (job.status === "Quote" && b.make_work_order !== false) {
@@ -871,9 +873,14 @@ async function saveVisit(request, env, user, visitId, jobId) {
       if (job.sm8_uuid) await pushSM8(env, "POST", `job/${job.sm8_uuid}.json`, { status: "Work Order" });
     }
   }
+  // Dump truck bookings can set the loads needed on the job at the same time.
+  if (kind === "dump" && b.loads !== undefined && b.loads !== null && b.loads !== "") {
+    const n = parseFloat(b.loads);
+    if (isFinite(n) && n >= 0) await env.CRM_DB.prepare("UPDATE crm_jobs SET sand_needed = ? WHERE id = ?").bind(r2(n), jobId).run();
+  }
   await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
   const staff = await env.CRM_DB.prepare("SELECT name, sm8_uuid FROM crm_staff WHERE id = ?").bind(staffId).first();
-  await systemNote(env, jobId, user, `${visitId ? "Rescheduled" : "Scheduled"}: ${staff ? staff.name : "staff"}, ${s.slice(0, 16)} – ${e.slice(11, 16)}`);
+  await systemNote(env, jobId, user, `${visitId ? "Rescheduled" : "Scheduled"}${kind !== "job" ? " " + VISIT_KINDS[kind].toLowerCase() : ""}: ${staff ? staff.name : "staff"}, ${s.slice(0, 16)} – ${e.slice(11, 16)}`);
   const warnings = [];
   if (job.sm8_uuid) {
     const body = { job_uuid: job.sm8_uuid, staff_uuid: staff?.sm8_uuid || "", start_date: s, end_date: e, activity_was_scheduled: 1 };
@@ -2802,24 +2809,31 @@ async function addExtraSandLine(env, user, jobId, rec) {
 /* ---- truck board: scheduled pit runs & pump-outs, and what's been done ---- */
 async function boardData(env) {
   const today = nyNowString().slice(0, 10), weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
-  const nextVisit = `(SELECT MIN(start_at) FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00')`;
+  const up = `v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00'`;
+  const nextVisit = `(SELECT MIN(start_at) FROM crm_visits v WHERE ${up})`;
+  // Dump truck bookings come first for pit runs; any booking still counts for jobs with sand on the quote.
+  const nextDump = `ifnull((SELECT MIN(start_at) FROM crm_visits v WHERE ${up} AND v.kind = 'dump'), ${nextVisit})`;
+  const pumpVisit = (col) => `(SELECT v.${col} FROM crm_visits v WHERE ${up} AND (v.kind = 'pump' OR (ifnull(v.kind, 'job') = 'job' AND j.category_id IN (__PC__))) ORDER BY v.start_at LIMIT 1)`;
   // Pit runs: open jobs with sand/fill on the quote (or loads set by hand) that still need loads.
-  const cand = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer, ${nextVisit} AS next_visit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
-    WHERE j.active = 1 AND j.status = 'Work Order' AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1 AND i.qty > 0 AND (i.name LIKE '%sand%' OR i.name LIKE '%fill%' OR i.name LIKE '%dirt%')))`).all()).results;
+  const cand = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer, ${nextDump} AS next_visit,
+    EXISTS (SELECT 1 FROM crm_visits v WHERE ${up} AND v.kind = 'dump') AS dump_booked FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+    WHERE j.active = 1 AND j.status IN ('Work Order', 'Quote') AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_visits v WHERE ${up} AND v.kind = 'dump')
+      OR EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1 AND i.qty > 0 AND (i.name LIKE '%sand%' OR i.name LIKE '%fill%' OR i.name LIKE '%dirt%')))`).all()).results;
   const st = await sandStatus(env, cand.map((x) => x.id));
   // Only jobs with a visit booked from today on show up; unscheduled jobs stay off the truck board.
-  const pit_runs = cand.filter((x) => x.next_visit && st[x.id] && st[x.id].remaining > 0).map((x) => ({ ...x, ...st[x.id] }))
+  const pit_runs = cand.filter((x) => x.next_visit && st[x.id] && (st[x.id].remaining > 0 || (x.dump_booked && !st[x.id].needed))).map((x) => ({ ...x, ...st[x.id] }))
     .sort((a, b) => a.next_visit.localeCompare(b.next_visit) || b.job_no - a.job_no);
   // Pump-outs: work orders in a pump-out category with a booking coming up.
   const { map } = await workTypes(env);
   const pumpCats = Object.entries(map).filter(([, t]) => t === "pump").map(([id]) => +id);
-  const pumpouts = pumpCats.length ? (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.site_address, c.name AS customer, ${nextVisit} AS next_visit,
-    (SELECT v.id FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00' ORDER BY v.start_at LIMIT 1) AS visit_id FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
-    WHERE j.active = 1 AND j.status = 'Work Order' AND j.category_id IN (${pumpCats.join(",")}) AND ${nextVisit} IS NOT NULL ORDER BY next_visit LIMIT 100`).all()).results : [];
+  const pc = pumpCats.length ? pumpCats.join(",") : "-1";
+  const pumpouts = (await env.CRM_DB.prepare(`SELECT * FROM (SELECT j.id, j.job_no, j.site_address, c.name AS customer, ${pumpVisit("start_at")} AS next_visit, ${pumpVisit("id")} AS visit_id
+    FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.active = 1 AND j.status IN ('Work Order', 'Quote')) WHERE visit_id IS NOT NULL ORDER BY next_visit LIMIT 100`.replaceAll("__PC__", pc)).all()).results;
   const pit_done = (await env.CRM_DB.prepare(`SELECT r.id, r.receipt_no, r.receipt_date, r.loads, r.material, r.supplier_name, r.truck, r.driver_name, r.customer, r.job_site, r.file_id, j.job_no, r.job_id
     FROM crm_receipts r LEFT JOIN crm_jobs j ON j.id = r.job_id WHERE r.kind = 'pit' AND r.voided_at IS NULL AND r.receipt_date >= ? ORDER BY r.id DESC LIMIT 100`).bind(weekAgo).all()).results;
-  const pump_done = pumpCats.length ? (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.site_address, c.name AS customer, j.completion_date FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
-    WHERE j.active = 1 AND j.status = 'Completed' AND j.category_id IN (${pumpCats.join(",")}) AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 100`).bind(weekAgo + " 00:00:00").all()).results : [];
+  const pump_done = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.site_address, c.name AS customer, j.completion_date FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+    WHERE j.active = 1 AND j.status = 'Completed' AND (j.category_id IN (${pc}) OR EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.kind = 'pump'))
+      AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 100`).bind(weekAgo + " 00:00:00").all()).results;
   return { pit_runs, pumpouts, pit_done, pump_done };
 }
 async function driverBoard(env, user) { return json({ ...(await boardData(env)), office: isOffice(user) }); }
