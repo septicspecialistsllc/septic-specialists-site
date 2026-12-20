@@ -361,7 +361,8 @@
         ${mats.pulls.length ? `<table class="t" style="margin-top:8px"><tr><th>Pulled</th><th>Qty</th><th>By</th></tr>${mats.pulls.slice(0, 12).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.qty)} ${esc(p.unit || "")}</td><td class="mini">${esc(p.user_name || "")}</td></tr>`).join("")}</table>` : ""}</div>` : "";
     const sd = d.sand;
     const sandBox = sd && (sd.needed > 0 || sd.delivered > 0 || sd.manual !== null) ? `<div class="sandbox"><div><b>Sand / fill: ${esc(sd.delivered)} of ${esc(sd.needed)} load${sd.needed == 1 ? "" : "s"} delivered</b>
-        <small>${sd.manual !== null ? `Loads needed set by hand (quote has ${esc(sd.quoted)})` : `From the quote${sd.material ? ": " + esc(sd.material) : ""}`}${sd.remaining > 0 ? ` · ${esc(sd.remaining)} to go` : sd.needed ? " · all delivered" : ""}</small></div>
+        <small>${sd.manual !== null ? `Loads needed set by hand (quote has ${esc(sd.quoted)})` : `From the quote${sd.material ? ": " + esc(sd.material) : ""}`}${sd.remaining > 0 ? ` · ${esc(sd.remaining)} to go` : sd.needed ? " · all delivered" : ""}</small>
+        ${sd.remaining > 0 && !d.visits.some((v) => String(v.start_at || "").slice(0, 10) >= new Date().toLocaleDateString("en-CA")) ? `<small class="warnline">Not on the dump truck board until a visit is booked.</small>` : ""}</div>
         ${d.can_edit ? `<button class="btn small ghost" data-sandset>Loads needed</button>` : ""}</div>`
       : d.can_edit ? `<div class="sandbox"><div><small>No sand or fill on the quote.</small></div><button class="btn small ghost" data-sandset>Loads needed</button></div>` : "";
     const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;

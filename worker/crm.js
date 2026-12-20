@@ -2807,8 +2807,9 @@ async function boardData(env) {
   const cand = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer, ${nextVisit} AS next_visit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
     WHERE j.active = 1 AND j.status = 'Work Order' AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1 AND i.qty > 0 AND (i.name LIKE '%sand%' OR i.name LIKE '%fill%' OR i.name LIKE '%dirt%')))`).all()).results;
   const st = await sandStatus(env, cand.map((x) => x.id));
-  const pit_runs = cand.filter((x) => st[x.id] && st[x.id].remaining > 0).map((x) => ({ ...x, ...st[x.id] }))
-    .sort((a, b) => (a.next_visit || "9999").localeCompare(b.next_visit || "9999") || b.job_no - a.job_no);
+  // Only jobs with a visit booked from today on show up; unscheduled jobs stay off the truck board.
+  const pit_runs = cand.filter((x) => x.next_visit && st[x.id] && st[x.id].remaining > 0).map((x) => ({ ...x, ...st[x.id] }))
+    .sort((a, b) => a.next_visit.localeCompare(b.next_visit) || b.job_no - a.job_no);
   // Pump-outs: work orders in a pump-out category with a booking coming up.
   const { map } = await workTypes(env);
   const pumpCats = Object.entries(map).filter(([, t]) => t === "pump").map(([id]) => +id);

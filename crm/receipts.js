@@ -232,7 +232,7 @@
     const link = (id, inner) => jobHref ? `<a href="${jobHref(id)}" style="color:inherit;text-decoration:none">${inner}</a>` : inner;
     el.innerHTML = sec("pits", "Scheduled pit runs", b.pit_runs, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small>
           <small><b>${esc(j.delivered)} of ${esc(j.needed)} loads</b> · ${esc(j.remaining)} to go${j.material ? " · " + esc(j.material) : ""}</small></div>
-          <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button><button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs waiting.")
+          <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button><button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs scheduled. Jobs show here once a visit is booked.")
       + sec("pumps", "Scheduled pump-outs", b.pumpouts, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small></div>
           <button type="button" class="btn small ghost" data-cp="${j.id}">Cancel</button></div>`, "No pump-outs booked.")
       + sec("pitdone", "Pit receipts this week", b.pit_done, (r) => `<div class="rc-row"><div><b>${esc(r.receipt_no)}</b> · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}<small>${esc(mdY(r.receipt_date))} · ${esc(r.customer || "")} · ${esc(r.job_site || "")} · ${esc(r.supplier_name || "")} · truck ${esc(r.truck || "")}</small></div>
