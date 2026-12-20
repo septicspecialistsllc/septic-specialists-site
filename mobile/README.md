@@ -7,8 +7,8 @@ build is only needed when something in this folder changes (icon, name, permissi
 - App name: **Septic Team** · ID: `com.septicspecialistsllc.team` (same on both stores; can't be changed after the first upload)
 - Built with Capacitor 9. Camera (VIN/barcode scanning, photos) and location (Get help pin, map) are switched on.
 - No connection → a branded "No internet connection" screen with **Try again** and the office number.
-- Icons and splash screens are made from `logo.png` (see `assets/`). For a sharper icon, drop a 1024×1024 PNG in
-  `assets/icon-only.png` and run `npm run assets`.
+- Icons and splash screens are made from the official logo (`assets/logo-source.png`, the full-size transparent PNG).
+  To change them, update the files in `assets/` and run `npm run assets`.
 
 ## Building (no Mac needed)
 
