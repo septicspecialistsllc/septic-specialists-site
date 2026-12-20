@@ -41,6 +41,8 @@
 .rc-list{display:flex;flex-direction:column;gap:8px}
 .rc-row{display:flex;gap:10px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
 .rc-row div{flex:1;min-width:0}.rc-row b{color:var(--forest)}.rc-row small{display:block;color:var(--muted)}
+.rc-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.rc-row.voided{opacity:.6}.rc-void{font-size:.7rem;font-weight:800;color:#fff;background:var(--red,#b4382b);border-radius:6px;padding:1px 6px}
 .rc-count{display:inline-block;min-width:24px;text-align:center;font-size:.8rem;background:var(--lime-soft,#eef6dc);color:var(--forest);border-radius:999px;padding:1px 8px;margin-left:4px;vertical-align:middle}`;
   document.head.appendChild(st);
 
@@ -212,10 +214,12 @@
     el.innerHTML = `<div class="mini">Loading…</div>`;
     try {
       const { receipts } = await api(`/receipts?${jobId ? "job_id=" + jobId : ""}${mine ? "&mine=1" : ""}`);
-      el.innerHTML = receipts.length ? `<div class="rc-list">${receipts.map((r) => `<div class="rc-row"><div><b>${esc(r.receipt_no)}</b> · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}
+      const office = (await setup().catch(() => ({}))).office;
+      el.innerHTML = receipts.length ? `<div class="rc-list">${receipts.map((r) => `<div class="rc-row${r.voided_at ? " voided" : ""}"><div><b>${esc(r.receipt_no)}</b>${r.voided_at ? ` <span class="rc-void">VOID</span>` : ""} · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}
           <small>${esc(mdY(r.receipt_date))} · ${esc(r.supplier_name || "")} · truck ${esc(r.truck || "")}${r.emailed_at ? " · emailed" : ""}</small></div>
-          ${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}</div>`).join("")}</div>`
+          <span class="rc-acts">${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}${office && !r.voided_at ? `<button type="button" class="btn small ghost" data-void="${r.id}">Void</button>` : ""}</span></div>`).join("")}</div>`
         : `<div class="mini">No receipts yet.</div>`;
+      el.querySelectorAll("[data-void]").forEach((b) => b.addEventListener("click", () => voidReceipt(receipts.find((x) => x.id === +b.dataset.void), () => recent(el, { jobId, mine }))));
     } catch (e) { el.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   }
 
@@ -228,17 +232,65 @@
     const link = (id, inner) => jobHref ? `<a href="${jobHref(id)}" style="color:inherit;text-decoration:none">${inner}</a>` : inner;
     el.innerHTML = sec("pits", "Scheduled pit runs", b.pit_runs, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small>
           <small><b>${esc(j.delivered)} of ${esc(j.needed)} loads</b> · ${esc(j.remaining)} to go${j.material ? " · " + esc(j.material) : ""}</small></div>
-          <button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button></div>`, "No pit runs waiting.")
-      + sec("pumps", "Scheduled pump-outs", b.pumpouts, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small></div></div>`, "No pump-outs booked.")
+          <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button><button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs waiting.")
+      + sec("pumps", "Scheduled pump-outs", b.pumpouts, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small></div>
+          <button type="button" class="btn small ghost" data-cp="${j.id}">Cancel</button></div>`, "No pump-outs booked.")
       + sec("pitdone", "Pit receipts this week", b.pit_done, (r) => `<div class="rc-row"><div><b>${esc(r.receipt_no)}</b> · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}<small>${esc(mdY(r.receipt_date))} · ${esc(r.customer || "")} · ${esc(r.job_site || "")} · ${esc(r.supplier_name || "")} · truck ${esc(r.truck || "")}</small></div>
-          ${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}</div>`, "None yet this week.")
+          <span class="rc-acts">${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}${b.office ? `<button type="button" class="btn small ghost" data-void="${r.id}">Void</button>` : ""}</span></div>`, "None yet this week.")
       + sec("pumpdone", "Pump-outs done this week", b.pump_done, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · completed ${esc(mdY(j.completion_date))}</small></div></div>`, "None yet this week.");
     el.querySelectorAll("[data-pit]").forEach((btn) => btn.addEventListener("click", () => {
       const j = b.pit_runs.find((x) => x.id === +btn.dataset.pit);
       pit({ job: { id: j.id, job_no: j.job_no, customer: j.customer, site_address: j.site_address }, onDone: () => { board(el, { only, onDone, jobHref }); onDone && onDone(); } });
     }));
+    const again = () => { board(el, { only, onDone, jobHref }); onDone && onDone(); };
+    el.querySelectorAll("[data-cl]").forEach((btn) => btn.addEventListener("click", () => {
+      const j = b.pit_runs.find((x) => x.id === +btn.dataset.cl); cancelLoads(j, again);
+    }));
+    el.querySelectorAll("[data-cp]").forEach((btn) => btn.addEventListener("click", () => {
+      const j = b.pumpouts.find((x) => x.id === +btn.dataset.cp); cancelPumpout(j, again);
+    }));
+    el.querySelectorAll("[data-void]").forEach((btn) => btn.addEventListener("click", () => voidReceipt(b.pit_done.find((x) => x.id === +btn.dataset.void), again)));
     if (location.hash && el.querySelector(location.hash)) el.querySelector(location.hash).scrollIntoView({ block: "start" });
   }
 
-  window.Receipts = { choose, pit, pickJob, recent, setup, board };
+  // Cancel some or all of a job's remaining loads (with a reason for the job diary).
+  function cancelLoads(j, done) {
+    const s = sheet(`Cancel loads · #${j.job_no}`, `<div class="rc-head"><div><b>#${esc(j.job_no)} · ${esc(j.customer || "")}</b><small>${esc(street(j.site_address))} · ${esc(j.delivered)} of ${esc(j.needed)} loads delivered</small></div></div>
+      <label class="f">Loads to cancel</label>
+      <div class="rc-step"><button type="button" data-dn aria-label="One less">−</button><input class="i" data-n inputmode="decimal" value="${esc(j.remaining)}"><button type="button" data-up aria-label="One more">+</button></div>
+      <p class="mini">${esc(j.remaining)} still to go. Cancelling all of them takes the job off the pit runs list.</p>
+      <label class="f">Why?</label><input class="i" data-why placeholder="e.g. customer only needs 3 loads, rain delay, job on hold">
+      <button type="button" class="btn primary rc-send" data-go style="margin-top:14px">Cancel loads</button>`);
+    const n = s.el.querySelector("[data-n]");
+    s.el.querySelector("[data-up]").addEventListener("click", () => (n.value = String(Math.min(j.remaining, (parseFloat(n.value) || 0) + 1))));
+    s.el.querySelector("[data-dn]").addEventListener("click", () => (n.value = String(Math.max(1, (parseFloat(n.value) || 0) - 1))));
+    s.el.querySelector("[data-go]").addEventListener("click", async () => {
+      s.err("");
+      try { const r = await api("/driver/cancel-loads", { method: "POST", body: { job_id: j.id, loads: n.value, reason: s.el.querySelector("[data-why]").value } }); s.close(); done && done(r); }
+      catch (e) { s.err(e.message); }
+    });
+  }
+  function cancelPumpout(j, done) {
+    const s = sheet(`Cancel pump-out · #${j.job_no}`, `<div class="rc-head"><div><b>#${esc(j.job_no)} · ${esc(j.customer || "")}</b><small>${esc(street(j.site_address))} · booked ${esc(when(j.next_visit))}</small></div></div>
+      <p class="mini">Takes this booking off the schedule (and ServiceM8). The job stays open so it can be booked again.</p>
+      <label class="f">Why?</label><input class="i" data-why placeholder="e.g. customer cancelled, no access, rescheduling">
+      <button type="button" class="btn primary rc-send" data-go style="margin-top:14px">Cancel pump-out</button>`);
+    s.el.querySelector("[data-go]").addEventListener("click", async () => {
+      s.err("");
+      try { await api("/driver/cancel-pumpout", { method: "POST", body: { job_id: j.id, visit_id: j.visit_id, reason: s.el.querySelector("[data-why]").value } }); s.close(); done && done(); }
+      catch (e) { s.err(e.message); }
+    });
+  }
+  function voidReceipt(r, done) {
+    const s = sheet(`Void receipt ${r.receipt_no}`, `<p class="mini" style="margin-top:0">${esc(r.loads)} load${r.loads == 1 ? "" : "s"} of ${esc(r.material || "")} from ${esc(r.supplier_name || "")}. The receipt stays on file marked VOID and no longer counts as delivered.</p>
+      <label class="f">Why?</label><input class="i" data-why placeholder="e.g. entered twice, wrong job">
+      <button type="button" class="btn primary rc-send" data-go style="margin-top:14px">Void receipt</button>`);
+    s.el.querySelector("[data-go]").addEventListener("click", async () => {
+      s.err("");
+      try { const x = await api(`/receipts/${r.id}/void`, { method: "POST", body: { reason: s.el.querySelector("[data-why]").value } }); s.close(); if (x.extra_line) alert("This receipt had added an extra-load line to the invoice. Check the invoice and remove it if it no longer applies."); done && done(); }
+      catch (e) { s.err(e.message); }
+    });
+  }
+
+  window.Receipts = { choose, pit, pickJob, recent, setup, board, voidReceipt };
 })();
