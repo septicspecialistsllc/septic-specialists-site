@@ -3,8 +3,12 @@
   "appName": "Septic Team",
   "webDir": "www",
   "server": {
-    "url": "https://septicspecialistsllc.com/portal/",
-    "allowNavigation": ["septicspecialistsllc.com", "www.septicspecialistsllc.com"],
+    "url": "https://septic-specialists-site.heath-a3a.workers.dev/portal/",
+    "allowNavigation": [
+      "septic-specialists-site.heath-a3a.workers.dev",
+      "septicspecialistsllc.com",
+      "www.septicspecialistsllc.com"
+    ],
     "errorPath": "offline.html"
   },
   "ios": {

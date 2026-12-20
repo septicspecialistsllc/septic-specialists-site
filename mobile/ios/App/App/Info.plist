@@ -56,6 +56,7 @@
 	<string>Septic Team uses your location to send the office a pin when you tap Get help, and to show your position on the map.</string>
 	<key>WKAppBoundDomains</key>
 	<array>
+		<string>septic-specialists-site.heath-a3a.workers.dev</string>
 		<string>septicspecialistsllc.com</string>
 		<string>www.septicspecialistsllc.com</string>
 	</array>

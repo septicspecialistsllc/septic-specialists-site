@@ -1,6 +1,6 @@
 # Septic Team – iPhone and Android app
 
-The app opens the team portal (**septicspecialistsllc.com/portal**) full screen, with the same logins.
+The app opens the team portal (**septic-specialists-site.heath-a3a.workers.dev/portal** until septicspecialistsllc.com points at the new site; then change server.url in capacitor.config.json and rebuild) full screen, with the same logins.
 Because it loads the live portal, **every change to the website shows up in the app straight away**; a new store
 build is only needed when something in this folder changes (icon, name, permissions).
 
@@ -42,7 +42,7 @@ Xcode signs the app in the cloud with that key, and the build goes straight to T
 
 1. Apple: App Store Connect → My Apps → **+** → New App, bundle ID `com.septicspecialistsllc.team`.
    Google: Play Console → **Create app** → upload the first `.aab` by hand (Internal testing).
-2. Privacy policy: https://septicspecialistsllc.com/privacy-policy
+2. Privacy policy: https://septic-specialists-site.heath-a3a.workers.dev/privacy-policy
 3. Reviewer login: make a demo login (Staff → Add employee) with sample data and put it in the review notes —
    both stores need to get past the login screen.
 4. Staff-only: Apple **Unlisted** distribution (request it after the app is set up) or Google Play **private / internal
