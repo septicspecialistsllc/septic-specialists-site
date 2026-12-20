@@ -359,7 +359,12 @@
     const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
         ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.${!j.sm8_uuid ? " (Needs the job to be in ServiceM8.)" : ""}</div>`}
         ${mats.pulls.length ? `<table class="t" style="margin-top:8px"><tr><th>Pulled</th><th>Qty</th><th>By</th></tr>${mats.pulls.slice(0, 12).map((p) => `<tr><td>${esc(p.name)}</td><td>${esc(p.qty)} ${esc(p.unit || "")}</td><td class="mini">${esc(p.user_name || "")}</td></tr>`).join("")}</table>` : ""}</div>` : "";
-    const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3><div data-rcptlist><div class="mini">Loading…</div></div></div>`;
+    const sd = d.sand;
+    const sandBox = sd && (sd.needed > 0 || sd.delivered > 0 || sd.manual !== null) ? `<div class="sandbox"><div><b>Sand / fill: ${esc(sd.delivered)} of ${esc(sd.needed)} load${sd.needed == 1 ? "" : "s"} delivered</b>
+        <small>${sd.manual !== null ? `Loads needed set by hand (quote has ${esc(sd.quoted)})` : `From the quote${sd.material ? ": " + esc(sd.material) : ""}`}${sd.remaining > 0 ? ` · ${esc(sd.remaining)} to go` : sd.needed ? " · all delivered" : ""}</small></div>
+        ${d.can_edit ? `<button class="btn small ghost" data-sandset>Loads needed</button>` : ""}</div>`
+      : d.can_edit ? `<div class="sandbox"><div><small>No sand or fill on the quote.</small></div><button class="btn small ghost" data-sandset>Loads needed</button></div>` : "";
+    const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;
     const visitsHtml = d.visits.length ? d.visits.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
         <div class="when">${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
@@ -444,6 +449,14 @@
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
     if (window.Receipts) {
       const rl = $app.querySelector("[data-rcptlist]");
+      const ss = $app.querySelector("[data-sandset]");
+      if (ss) ss.addEventListener("click", () => sheet("Loads of sand / fill needed", `
+          <p class="mini" style="margin-top:0">Used to schedule the dump truck. ${d.sand && d.sand.quoted ? `The quote has <b>${esc(d.sand.quoted)}</b> load${d.sand.quoted == 1 ? "" : "s"}.` : "There's no sand or fill on the quote."} Leave blank to go by the quote.</p>
+          <label class="f">Loads needed</label><input class="i" name="needed" type="number" min="0" step="0.5" inputmode="decimal" value="${esc(d.sand && d.sand.manual !== null ? d.sand.manual : "")}" placeholder="${esc(d.sand ? d.sand.quoted : "")}">
+          <p class="mini">If the driver brings more loads than are on the invoice, the extra loads are added to the invoice as a new line.</p>`, {
+        submitLabel: "Save",
+        submit: async (f) => { await api(`/jobs/${j.id}/sand`, { method: "PUT", body: { needed: f.needed } }); toast("Saved"); reload(); },
+      }));
       window.Receipts.recent(rl, { jobId: j.id });
       $app.querySelector("[data-rcpt]").addEventListener("click", () => window.Receipts.choose({ job: { id: j.id, job_no: j.job_no, customer: j.customer || (d.customer && d.customer.name) || "", site_address: j.site_address }, onDone: () => reload() }));
     }

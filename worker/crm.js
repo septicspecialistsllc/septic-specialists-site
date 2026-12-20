@@ -134,6 +134,9 @@ export async function handleCrm(request, env, ctx) {
     // Truck receipts (sand pit now; dump station later) and the pits / dump stations they're sent to.
     if (path === "/driver/setup" && method === "GET") return driverSetup(env, user);
     if (path === "/driver/jobs" && method === "GET") return driverJobs(env, url);
+    if (path === "/driver/board" && method === "GET") return driverBoard(env, user);
+    const sandm = path.match(/^\/jobs\/(\d+)\/sand$/);
+    if (sandm && method === "PUT") return isOffice(user) ? setSandNeeded(request, env, +sandm[1]) : bad("Only office staff can do that.", 403);
     if (path === "/receipts" && method === "GET") return listReceipts(env, user, url);
     if (path === "/receipts" && method === "POST") return createReceipt(request, env, user);
     const rm = path.match(/^\/receipts\/(\d+)\/(pdf|file)$/);
@@ -363,6 +366,7 @@ async function hub(env, user) {
       };
     });
   }
+  if (out.apps.driver) out.trucks = await safe(async () => { const b = await boardData(env); return { pit_runs: b.pit_runs.length, pumpouts: b.pumpouts.length, pit_done: b.pit_done.length, pump_done: b.pump_done.length }; });
   await hubStaff(env, user, out);
   await hubFleet(env, user, out);
   return json(out);
@@ -482,7 +486,8 @@ async function getJob(env, user, id) {
     const pr = await env.CRM_DB.prepare("SELECT address, data, plan, created_at FROM crm_parcels WHERE job_id = ?").bind(id).first();
     if (pr) parcel = { address: pr.address, ...JSON.parse(pr.data), plan: pr.plan ? JSON.parse(pr.plan) : null, looked_up_at: pr.created_at };
   } catch (e) { console.log("crm parcel read", String(e)); }
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, can_edit: isOffice(user) });
+  const sand = (await sandStatus(env, [id]).catch((e) => { console.log("sand status", String(e)); return {}; }))[id] || null;
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, sand, can_edit: isOffice(user) });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -2358,7 +2363,10 @@ async function createReceipt(request, env, user) {
     await setSetting(env, "receipt_opts", JSON.stringify({ materials: opts.materials.includes(material) ? opts.materials : [...opts.materials, material], trucks: opts.trucks.includes(truck) ? opts.trucks : [...opts.trucks, truck].slice(-40) }));
   }
   const rec = await env.CRM_DB.prepare("SELECT r.*, j.job_no FROM crm_receipts r LEFT JOIN crm_jobs j ON j.id = r.job_id WHERE r.id = ?").bind(r.meta.last_row_id).first();
-  return json({ ok: true, receipt: rec });
+  // More loads delivered than are on the invoice? Add the extra as a new line.
+  let extra = null;
+  try { extra = await addExtraSandLine(env, user, job.id, rec); } catch (e) { console.log("extra sand line", String(e)); }
+  return json({ ok: true, receipt: rec, extra });
 }
 // The filled receipt PDF (made on the phone): kept on the job card and emailed to the pit.
 async function receiptPdf(request, env, user, id) {
@@ -2728,3 +2736,84 @@ async function saveSignature(request, env) {
   await setSetting(env, "signature", sig);
   return json({ ok: true });
 }
+
+/* ------------------------------------------------------------------ sand / fill loads (dump truck scheduling) */
+
+// A quote line counts as sand/fill when it names the material and a load size (e.g. "18 Cyd A3 Septic sand").
+const SAND_MAT = /\b(sand|fill|dirt|topsoil|lime ?rock|clay)\b/i, SAND_LOAD = /\b(c?u?\.? ?yds?|cyd|yards?|loads?)\b/i;
+const isSandLine = (it) => it && SAND_MAT.test(it.name || "") && SAND_LOAD.test(it.name || "") && !/discount|credit/i.test(it.name || "");
+async function sandStatus(env, jobIds) {
+  const out = {};
+  if (!jobIds.length) return out;
+  for (let i = 0; i < jobIds.length; i += 80) {
+    const ids = jobIds.slice(i, i + 80), ph = ids.map(() => "?").join(",");
+    const [items, rec, jobs] = await Promise.all([
+      env.CRM_DB.prepare(`SELECT job_id, name, qty, price FROM crm_job_items WHERE active = 1 AND job_id IN (${ph}) AND (name LIKE '%sand%' OR name LIKE '%fill%' OR name LIKE '%dirt%' OR name LIKE '%topsoil%' OR name LIKE '%rock%' OR name LIKE '%clay%') ORDER BY sort, id`).bind(...ids).all(),
+      env.CRM_DB.prepare(`SELECT job_id, SUM(loads) AS loads, COUNT(*) AS n FROM crm_receipts WHERE kind = 'pit' AND job_id IN (${ph}) GROUP BY job_id`).bind(...ids).all(),
+      env.CRM_DB.prepare(`SELECT id, sand_needed FROM crm_jobs WHERE id IN (${ph})`).bind(...ids).all(),
+    ]);
+    for (const id of ids) {
+      const lines = items.results.filter((x) => x.job_id === id && isSandLine(x) && (x.qty || 0) > 0);
+      const quoted = lines.reduce((a, x) => a + (+x.qty || 0), 0);
+      const manual = (jobs.results.find((x) => x.id === id) || {}).sand_needed;
+      const r = rec.results.find((x) => x.job_id === id) || { loads: 0, n: 0 };
+      const needed = manual !== null && manual !== undefined ? +manual : quoted;
+      out[id] = { quoted: r2(quoted), manual: manual ?? null, needed: r2(needed), billed: r2(quoted), delivered: r2(+r.loads || 0), receipts: r.n,
+        remaining: r2(Math.max(0, needed - (+r.loads || 0))), material: lines[0] ? lines[0].name.replace(/\s+/g, " ").trim() : null, price: lines[0] ? lines[0].price : null };
+    }
+  }
+  return out;
+}
+async function setSandNeeded(request, env, jobId) {
+  const b = await readJson(request);
+  const v = b && b.needed !== "" && b.needed !== null && b.needed !== undefined ? parseFloat(b.needed) : null;
+  if (v !== null && (!isFinite(v) || v < 0 || v > 500)) return bad("Enter the number of loads.");
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET sand_needed = ?, updated_at = datetime('now') WHERE id = ?").bind(v, jobId).run();
+  return json({ ok: true, sand: (await sandStatus(env, [jobId]))[jobId] });
+}
+// After a pit receipt: if more loads have gone to the job than the invoice has, add a line for the extra.
+async function addExtraSandLine(env, user, jobId, rec) {
+  const st = (await sandStatus(env, [jobId]))[jobId];
+  if (!st) return null;
+  const extra = r2(st.delivered - st.billed);
+  if (extra <= 0) return null;
+  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const base = (st.material || `18 Cyd ${rec.material || "sand"}`).replace(/^extra (loads? of )?/i, "");
+  const name = `Extra load${extra === 1 ? "" : "s"} of ${base} (pit receipt ${rec.receipt_no})`;
+  const price = st.price ?? 0;
+  const sort = ((await env.CRM_DB.prepare("SELECT MAX(sort) n FROM crm_job_items WHERE job_id = ?").bind(jobId).first()) || {}).n || 0;
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_job_items (job_id, name, qty, price, sort) VALUES (?, ?, ?, ?, ?)").bind(jobId, name, extra, price, sort + 1).run();
+  const totals = await recalc(env, jobId);
+  if (job && job.sm8_uuid) {
+    try {
+      const p = await pushSM8(env, "POST", "jobmaterial.json", await itemSm8Body(env, job, { name, qty: extra, price, cost: null, material_id: null, tax_rate_id: null }));
+      if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_job_items SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, r.meta.last_row_id).run();
+    } catch (e) { console.log("extra sand sm8", String(e)); }
+  }
+  await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author) VALUES (?, ?, ?)")
+    .bind(jobId, `Added to the invoice: ${extra} extra load${extra === 1 ? "" : "s"} (${st.delivered} delivered, ${st.billed} on the invoice)${price ? "" : " — no sand price on this job, so the line is $0: set the price."}`, user.name).run();
+  return { qty: extra, price, name, total: totals.total };
+}
+
+/* ---- truck board: scheduled pit runs & pump-outs, and what's been done ---- */
+async function boardData(env) {
+  const today = nyNowString().slice(0, 10), weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
+  const nextVisit = `(SELECT MIN(start_at) FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00')`;
+  // Pit runs: open jobs with sand/fill on the quote (or loads set by hand) that still need loads.
+  const cand = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer, ${nextVisit} AS next_visit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+    WHERE j.active = 1 AND j.status = 'Work Order' AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1 AND i.qty > 0 AND (i.name LIKE '%sand%' OR i.name LIKE '%fill%' OR i.name LIKE '%dirt%')))`).all()).results;
+  const st = await sandStatus(env, cand.map((x) => x.id));
+  const pit_runs = cand.filter((x) => st[x.id] && st[x.id].remaining > 0).map((x) => ({ ...x, ...st[x.id] }))
+    .sort((a, b) => (a.next_visit || "9999").localeCompare(b.next_visit || "9999") || b.job_no - a.job_no);
+  // Pump-outs: work orders in a pump-out category with a booking coming up.
+  const { map } = await workTypes(env);
+  const pumpCats = Object.entries(map).filter(([, t]) => t === "pump").map(([id]) => +id);
+  const pumpouts = pumpCats.length ? (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.site_address, c.name AS customer, ${nextVisit} AS next_visit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+    WHERE j.active = 1 AND j.status = 'Work Order' AND j.category_id IN (${pumpCats.join(",")}) AND ${nextVisit} IS NOT NULL ORDER BY next_visit LIMIT 100`).all()).results : [];
+  const pit_done = (await env.CRM_DB.prepare(`SELECT r.id, r.receipt_no, r.receipt_date, r.loads, r.material, r.supplier_name, r.truck, r.driver_name, r.customer, r.job_site, r.file_id, j.job_no, r.job_id
+    FROM crm_receipts r LEFT JOIN crm_jobs j ON j.id = r.job_id WHERE r.kind = 'pit' AND r.receipt_date >= ? ORDER BY r.id DESC LIMIT 100`).bind(weekAgo).all()).results;
+  const pump_done = pumpCats.length ? (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.site_address, c.name AS customer, j.completion_date FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+    WHERE j.active = 1 AND j.status = 'Completed' AND j.category_id IN (${pumpCats.join(",")}) AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 100`).bind(weekAgo + " 00:00:00").all()).results : [];
+  return { pit_runs, pumpouts, pit_done, pump_done };
+}
+async function driverBoard(env, user) { return json(await boardData(env)); }

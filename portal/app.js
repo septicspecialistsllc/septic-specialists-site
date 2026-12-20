@@ -21,6 +21,7 @@
     return data;
   }
   const hm = (s) => { if (!s) return ""; const [h, m] = s.slice(11, 16).split(":").map(Number); return `${((h + 11) % 12) + 1}${m ? ":" + String(m).padStart(2, "0") : ""}${h < 12 ? "am" : "pm"}`; };
+  const lstat = (n, label, href) => (n === null || n === undefined ? "" : `<div><a href="${href}" style="display:block;text-decoration:none;color:inherit"><b>${n}</b><span>${esc(label)}</span></a></div>`);
   const stat = (n, label, cls = "") => (n === null || n === undefined ? "" : `<div><b class="${n ? cls : ""}">${n}</b><span>${esc(label)}</span></div>`);
   const stats = (...cells) => { const c = cells.filter(Boolean); return c.length ? `<div class="stats" style="grid-template-columns:repeat(${c.length},1fr)">${c.join("")}</div>` : ""; };
 
@@ -71,7 +72,9 @@
       ${office ? `<div class="quick"><a href="/inventory/#/">Scan</a><a href="/inventory/#/lists">Job lists</a><a href="/inventory/#/reorder">Reorder</a></div>` : ""}
       ${office ? stats(stat(v.low, "Low stock", "bad"), stat(v.open_lists, "Open job lists"), stat(v.items, "Items")) : stats(stat(v.open_lists, "Open job lists"))}
       <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
-    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">Sand pit receipts (dump station coming) · sent to the job and the pit</div></div></a>
+    const tk = d.trucks || {};
+    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">Pit runs, pump-outs and receipts · sent to the job and the pit</div></div></a>
+      ${d.trucks ? stats(lstat(tk.pit_runs, "Pit runs scheduled", "/driver/#pits"), lstat(tk.pumpouts, "Pump-outs scheduled", "/driver/#pumps")) + stats(lstat(tk.pit_done, "Pit receipts this week", "/driver/#pitdone"), lstat(tk.pump_done, "Pump-outs done this week", "/driver/#pumpdone")) : ""}
       <a class="open" href="/driver/">Open receipts <span>›</span></a></div>`);
     if (d.apps.fleet) {
       const f = d.fleet || {};
