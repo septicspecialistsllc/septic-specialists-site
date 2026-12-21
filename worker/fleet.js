@@ -18,6 +18,7 @@
  * Data: fleet_* tables in the logins database (DB), created on first use (copy in fleet-db/schema.sql).
  * Photos and files: FLEET_FILES if bound, otherwise CRM_FILES under fleet/.
  */
+import { fordPull, fordSave, fordStatus } from "./fordpro.js";
 import { currentUser, json, bad, clean, nn, readJson, sendMail, mailHtml, mailText } from "./permits.js";
 import { ensureSchema as ensureStaffSchema, accessOf, nyToday, addDays, addMonths } from "./staff.js";
 import { twilioOn, twilioSend, e164 } from "./crm.js";
@@ -272,6 +273,10 @@ export async function handleFleet(request, env, ctx) {
     if (path === "/gps/devices" && method === "POST") return M() || saveDevice(request, env, null);
     if ((m = path.match(/^\/gps\/devices\/(\d+)$/)) && method === "PATCH") return M() || saveDevice(request, env, +m[1]);
     if ((m = path.match(/^\/gps\/devices\/(\d+)$/)) && method === "DELETE") return M() || deleteDevice(env, +m[1]);
+    if (path === "/fordpro" && method === "GET") return M() || json(await fordStatus(env));
+    if (path === "/fordpro" && method === "PUT") { if (!C.acc.admin) return bad("Only an admin can do that.", 403); const r = await fordSave(env, await readJson(request) || {}); return r.error ? bad(r.error) : json(await fordStatus(env)); }
+    if (path === "/fordpro/test" && method === "POST") return C.acc.admin ? json(await fordPull(env, { raw: true })) : bad("Only an admin can do that.", 403);
+    if (path === "/fordpro/pull" && method === "POST") return M() || json(await fordPull(env));
     if (path === "/gps/rotate" && method === "POST") return C.acc.admin ? rotateKey(env, C) : bad("Only an admin can do that.", 403);
     if ((m = path.match(/^\/assets\/(\d+)(\/[\w-]+)?$/))) {
       const a = await getAsset(env, +m[1]);
@@ -789,6 +794,8 @@ async function rotateKey(env, C) {
 }
 const ageMin = (at) => (at ? (Date.now() - Date.parse(at.replace(" ", "T") + "Z")) / 60000 : Infinity);
 async function mapData(env) {
+  // Ford Pro trucks: fresh positions while someone is watching the map (at most once a minute).
+  try { await Promise.race([fordPull(env, { minGapSec: 60 }), new Promise((r) => setTimeout(r, 8000))]); } catch (e) { console.log("ford pull on map", String(e)); }
   const rows = (await env.DB.prepare(`SELECT a.id, a.name, a.unit_no, a.kind, a.status, a.photo_id, d.last_lat AS lat, d.last_lng AS lng, d.last_speed AS speed, d.last_heading AS heading,
       d.last_at, d.last_battery AS battery, d.ignition, d.device_id, c.user_name AS driver
     FROM fleet_assets a JOIN fleet_gps_devices d ON d.asset_id = a.id AND d.active = 1 AND d.last_at IS NOT NULL
