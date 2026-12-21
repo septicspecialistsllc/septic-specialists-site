@@ -54,16 +54,23 @@
   }
 
   function render(d) {
-    const role = d.user.role, office = role === "admin" || role === "staff";
+    const role = d.user.role, office = d.perms ? !!d.perms.jobs_all : role === "admin" || role === "staff";
+    const P = (k) => (d.perms ? !!d.perms[k] : office);
     const c = d.crm || {}, p = d.permits || {}, v = d.inventory || {};
     const tiles = [];
-    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>CRM</h2><div class="d">${office ? "Jobs, dispatch board, invoicing and customers" : "Your jobs, check in and out, notes and photos"}</div></div></a>
+    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>${office ? "CRM" : "My day"}</h2><div class="d">${office ? "Jobs, dispatch board, invoicing and customers" : "Your jobs, schedule, check in and out, notes, photos and activity"}</div></div></a>
       ${office && d.crm && !c.imported && role === "admin" ? `<div class="next">ServiceM8 data isn't in yet. Open the CRM → More → ServiceM8 → Start import.</div>` : ""}
-      ${!office && c.next ? `<div class="next">Next: <b>${hm(c.next.start_at)}</b> · #${esc(c.next.job_no)} ${esc(c.next.customer || "")}<br>${esc(c.next.site_address || "")}</div>` : ""}
+      ${!office && c.next ? `<div class="next"><b>${c.on_site ? "On site now" : "Next"}: ${c.next.start_at.slice(0, 10) === d.today ? "" : esc(new Date(c.next.start_at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })) + " "}${hm(c.next.start_at)}</b> · #${esc(c.next.job_no)} ${esc(c.next.customer || "")}<br>${esc(c.next.site_address || "")}
+        <div style="margin-top:6px;display:flex;gap:12px;flex-wrap:wrap"><a href="/crm/#/job/${c.next.job_id}" style="font-weight:700">Open job</a>${c.next.site_address ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.next.site_address)}" style="font-weight:700">Directions</a>` : ""}</div></div>` : ""}
+      ${!office && c.linked && !c.next ? `<div class="next">Nothing else booked for you this week.</div>` : ""}
+      ${!office && c.upcoming && c.upcoming.length > 1 ? `<div class="mylist">${c.upcoming.slice(c.next ? 1 : 0, 4).map((v) => `<a href="/crm/#/job/${v.job_id}"><b>${v.start_at.slice(0, 10) === d.today ? "Today" : esc(new Date(v.start_at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { weekday: "short" }))} ${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || v.site_address || "")}</a>`).join("")}</div>` : ""}
       ${!office && d.crm && c.linked === false ? `<div class="next">Your login isn't linked to your name on the schedule yet. Ask the office.</div>` : ""}
-      ${office ? `<div class="quick"><a href="/crm/#/dispatch">Dispatch board</a><a href="/crm/#/invoicing">Invoicing</a><a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a><a href="/crm/#/team">Team</a></div>` : `<div class="quick"><a href="/crm/#/progress">My progress</a></div>`}
-      ${office ? stats(stat(c.to_schedule, "To schedule", "warn"), stat(c.to_invoice, "To invoice", "warn"), stat(c.unpaid, "Unpaid", "bad")) : stats(stat(c.my_today, "My jobs today"))}
-      <a class="open" href="/crm/">Open CRM <span>›</span></a></div>`);
+      ${office ? `<div class="quick">${P("schedule") ? `<a href="/crm/#/dispatch">Dispatch board</a>` : ""}${P("billing") ? `<a href="/crm/#/invoicing">Invoicing</a>` : ""}<a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a>${P("team") ? `<a href="/crm/#/team">Team</a>` : ""}</div>`
+        : `<div class="quick"><a href="/crm/#/">My schedule</a><a href="/crm/#/">My activity</a><a href="/crm/#/progress">My progress</a>${P("schedule") ? `<a href="/crm/#/dispatch">Dispatch</a>` : ""}</div>`}
+      ${office ? stats(c.to_schedule !== undefined && P("schedule") ? stat(c.to_schedule, "To schedule", "warn") : "", P("billing") ? stat(c.to_invoice, "To invoice", "warn") : "", P("payments") ? stat(c.unpaid, "Unpaid", "bad") : "")
+        : stats(stat(c.linked ? `${c.done_today || 0}/${c.my_today || 0}` : c.my_today, "Done today"), stat(c.week_ahead, "Next 7 days"), c.week ? stat(c.week.jobs, "Jobs this week") : "", c.week && c.week.loads ? stat(c.week.loads, "Loads this week") : c.week && c.week.pumpouts ? stat(c.week.pumpouts, "Pump-outs this week") : "")}
+      ${!office && c.activity && c.activity.length ? `<div class="myact"><div class="h">Recent activity</div>${c.activity.slice(0, 4).map((a) => `<div>${esc(a.text.length > 70 ? a.text.slice(0, 70) + "…" : a.text)}<small>${esc(new Date(a.at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }))} ${hm(a.at)}</small></div>`).join("")}</div>` : ""}
+      <a class="open" href="/crm/">${office ? "Open CRM" : "Open my day"} <span>›</span></a></div>`);
     if (d.apps.permits) tiles.push(`<div class="tile permits"><a class="hd" href="/permits/"><div class="ico">${I.permits}</div><div><h2>Permits</h2><div class="d">${office ? "Permits, inspections, PPI and finals" : "Inspections requested from you"}</div></div></a>
       ${office ? `<div class="quick"><a href="/permits/#/">All permits</a><a href="/permits/#/inspections">Inspections</a></div>` : ""}
       ${office ? stats(stat(p.open, "Open permits"), stat(p.requested, "Insp. requested", "warn"), stat(p.waiting_final, "Waiting final")) : stats(stat(p.requested, "Requested", "warn"), stat(p.scheduled, "Scheduled"))}

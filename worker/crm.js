@@ -28,6 +28,7 @@ import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
+import { permsFor, crmPermFor, jobOfPath, PERMS } from "./perms.js";
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 import {
@@ -51,11 +52,18 @@ const RES_LABEL = {
   sms: "Texts", email: "Emails", taxrate: "Tax rates", material: "Materials (price list)", jobmaterial: "Job line items", jobpayment: "Payments",
 };
 
-const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
+// "Office view" = can see every job. Logins get their switches (role bundle + personal changes) on each request.
+const isOffice = (u) => u && (u.perms ? !!u.perms.jobs_all : (u.role === "admin" || u.role === "staff"));
+const can = (u, k) => !!(u && u.perms && u.perms[k]);
+const isField = (u) => u && (u.role === "crew" || u.role === "driver");
+async function loadPerms(env, user) {
+  let raw = null;
+  try { const r = await env.DB.prepare("SELECT access FROM users WHERE id = ?").bind(user.id).first(); raw = r && r.access; } catch {}
+  user.perms = permsFor(user.role, raw);
+  return user;
+}
 const isAdmin = (u) => u && u.role === "admin";
 const canUse = (u) => u && ["admin", "staff", "crew", "driver"].includes(u.role);
-// Truck drivers only get the receipt screens (plus the portal hub and suggestions).
-const DRIVER_PATHS = /^\/(hub|suggestions|driver\/|receipts|suppliers$|stats\/me$)/;
 const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
 const numOrNull = (v) => {
   if (v === null || v === undefined || String(v).trim() === "") return null;
@@ -151,7 +159,18 @@ export async function handleCrm(request, env, ctx) {
 
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
+    await loadPerms(env, user);
     if (path === "/hub" && method === "GET") return hub(env, user);
+    // Office routes: the login needs that switch, and without "See all jobs" only on jobs they're booked on.
+    const need = crmPermFor(path, method);
+    if (need) {
+      if (!can(user, need)) return bad(`You don't have permission for that (${(PERMS.find((p) => p.key === need) || {}).label || need}). Ask the office.`, 403);
+      if (!isOffice(user)) {
+        const jid = await jobOfPath(env, path);
+        if (jid === -1) return bad("Not found.", 404);
+        if (jid && !(await canSeeJob(env, user, jid))) return bad("That job isn't on your schedule.", 403);
+      }
+    }
     // Truck receipts (sand pit now; dump station later) and the pits / dump stations they're sent to.
     if (path === "/driver/setup" && method === "GET") return driverSetup(env, user);
     if (path === "/driver/jobs" && method === "GET") return driverJobs(env, url);
@@ -159,25 +178,25 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/driver/cancel-loads" && method === "POST") return cancelLoads(request, env, user);
     if (path === "/driver/cancel-pumpout" && method === "POST") return cancelPumpout(request, env, user);
     const vm = path.match(/^\/receipts\/(\d+)\/void$/);
-    if (vm && method === "POST") return isOffice(user) ? voidReceipt(request, env, user, +vm[1]) : bad("Only office staff can void a receipt.", 403);
+    if (vm && method === "POST") return voidReceipt(request, env, user, +vm[1]);
     const sandm = path.match(/^\/jobs\/(\d+)\/sand$/);
-    if (sandm && method === "PUT") return isOffice(user) ? setSandNeeded(request, env, +sandm[1]) : bad("Only office staff can do that.", 403);
+    if (sandm && method === "PUT") return setSandNeeded(request, env, +sandm[1]);
     if (path === "/receipts" && method === "GET") return listReceipts(env, user, url);
     if (path === "/receipts" && method === "POST") return createReceipt(request, env, user);
     const rm = path.match(/^\/receipts\/(\d+)\/(pdf|file)$/);
     if (rm && rm[2] === "pdf" && method === "POST") return receiptPdf(request, env, user, +rm[1]);
     if (rm && rm[2] === "file" && method === "GET") return receiptFile(env, user, +rm[1]);
     // Work tracking: office sees everyone (with revenue); each employee sees their own board.
-    if (path === "/stats/team" && method === "GET") return isOffice(user) ? teamStats(env, url) : bad("Only office staff can do that.", 403);
+    if (path === "/stats/team" && method === "GET") return teamStats(env, url);
     if (path === "/stats/me" && method === "GET") return myStats(env, user, url);
     const stm = path.match(/^\/stats\/staff\/(\d+)$/);
-    if (stm && method === "GET") return isOffice(user) ? staffStats(env, url, +stm[1], true) : bad("Only office staff can do that.", 403);
-    if (path === "/stats/work-types" && method === "PUT") return isOffice(user) ? saveWorkTypes(request, env) : bad("Only office staff can do that.", 403);
+    if (stm && method === "GET") return staffStats(env, url, +stm[1], true);
+    if (path === "/stats/work-types" && method === "PUT") return saveWorkTypes(request, env);
     if (path === "/suppliers" && method === "GET") return listSuppliers(env, url);
-    if (path === "/suppliers" && method === "POST") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveSupplier(request, env, null);
+    if (path === "/suppliers" && method === "POST") return saveSupplier(request, env, null);
     const supm = path.match(/^\/suppliers\/(\d+)$/);
-    if (supm && method === "PATCH") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveSupplier(request, env, +supm[1]);
-    if (path === "/receipt-options" && method === "PUT") return (isOffice(user) ? null : bad("Only office staff can do that.", 403)) || saveReceiptOptions(request, env);
+    if (supm && method === "PATCH") return saveSupplier(request, env, +supm[1]);
+    if (path === "/receipt-options" && method === "PUT") return saveReceiptOptions(request, env);
     // Suggestions: anyone with a login can send one; admins see and answer them.
     if (path === "/suggestions" && method === "POST") return sendSuggestion(request, env, user);
     if (path === "/suggestions" && method === "GET") return listSuggestions(env, user);
@@ -185,8 +204,8 @@ export async function handleCrm(request, env, ctx) {
     if (sm && !sm[2] && method === "PATCH") return isAdmin(user) ? updateSuggestion(request, env, +sm[1]) : bad("Only an admin can do that.", 403);
     if (sm && sm[2] && method === "GET") return suggestionFile(env, user, +sm[1], +sm[2]);
     if (!canUse(user)) return bad("Your login doesn't have CRM access. Ask the office.", 403);
-    if (user.role === "driver" && !DRIVER_PATHS.test(path)) return bad("Your login is for truck receipts only.", 403);
-    const office = () => (isOffice(user) ? null : bad("Only office staff can do that.", 403));
+    // Classified routes were checked above; anything else marked office-only needs "See all jobs".
+    const office = () => (need || isOffice(user) ? null : bad("Only office staff can do that.", 403));
     const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
     let m;
 
@@ -201,6 +220,7 @@ export async function handleCrm(request, env, ctx) {
       if (method === "DELETE") return office() || (await env.CRM_DB.prepare("DELETE FROM crm_assistant_chats WHERE id = ? AND user_id = ?").bind(+m[1], user.id).run(), json({ ok: true }));
     }
     if (path === "/my" && method === "GET") return mySchedule(env, user, url);
+    if (path === "/my/dash" && method === "GET") return myDashboard(env, user);
 
     if (path === "/jobs" && method === "GET") return office() || listJobs(env, url);
     if (path === "/jobs" && method === "POST") return office() || createJob(request, env, user);
@@ -323,7 +343,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_categories ORDER BY active DESC, name"),
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
-    isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
+    can(user, "jobs_edit") ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
     q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
@@ -336,9 +356,9 @@ async function meta(env, user) {
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
-    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null,
-    stripe_enabled: stripeOn(env), qbo: isOffice(user) ? await qboSummary(env) : null,
-    unread_texts: isOffice(user) ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
+    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role,
+    stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") ? await qboSummary(env) : null,
+    unread_texts: isOffice(user) && can(user, "texts") ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
 }
 
@@ -380,9 +400,10 @@ async function home(env, user) {
 // One summary for the home page that opens the CRM, Permits and Inventory. Each part is
 // filled only for the apps this login can open, and a part that fails is left out.
 async function hub(env, user) {
-  const office = isOffice(user), crew = user.role === "crew", inspector = user.role === "inspector";
+  const office = isOffice(user), inspector = user.role === "inspector", crew = !office && !inspector && canUse(user);
   const today = nyNowString().slice(0, 10);
-  const out = { user: { name: user.name, role: user.role }, today, apps: { crm: office || crew, permits: office || inspector, inventory: office || crew, driver: office || crew || user.role === "driver" } };
+  const out = { user: { name: user.name, role: user.role }, today, perms: user.perms,
+    apps: { crm: office || crew, permits: office || inspector, inventory: office || user.role === "crew", driver: office || crew } };
   const safe = async (fn) => { try { return await fn(); } catch (e) { console.log("hub", String(e)); return null; } };
   if (office) {
     out.crm = await safe(async () => {
@@ -400,10 +421,11 @@ async function hub(env, user) {
     });
   } else if (crew) {
     out.crm = await safe(async () => {
-      const me = await myStaff(env, user);
-      if (!me) return { my_today: 0, linked: false };
-      const visits = await visitsBetween(env, today + " 00:00:00", today + " 23:59:59", me.id);
-      return { my_today: visits.length, next: visits.find((v) => !v.checked_out_at) || null, linked: true };
+      const d = await (await myDashboard(env, user)).json();
+      if (!d.me) return { my_today: 0, linked: false };
+      return { linked: true, my_today: d.summary.today, done_today: d.summary.done_today, week_ahead: d.summary.week_ahead,
+        next: d.summary.on_site || d.summary.next, on_site: !!d.summary.on_site, week: d.week,
+        upcoming: d.upcoming.filter((v) => !v.checked_out_at).slice(0, 4), activity: d.activity.slice(0, 5) };
     });
   }
   if (office || inspector) {
@@ -533,7 +555,7 @@ async function getJob(env, user, id) {
     } catch (e) { console.log("crm inventory lookup", String(e)); materials = { lists: [], pulls: [] }; }
   }
   let billing = null;
-  if (isOffice(user)) {
+  if (can(user, "billing") || can(user, "payments")) {
     const [items, payments] = await Promise.all([
       q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, i.cost, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
          FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
@@ -551,7 +573,8 @@ async function getJob(env, user, id) {
     if (pr) parcel = { address: pr.address, ...JSON.parse(pr.data), plan: pr.plan ? JSON.parse(pr.plan) : null, looked_up_at: pr.created_at };
   } catch (e) { console.log("crm parcel read", String(e)); }
   const sand = (await sandStatus(env, [id]).catch((e) => { console.log("sand status", String(e)); return {}; }))[id] || null;
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, sand, can_edit: isOffice(user) });
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, sand, can_edit: can(user, "jobs_edit"),
+    can: { edit: can(user, "jobs_edit"), schedule: can(user, "schedule"), billing: can(user, "billing"), payments: can(user, "payments"), texts: can(user, "texts"), all: isOffice(user) } });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -906,6 +929,49 @@ async function mySchedule(env, user, url) {
   const days = Math.min(14, intOrNull(url.searchParams.get("days")) || 1);
   const end = new Date(day + "T12:00:00Z"); end.setUTCDate(end.getUTCDate() + days - 1);
   return json({ me: { id: me.id, name: me.name }, day, visits: await visitsBetween(env, day + " 00:00:00", end.toISOString().slice(0, 10) + " 23:59:59", me.id) });
+}
+
+// A field login's own dashboard: today, the week ahead, this week's work and their recent activity.
+async function myDashboard(env, user) {
+  const me = await myStaff(env, user);
+  const today = nyNowString().slice(0, 10);
+  const add = (d, n) => { const x = new Date(d + "T12:00:00Z"); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
+  if (!me) return json({ me: null, note: "Your login isn't matched to your name on the schedule yet. Ask the office to link it (Staff app → your name → Access, or CRM → More → Staff)." });
+  const since = add(today, -14);
+  const q = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).all().then((r) => r.results).catch((e) => { console.log("my dash", String(e)); return []; });
+  const [upcoming, done, notes, files, receipts] = await Promise.all([
+    visitsBetween(env, today + " 00:00:00", add(today, 6) + " 23:59:59", me.id),
+    q(`SELECT v.id, v.job_id, v.kind, v.start_at, v.checked_in_at, v.checked_out_at, j.job_no, j.site_address, c.name AS customer
+       FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+       WHERE v.active = 1 AND v.staff_id = ? AND v.start_at >= ? AND v.start_at < ? ORDER BY v.start_at DESC LIMIT 60`, me.id, since + " 00:00:00", today + " 23:59:59"),
+    q(`SELECT n.id, n.job_id, n.body, n.created_at, j.job_no FROM crm_notes n LEFT JOIN crm_jobs j ON j.id = n.job_id
+       WHERE n.kind = 'note' AND n.author = ? AND n.created_at >= ? ORDER BY n.id DESC LIMIT 30`, user.name, since),
+    q(`SELECT f.id, f.job_id, f.name, f.mime, f.created_at, j.job_no FROM crm_files f LEFT JOIN crm_jobs j ON j.id = f.job_id
+       WHERE f.uploaded_by = ? AND f.created_at >= ? ORDER BY f.id DESC LIMIT 30`, user.name, since),
+    q(`SELECT id, kind, receipt_no, job_id, receipt_date, supplier_name, loads, material, created_at FROM crm_receipts
+       WHERE user_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 30`, user.id, since),
+  ]);
+  // Notes, files and receipts are stamped in UTC; check-ins in New York time. Put everything in New York time.
+  const ny = (utc) => { try { return new Date(String(utc).replace(" ", "T") + "Z").toLocaleString("sv-SE", { timeZone: TZ }).slice(0, 16); } catch { return utc; } };
+  const act = [];
+  for (const v of done) {
+    if (v.checked_out_at) act.push({ at: String(v.checked_out_at).slice(0, 16), type: "done", job_id: v.job_id, job_no: v.job_no, text: `Finished ${VISIT_KINDS[v.kind] && v.kind !== "job" ? VISIT_KINDS[v.kind].toLowerCase() : "job"} at ${v.customer || v.site_address || "#" + v.job_no}` });
+    else if (v.checked_in_at) act.push({ at: String(v.checked_in_at).slice(0, 16), type: "in", job_id: v.job_id, job_no: v.job_no, text: `Checked in at ${v.customer || v.site_address || "#" + v.job_no}` });
+  }
+  // A truck receipt also leaves a diary note and a PDF: show it once.
+  const rcpt = /^(pit|dump|pump-?out)?\s*receipt\b|\breceipt [\w-]+\.pdf$/i;
+  for (const n of notes) if (!rcpt.test(n.body)) act.push({ at: ny(n.created_at), type: "note", job_id: n.job_id, job_no: n.job_no, text: String(n.body).slice(0, 160) });
+  for (const f of files) if (!rcpt.test(f.name)) act.push({ at: ny(f.created_at), type: /^image\//.test(f.mime || "") ? "photo" : "file", job_id: f.job_id, job_no: f.job_no, text: f.name, file_id: f.id });
+  for (const r of receipts) act.push({ at: ny(r.created_at), type: "receipt", job_id: r.job_id, text: `${r.kind === "pump" ? "Pump-out" : r.kind === "dump" ? "Dump" : "Pit"} receipt #${r.receipt_no}${r.supplier_name ? " · " + r.supplier_name : ""}${r.loads ? ` · ${+r.loads} load${r.loads == 1 ? "" : "s"}` : ""}` });
+  act.sort((a, b) => b.at.localeCompare(a.at));
+  let week = null;
+  try { const R = periodRange(new URL("https://x/?period=week")); const { rows } = await computeStats(env, R, me.id); const r = rows[0] || {};
+    week = { from: R.from, to: R.to, jobs: r.jobs || 0, installs: r.installs || 0, service: r.service || 0, pumpouts: r.pumpouts || 0, loads: r.loads || 0, hours: r.hours || 0, completed: r.completed || 0 }; } catch (e) { console.log("my week", String(e)); }
+  const todays = upcoming.filter((v) => v.start_at.slice(0, 10) <= today);
+  return json({ me: { id: me.id, name: me.name, job_title: me.job_title || null, color: me.color || null }, today,
+    summary: { today: todays.length, done_today: todays.filter((v) => v.checked_out_at).length, on_site: todays.find((v) => v.checked_in_at && !v.checked_out_at) || null,
+      next: todays.find((v) => !v.checked_in_at) || upcoming.find((v) => v.start_at.slice(0, 10) > today) || null, week_ahead: upcoming.length },
+    upcoming, week, activity: act.slice(0, 40), perms: user.perms });
 }
 
 export const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", atu: "ATU maintenance", dump: "Dump truck" };

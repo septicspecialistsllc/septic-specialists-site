@@ -38,7 +38,9 @@
   const opts = (list, sel, blank) => (blank !== undefined ? `<option value="">${esc(blank)}</option>` : "") +
     list.map((o) => { const v = typeof o === "object" ? o.value ?? o.id : o; const l = typeof o === "object" ? o.label ?? o.name : stl(o);
       return `<option value="${esc(v)}"${String(v) === String(sel ?? "") ? " selected" : ""}>${esc(l)}</option>`; }).join("");
-  const isOffice = () => S.me && (S.me.role === "staff" || S.me.role === "admin");
+  // Permissions come with /meta: the role's bundle plus anything changed for this person.
+  const can = (k) => !!(S.meta && S.meta.perms ? S.meta.perms[k] : S.me && (S.me.role === "staff" || S.me.role === "admin"));
+  const isOffice = () => can("jobs_all");
   const isAdmin = () => S.me && S.me.role === "admin";
   const byId = (list, id) => (list || []).find((x) => x.id === Number(id));
   const staffName = (id) => (byId(S.meta.staff, id) || {}).name || "";
@@ -144,9 +146,9 @@
   /* ---------- shell ---------- */
   function shell(active, inner, { wide } = {}) {
     const office = isOffice();
-    const nav = office
-      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/tasks", "tasks", "Tasks", I.check], ["#/more", "more", "More", I.more]]
-      : [["#/", "home", "My jobs", I.jobs], ["#/tasks", "tasks", "Tasks", I.check], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]];
+    const nav = (office
+      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal, "schedule"], ["#/invoicing", "invoicing", "Invoicing", I.money, "billing"], ["#/texts", "texts", "Texts", I.sms, "texts"], ["#/customers", "customers", "Customers", I.people], ["#/tasks", "tasks", "Tasks", I.check], ["#/more", "more", "More", I.more]]
+      : [["#/", "home", "My day", I.home], ["#/dispatch", "dispatch", "Dispatch", I.cal, "schedule"], ["#/invoicing", "invoicing", "Invoicing", I.money, "billing"], ["#/tasks", "tasks", "Tasks", I.check], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]]).filter((n) => !n[4] || can(n[4]));
     const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts" && n[1] !== "tasks").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
@@ -248,20 +250,37 @@
   /* ---------- my jobs (installers / techs) ---------- */
   async function showMy() {
     $app.innerHTML = shell("home", loading());
-    const days = 7;
-    const d = await api(`/my?day=${today()}&days=${days}`);
-    if (!d.me) { $app.innerHTML = shell("home", `<div class="empty">${esc(d.note)}</div>`); return; }
+    const d = await api("/my/dash");
+    if (!d.me) { $app.innerHTML = shell("home", `<div class="pagehead"><h1>My day</h1></div><div class="empty">${esc(d.note)}</div>`); return; }
+    const sm = d.summary, w = d.week || {}, hr = new Date().getHours();
+    const kindTag = (v) => (v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${esc(vkLabel(v.kind))}</span> ` : "");
+    const btns = (v) => `<div class="btns"><a class="btn small dark" href="#/job/${v.job_id}">Open job</a>
+        ${v.site_address ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${mapLink(v.site_address)}">${I.pin} Directions</a>` : ""}
+        ${v.checked_out_at ? `<span class="pill st-completed">Done ${hm(v.checked_out_at)}</span>` : v.checked_in_at
+          ? `<button class="btn small primary" data-out="${v.id}">Check out</button><span class="pill st-work-order">On site since ${hm(v.checked_in_at)}</span>`
+          : `<button class="btn small primary" data-in="${v.id}">Check in</button>`}</div>`;
+    const focus = sm.on_site || sm.next;
+    const focusHtml = focus ? `<div class="card mfocus ${sm.on_site ? "onsite" : ""}"><div class="lbl">${sm.on_site ? "On site now" : focus.start_at.slice(0, 10) === d.today ? "Next job" : "Next job · " + esc(dayLabel(focus.start_at.slice(0, 10), { weekday: "long", month: "short", day: "numeric" }))}</div>
+        <div class="t">${hm(focus.start_at)}–${hm(focus.end_at)} · ${kindTag(focus)}#${esc(focus.job_no)} ${esc(focus.customer || "")}</div>
+        <div class="a">${esc(focus.site_address || "")}</div>${focus.description ? `<div class="mini">${esc(focus.description.slice(0, 220))}</div>` : ""}${focus.note ? `<div class="mini"><b>Note:</b> ${esc(focus.note)}</div>` : ""}
+        ${btns(focus)}</div>` : `<div class="card mfocus"><div class="lbl">Next job</div><div class="t">Nothing else booked for you this week.</div></div>`;
+    const tile = (n, l, href) => `<${href ? `a href="${href}"` : "div"} class="mtile"><b>${n ?? 0}</b><span>${l}</span></${href ? "a" : "div"}>`;
+    const tiles = `<div class="mtiles">${tile(`${sm.done_today}/${sm.today}`, "Done today")}${tile(sm.week_ahead, "Booked next 7 days")}
+      ${tile(w.jobs, "Jobs this week", "#/progress")}${w.pumpouts ? tile(w.pumpouts, "Pump-outs", "#/progress") : ""}${w.installs ? tile(w.installs, "Installs", "#/progress") : ""}${w.service ? tile(w.service, "Service calls", "#/progress") : ""}${w.loads ? tile(w.loads, "Loads hauled", "#/progress") : ""}${w.hours ? tile(Math.round(w.hours * 10) / 10, "Hours on site", "#/progress") : ""}</div>`;
     const byDay = {};
-    for (const v of d.visits) (byDay[v.start_at.slice(0, 10)] ||= []).push(v);
-    const daysHtml = Object.keys(byDay).sort().map((day) => `<h3 style="margin:16px 0 8px">${day === today() ? "Today" : esc(dayLabel(day, { weekday: "long", month: "short", day: "numeric" }))}</h3>
-      ${byDay[day].map((v) => `<div class="visit"><div class="when">${hm(v.start_at)}–${hm(v.end_at)} · #${esc(v.job_no)} ${esc(v.customer || "")}
-        <small>${esc(v.site_address || "")}</small><small>${esc((v.description || "").slice(0, 160))}</small></div>
-        <div class="btns"><a class="btn small dark" href="#/job/${v.job_id}">Open job</a>
-          ${v.site_address ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${mapLink(v.site_address)}">${I.pin} Directions</a>` : ""}
-          ${v.checked_out_at ? `<span class="pill st-completed">Done ${hm(v.checked_out_at)}</span>` : v.checked_in_at
-            ? `<button class="btn small primary" data-out="${v.id}">Check out</button><span class="pill st-work-order">On site since ${hm(v.checked_in_at)}</span>`
-            : `<button class="btn small primary" data-in="${v.id}">Check in</button>`}</div></div>`).join("")}`).join("");
-    $app.innerHTML = shell("home", `<div class="pagehead"><h1>My jobs</h1></div><div class="my">${daysHtml || `<div class="empty">Nothing booked for you in the next ${days} days.</div>`}</div>`);
+    for (const v of d.upcoming) (byDay[v.start_at.slice(0, 10)] ||= []).push(v);
+    const daysHtml = Object.keys(byDay).sort().map((day) => `<h3 class="mday">${day === d.today ? "Today" : esc(dayLabel(day, { weekday: "long", month: "short", day: "numeric" }))}<span class="count">${byDay[day].length}</span></h3>
+      ${byDay[day].map((v) => `<div class="visit"><div class="when">${hm(v.start_at)}–${hm(v.end_at)} · ${kindTag(v)}#${esc(v.job_no)} ${esc(v.customer || "")}
+        <small>${esc(v.site_address || "")}</small><small>${esc((v.description || "").slice(0, 160))}</small></div>${btns(v)}</div>`).join("")}`).join("");
+    const AIC = { done: "check", in: "pin", note: "edit", photo: "cam", file: "file", receipt: "money" };
+    const actHtml = d.activity.length ? d.activity.map((a) => `<${a.job_id ? `a href="#/job/${a.job_id}"` : "div"} class="mact"><span class="ic">${I[AIC[a.type]] || ""}</span>
+        <span class="bd"><span>${esc(a.text)}</span><small>${esc(dayLabel(a.at.slice(0, 10), { weekday: "short", month: "short", day: "numeric" }))} ${hm(a.at)}${a.job_no ? ` · job #${esc(a.job_no)}` : ""}</small></span></${a.job_id ? "a" : "div"}>`).join("")
+      : `<div class="none">Nothing in the last two weeks yet.</div>`;
+    $app.innerHTML = shell("home", `<div class="pagehead"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(String(d.me.name).split(" ")[0])}<small class="mini" style="display:block;font-weight:400">${esc(dayLabel(d.today, { weekday: "long", month: "long", day: "numeric" }))}${d.me.job_title ? " · " + esc(d.me.job_title) : ""}</small></h1></div>
+      <div class="mydash">${focusHtml}${tiles}
+        <div class="cols"><div><div class="card"><h3>My schedule<span class="count">${d.upcoming.length}</span></h3><div class="my">${daysHtml || `<div class="none">Nothing booked for you in the next 7 days.</div>`}</div></div></div>
+        <div><div class="card"><h3>My activity<span class="mini" style="font-weight:400;margin-left:6px">last 2 weeks</span></h3><div class="macts">${actHtml}</div>
+          <a class="btn small ghost" href="#/progress" style="margin-top:10px">${I.chart} My progress</a></div></div></div></div>`);
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true;
       try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); toast(b.dataset.in ? "Checked in" : "Checked out"); showMy(); }
@@ -369,7 +388,8 @@
   async function showJob(id) {
     $app.innerHTML = shell(isOffice() ? "jobs" : "home", loading());
     const d = await api(`/jobs/${id}`);
-    const j = d.job, edit = d.can_edit;
+    const j = d.job, edit = d.can_edit, J = d.can || { edit, schedule: edit, billing: edit, payments: edit, texts: true, all: edit }, sched = J.schedule;
+    S.jobCan = J;
     const cat = catOf(j.category_id), q = queueOf(j.queue_id);
     const active = new Set(d.badge_ids);
     const over = j.queue_until && j.queue_until < today();
@@ -399,12 +419,12 @@
     const vSorted = [...d.visits.filter((v) => v.end_at >= nowS).sort((a, b) => a.start_at.localeCompare(b.start_at)), ...d.visits.filter((v) => v.end_at < nowS).sort((a, b) => b.start_at.localeCompare(a.start_at))];
     const visitsHtml = d.visits.length ? vSorted.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
         <div class="when">${v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${esc(vkLabel(v.kind))}</span> ` : ""}${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
-        ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
-        ${!v.checked_out_at && (edit || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
+        ${sched ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
+        ${!v.checked_out_at && (sched || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
 
-    $app.innerHTML = shell(isOffice() ? "jobs" : "home", `<a class="back" href="${isOffice() ? "#/jobs" : "#/"}">${I.left} ${isOffice() ? "Jobs" : "My jobs"}</a>
+    $app.innerHTML = shell(isOffice() ? "jobs" : "home", `<a class="back" href="${isOffice() ? "#/jobs" : "#/"}">${I.left} ${isOffice() ? "Jobs" : "My day"}</a>
       <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener">${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
-        ${edit ? `<button class="btn ghost" data-edit>${I.edit} Edit</button><button class="btn primary" data-book>${I.plus} Schedule</button>` : ""}</div>
+        ${edit ? `<button class="btn ghost" data-edit>${I.edit} Edit</button>` : ""}${sched ? `<button class="btn primary" data-book>${I.plus} Schedule</button>` : ""}</div>
       ${edit ? `<div class="stsel"><label class="f" for="status">Status</label><select class="i ${stClass(j.status)}" id="status">${opts(S.meta.statuses, j.status)}</select></div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(stl(j.status))}</span></p>`}
       <div class="cols"><div>
         <div class="card"><h3>Job</h3>
@@ -414,19 +434,19 @@
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
-        <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
+        <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${sched ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
           ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}${(() => { const c = typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat; return (c.times ? ` · ${c.times} more` : "") + (c.confirm_days !== null && c.confirm_days !== undefined ? ` · confirms ${c.confirm_days} day${c.confirm_days == 1 ? "" : "s"} before` : ""); })()}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
-          ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
+          ${sched ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
         <div class="card fold" data-jtasks data-fold="tasks" data-fold-default="open"><h3>Tasks<span class="count" data-tcount></span>${edit ? `<button class="btn small ghost act" data-tadd>${I.plus} Task</button>` : ""}</h3><div data-tlist><div class="mini">Loading…</div></div></div>
-        <div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
+        ${J.texts ? "" : "<!--"}<div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
           <form class="chatin" data-chatform><div class="chatto"><label class="mini" for="chatto">To</label><select class="i" id="chatto" data-chatto></select><input class="i hidden" data-chatother type="tel" placeholder="(904) 555-1234"></div>
             <div class="chatrow"><textarea class="i" data-chatmsg rows="1" maxlength="1600" placeholder="Type a text…" aria-label="Text message"></textarea><button class="btn primary" type="submit">Send</button></div>
-            <div class="mini" data-chatnote></div></form></div>
+            <div class="mini" data-chatnote></div></form></div>${J.texts ? "" : "-->"}
         <div class="card diary fold" data-fold="diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
           <div class="composer">
             <div class="ctabs"><button class="on" data-ct="note">${I.edit} Note</button><label>${I.cam} Photo / file<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label>
-              ${edit ? `<button data-ct="email">${I.mail} Email</button>` : ""}<button data-ct="sms">${I.sms} Text</button><button data-ct="form">${I.file} Form</button></div>
+              ${edit && J.texts ? `<button data-ct="email">${I.mail} Email</button>` : ""}${J.texts ? `<button data-ct="sms">${I.sms} Text</button>` : ""}<button data-ct="form">${I.file} Form</button></div>
             <div class="addnote"><textarea class="i" id="note" placeholder="Add a note to the diary"></textarea><button class="btn dark" data-note>Add</button></div>
           </div>
           <div class="dfilter">${[["all", "All"], ["msg", "Texts & emails"], ["file", "Photos & files"], ["note", "Notes"]].map(([k, l]) => `<button class="chip ${k === "all" ? "on" : ""}" data-df="${k}">${l}</button>`).join("")}</div>
@@ -1626,27 +1646,27 @@
   /* ---------- invoice card on the job page ---------- */
   const taxName = (id) => { const t = byId(S.meta.tax_rates, id); return t ? `${t.rate}%` : "—"; };
   function invoiceCard(j, b) {
-    const t = b.totals;
+    const t = b.totals, JC = S.jobCan || {}, bill = JC.billing !== false, pay = JC.payments !== false;
     const state = j.paid ? `<span class="pill st-completed">Paid</span>` : j.invoice_sent ? `<span class="pill st-work-order">Invoiced ${esc(j.invoice_date || "")}</span>` : j.quote_sent ? `<span class="pill st-quote">Estimate sent</span>` : "";
     const appr = j.approved_at ? `<div class="apprline">✓ Estimate approved and signed by <b>${esc(j.approved_name)}</b> on ${esc(new Date(String(j.approved_at).replace(" ", "T") + "Z").toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}${j.approved_total !== null && Math.abs(j.approved_total - t.total) > 0.005 ? ` (was ${money(j.approved_total)}, now ${money(t.total)})` : ""}</div>` : "";
-    return `<div class="card inv"><h3>Estimate & invoice ${state}<span class="act" style="display:flex;gap:6px"><button class="btn small ghost" data-item-add>${I.plus} Line</button></span></h3>${appr}
+    return `<div class="card inv"><h3>Estimate & invoice ${state}<span class="act" style="display:flex;gap:6px">${bill ? `<button class="btn small ghost" data-item-add>${I.plus} Line</button>` : ""}</span></h3>${appr}
       ${b.items.length ? `<table class="t lines"><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr>
         ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
-        <tr class="click dep" data-deposit><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
-        ${b.payments.map((p) => `<tr data-pay="${p.id}" class="click"><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
+        <tr class="${bill ? "click " : ""}dep" ${bill ? "data-deposit" : ""} ${!bill && !t.deposit ? "hidden" : ""}><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
+        ${b.payments.map((p) => `<tr ${pay ? `data-pay="${p.id}" class="click"` : ""}><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
       <div class="invbtns">
-        <button class="btn small ghost" data-send="quote">Email estimate</button>
+        ${bill ? `<button class="btn small ghost" data-send="quote">Email estimate</button>
         <button class="btn small primary" data-send="invoice">Email invoice</button>
         <button class="btn small ghost" data-textdoc="quote">Text estimate</button>
-        <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>
-        ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>${t.deposit_due >= 0.5 ? "Take deposit" : "Card / bank payment"}</button>` : ""}
-        <button class="btn small ghost" data-pay-add>Record payment</button>
-        <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
-        <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>
+        <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>` : ""}
+        ${pay && S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>${t.deposit_due >= 0.5 ? "Take deposit" : "Card / bank payment"}</button>` : ""}
+        ${pay ? `<button class="btn small ghost" data-pay-add>Record payment</button>` : ""}
+        ${bill ? `<a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
+        <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>` : ""}
       </div>${qboOn() && j.status !== "Quote" ? qboLine(b.qbo, t) : ""}</div>`;
   }
   const qboOn = () => !!(S.meta.qbo && S.meta.qbo.connected);
@@ -1698,14 +1718,14 @@
   function wireInvoice(j, d, reload) {
     const b = d.billing;
     const card = $app.querySelector(".card.inv"); if (!card) return;
-    card.querySelector("[data-item-add]").addEventListener("click", () => itemSheet(j, null, reload));
-    card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload)));
+    { const ia = card.querySelector("[data-item-add]"); if (ia) ia.addEventListener("click", () => itemSheet(j, null, reload)); }
+    if ((S.jobCan || {}).billing !== false) card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload)));
     card.querySelectorAll("[data-pay]").forEach((r) => r.addEventListener("click", () => {
       const p = b.payments.find((x) => x.id === +r.dataset.pay);
       sheet("Remove payment?", `<p>${money(p.amount)} · ${esc(p.method || "")} · ${esc(p.paid_at)}${p.recorded_by ? ` · recorded by ${esc(p.recorded_by)}` : ""}</p>`, {
         submitLabel: "Remove payment", danger: true, submit: async () => { await api(`/payments/${p.id}`, { method: "DELETE" }); reload(); } });
     }));
-    card.querySelector("[data-deposit]").addEventListener("click", () => depositSheet(j, b, reload));
+    { const dp = card.querySelector("[data-deposit]"); if (dp) dp.addEventListener("click", () => depositSheet(j, b, reload)); }
     const pl = card.querySelector("[data-paylink]");
     if (pl) pl.addEventListener("click", () => payLinkSheet(j, d));
     const qb = card.querySelector("[data-qbo]");
@@ -1715,7 +1735,8 @@
       catch (e) { toast(e.message, 7000); }
       reload();
     });
-    card.querySelector("[data-pay-add]").addEventListener("click", () => sheet("Record payment", `
+    const pa = card.querySelector("[data-pay-add]");
+    if (pa) pa.addEventListener("click", () => sheet("Record payment", `
       <div class="grid2"><div><label class="f">Amount</label><input class="i" name="amount" inputmode="decimal" value="${b.totals.deposit_due >= 0.5 ? b.totals.deposit_due.toFixed(2) : b.totals.balance > 0 ? b.totals.balance.toFixed(2) : ""}" required></div>
         <div><label class="f">Date</label><input class="i" type="date" name="paid_at" value="${esc(today())}"></div></div>
       <label class="f">Method</label><select class="i" name="method">${opts(S.meta.pay_methods, "Check")}</select>
@@ -2974,19 +2995,20 @@
     $app.innerHTML = shell("more", `<div class="pagehead"><h1>More</h1></div>
       <div class="card more">
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
-        ${isOffice() ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
+        ${isOffice() && can("texts") ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
-        ${isOffice() ? `<a class="row" href="#/team"><span>Team<br><small>Work by day, week and month: installs, service calls, pump-outs, loads and revenue per person</small></span>›</a>` : `<a class="row" href="#/progress"><span>My progress<br><small>Your installs, service calls, pump-outs and loads by day, week and month</small></span>›</a>`}
-        ${isOffice() ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
-        ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
+        ${can("team") ? `<a class="row" href="#/team"><span>Team<br><small>Work by day, week and month: installs, service calls, pump-outs, loads and revenue per person</small></span>›</a>` : `<a class="row" href="#/progress"><span>My progress<br><small>Your installs, service calls, pump-outs and loads by day, week and month</small></span>›</a>`}
+        ${can("settings") ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
+        ${can("settings") ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         <a class="row" href="#/tasks"><span>Tasks & reminders<br><small>To-dos, reminders, repeating</small></span>›</a>
-        ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
+        ${can("settings") ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
-        ${isOffice() ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
+        ${can("settings") ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
-        <a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>
-        <a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>
+        ${isOffice() ? `<a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>` : ""}
+        ${S.me.role !== "driver" ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>` : ""}
+        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Pit runs, pump-outs and receipts</small></span>›</a>` : ""}
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
       </div>`);
     $app.querySelector("[data-logout]").addEventListener("click", async () => { await api("/auth/logout", { method: "POST", auth: true }).catch(() => {}); S.me = null; authScreen("login"); });
@@ -3094,25 +3116,25 @@
       if (p === "/") return await showHome();
       if (p === "/more") return showMore();
       if ((m = p.match(/^\/job\/(\d+)$/))) return await showJob(+m[1]);
+      if (p === "/tasks") return await showTasks(params);
+      if (p === "/progress") return showProgress();
+      if (p === "/dispatch" || p === "/schedule") { if (can("schedule")) return await showSchedule(params); location.hash = "#/"; return; }
+      if (p === "/invoicing") { if (can("billing")) return await showInvoicing(params); location.hash = "#/"; return; }
+      if (p === "/team" && can("team")) return showTeam();
+      if (p.startsWith("/team/") && can("team")) return showTeamMember(+p.split("/")[2]);
+      if (p === "/texts" && can("texts") && isOffice()) return await showTexts(params);
+      if (p === "/materials" && can("settings")) return await showMaterials();
+      if (p === "/wording" && can("settings")) return showWording();
+      if (p === "/forms" && can("settings")) return await showForms();
+      if (p === "/suppliers" && can("settings")) return await showSuppliers();
+      if ((m = p.match(/^\/form\/(\d+)$/)) && can("settings")) return await showFormSetup(+m[1]);
+      if (p === "/collections" && can("payments")) return await showCollections();
       if (!isOffice()) { location.hash = "#/"; return; }
       if (p === "/jobs") return await showJobs(params);
-      if (p === "/dispatch" || p === "/schedule") return await showSchedule(params);
-      if (p === "/tasks") return await showTasks(params);
-      if (p === "/invoicing") return await showInvoicing(params);
-      if (p === "/materials") return await showMaterials();
-      if (p === "/wording") return showWording();
-      if (p === "/texts") return await showTexts(params);
-      if (p === "/team" && isOffice()) return showTeam();
-      if (p.startsWith("/team/") && isOffice()) return showTeamMember(+p.split("/")[2]);
-      if (p === "/progress") return showProgress();
-      if (p === "/forms") return await showForms();
-      if (p === "/suppliers" && isOffice()) return await showSuppliers();
-      if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);
       if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/payments" && isAdmin()) return await showPayments(params);
       if (p === "/applicant" && isAdmin()) return showApplicant();
       if (p === "/customers") return await showCustomers();
-      if (p === "/collections" && isOffice()) return await showCollections();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
       if (p === "/staff") return showStaff();
       if (p === "/import" && isAdmin()) return await showImport();
@@ -3126,8 +3148,7 @@
       const st = await api("/auth/status", { auth: true });
       if (!st.user) return authScreen("login");
       S.me = st.user;
-      if (S.me.role === "driver") { location.replace("/driver/"); return; }
-      if (!["admin", "staff", "crew"].includes(S.me.role)) { $app.innerHTML = `<div class="auth"><div class="card"><h1>No CRM access</h1><p class="c">Your login is for Permit Progress only.</p><p style="text-align:center"><a href="/permits/">Open Permit Progress</a></p></div></div>`; return; }
+      if (!["admin", "staff", "crew", "driver"].includes(S.me.role)) { $app.innerHTML = `<div class="auth"><div class="card"><h1>No CRM access</h1><p class="c">Your login is for Permit Progress only.</p><p style="text-align:center"><a href="/permits/">Open Permit Progress</a></p></div></div>`; return; }
       await loadMeta();
       route();
       pollNotif();

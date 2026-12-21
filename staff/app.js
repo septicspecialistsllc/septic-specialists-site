@@ -594,7 +594,7 @@
   async function accessTab(d, el) {
     const a = await api(`/e/${d.user.id}/access`);
     if (d.user.role === "inspector") { el.innerHTML = `<div class="card"><p>Inspector logins are managed in Permits → More → Logins.</p></div>`; return; }
-    const self = d.user.id === S.me.user.id, ed = admin();
+    const self = d.user.id === S.me.user.id, ed = admin() || (manage() && a.role !== "admin" && !self);
     const roleApps = S.opts.role_apps;
     const appRows = (role) => S.opts.apps.map(({ key, label }) => {
       const can = (roleApps[role] || []).includes(key);
@@ -602,28 +602,44 @@
         <span><b>${esc(label)}</b><span class="mini"> ${can ? APP_NOTE[key](role) : "not part of this role"}</span></span></label>`;
     }).join("");
     el.innerHTML = `<div class="two"><div><div class="card"><h3>App access</h3><form id="af">
-        ${field("Role", `<select class="i" name="role" ${ed ? "" : "disabled"}>${opts(S.opts.roles, a.role)}</select>`)}
-        <p class="mini">The role sets what they can do inside each app. Untick an app to keep them out of it completely.</p>
+        ${field("Role (permission bundle)", `<select class="i" name="role" ${ed ? "" : "disabled"}>${opts(admin() ? S.opts.roles : S.opts.roles.filter((r) => r.value !== "admin"), a.role)}</select>`)}
+        <p class="mini">The role is a bundle of permissions. Change single permissions below for just this person. Untick an app to keep them out of it completely.</p>
         <div id="apps">${appRows(a.role)}</div>
         <div id="mgbox" class="${a.role === "staff" ? "" : "hidden"}"><label class="check"><input type="checkbox" name="manage" ${a.manage ? "checked" : ""} ${ed ? "" : "disabled"}> Can manage staff: see everyone's hours, pay stubs, records and training, and approve time off</label></div>
         <div id="fmbox" class="${a.role === "crew" || a.role === "driver" ? "" : "hidden"}"><label class="check"><input type="checkbox" name="fleet_manage" ${a.fleet_manage ? "checked" : ""} ${ed ? "" : "disabled"}> Can record maintenance and edit equipment in Fleet (e.g. your mechanic)</label></div>
         ${a.role === "admin" ? `<p class="mini">Admins always manage staff and logins.</p>` : ""}
         <label class="check"><input type="checkbox" name="active" ${a.active ? "checked" : ""} ${ed && !self ? "" : "disabled"}> Login turned on</label>
-        ${ed ? `<button class="btn primary" style="margin-top:10px">Save access</button>` : `<p class="note-info">Only an admin can change access.</p>`}</form></div></div>
+        <div id="permbox"></div>
+        ${ed ? `<button class="btn primary" style="margin-top:10px">Save access</button>` : `<p class="note-info">${a.role === "admin" ? "Only an admin can change an admin's access." : self ? "Ask an admin to change your own access." : "Only an admin or a staff manager can change access."}</p>`}</form></div></div>
       <div><div class="card"><h3>Login</h3><div class="kv"><span>Email</span><b>${esc(d.user.email)}</b><span>Created</span><b>${esc(fmtDT(d.user.created_at))}</b></div>
         ${ed ? `<button class="btn ghost small" id="inv" style="margin-top:12px">Email a set-password link</button><p class="mini">Sends a link (good for 7 days) so they can choose a password. Use it for new people or if they're locked out.</p>` : ""}</div></div></div>`;
     const f = document.getElementById("af");
-    f.role.onchange = () => { document.getElementById("apps").innerHTML = appRows(f.role.value); document.getElementById("mgbox").classList.toggle("hidden", f.role.value !== "staff"); document.getElementById("fmbox").classList.toggle("hidden", !["crew", "driver"].includes(f.role.value)); };
+    // CRM permissions: checkboxes start from the role's bundle; ones changed for this person are marked.
+    let perms = { ...a.perms };
+    const drawPerms = () => {
+      const role = f.role.value, base = a.bundles[role] || {};
+      const box = document.getElementById("permbox");
+      if (role === "admin") { box.innerHTML = `<h4 class="ph">CRM permissions</h4><p class="mini">Admins have every permission.</p>`; return; }
+      const changed = a.perm_list.filter((p) => !!perms[p.key] !== !!base[p.key]).length;
+      box.innerHTML = `<h4 class="ph">CRM permissions <span class="mini">${changed ? `${changed} changed from the ${esc((S.opts.roles.find((r) => r.value === role) || {}).label || role)} bundle` : "same as the role's bundle"}</span></h4>
+        ${a.perm_list.map((p) => `<label class="approw perm ${!!perms[p.key] !== !!base[p.key] ? "chg" : ""}"><input type="checkbox" data-perm="${p.key}" ${perms[p.key] ? "checked" : ""} ${ed ? "" : "disabled"}>
+          <span><b>${esc(p.label)}</b>${!!perms[p.key] !== !!base[p.key] ? ` <span class="chgtag">changed</span>` : ""}<span class="mini"> ${esc(p.note)}</span></span></label>`).join("")}
+        ${ed && changed ? `<button type="button" class="btn ghost small" data-preset style="margin-top:6px">Reset to the bundle</button>` : ""}`;
+      box.querySelectorAll("[data-perm]").forEach((c) => c.onchange = () => { perms[c.dataset.perm] = c.checked; drawPerms(); });
+      const r = box.querySelector("[data-preset]"); if (r) r.onclick = () => { perms = { ...base }; drawPerms(); };
+    };
+    drawPerms();
+    f.role.onchange = () => { perms = { ...(a.bundles[f.role.value] || {}) }; drawPerms(); document.getElementById("apps").innerHTML = appRows(f.role.value); document.getElementById("mgbox").classList.toggle("hidden", f.role.value !== "staff"); document.getElementById("fmbox").classList.toggle("hidden", !["crew", "driver"].includes(f.role.value)); };
     f.onsubmit = async (e) => {
       e.preventDefault();
       const apps = {}; S.opts.apps.forEach(({ key }) => { const c = f["app_" + key]; if (c && !c.disabled) apps[key] = c.checked; });
-      try { await api(`/e/${d.user.id}/access`, { method: "PATCH", body: { role: f.role.value, active: f.active.checked, manage: f.manage && f.manage.checked, fleet_manage: f.fleet_manage && f.fleet_manage.checked, apps } }); toast("Access saved"); reload(); } catch (x) { toast(x.message); }
+      try { await api(`/e/${d.user.id}/access`, { method: "PATCH", body: { role: f.role.value, active: f.active.checked, manage: f.manage && f.manage.checked, fleet_manage: f.fleet_manage && f.fleet_manage.checked, apps, perms } }); toast("Access saved"); reload(); } catch (x) { toast(x.message); }
     };
     const inv = document.getElementById("inv");
     if (inv) inv.onclick = async () => { try { await api(`/e/${d.user.id}/invite`, { method: "POST" }); toast("Link sent to " + d.user.email); } catch (x) { toast(x.message); } };
   }
   const APP_NOTE = {
-    crm: (r) => (r === "crew" ? "their own jobs, check in/out, notes and photos" : "jobs, dispatch, invoicing, customers"),
+    crm: (r) => (r === "crew" || r === "driver" ? "their own jobs, dashboard and activity (more with the permissions below)" : "jobs, dispatch, invoicing, customers (set below)"),
     permits: () => "permits, inspections and documents",
     inventory: (r) => (r === "crew" ? "pull materials for their jobs" : "stock, job lists and reorders"),
     driver: () => "sand pit and dump station receipts",

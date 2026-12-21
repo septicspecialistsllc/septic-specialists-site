@@ -23,6 +23,7 @@
  * The gate() below enforces it for /api/crm, /api/permits and /api/inventory.
  */
 import { currentUser, json, bad, clean, nn, validEmail, readJson, randomToken, sendMail, mailHtml, mailText } from "./permits.js";
+import { PERMS, BUNDLES, permsFor, permOverrides } from "./perms.js";
 
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
@@ -33,7 +34,7 @@ const ROLE_APPS = {
   admin: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
   staff: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
   crew: ["crm", "inventory", "driver", "fleet", "staff"],
-  driver: ["driver", "fleet", "staff"],
+  driver: ["crm", "driver", "fleet", "staff"],
   inspector: ["permits"],
 };
 const ROLES = [
@@ -388,7 +389,7 @@ export async function handleStaff(request, env, ctx) {
       if (sub === "" && method === "GET") return summary(env, C, emp);
       if (sub === "/profile" && method === "PATCH") return saveProfile(request, env, C, emp);
       if (sub === "/access" && method === "GET") return acc.manage ? getAccess(env, emp) : bad("Not allowed.", 403);
-      if (sub === "/access" && method === "PATCH") return acc.admin ? saveAccess(request, env, C, emp) : bad("Only an admin can change access.", 403);
+      if (sub === "/access" && method === "PATCH") return acc.manage ? saveAccess(request, env, C, emp) : bad("Only an admin or a staff manager can change access.", 403);
       if (sub === "/invite" && method === "POST") return acc.admin ? invite(env, C, emp) : bad("Only an admin can send invites.", 403);
       if (sub === "/timecard" && method === "GET") return timecard(env, C, emp, url);
       if (sub === "/jobs" && method === "GET") return jobs(env, emp);
@@ -634,13 +635,20 @@ async function crmStaffList(env) {
 
 async function getAccess(env, emp) {
   const a = accessFor(emp.user, emp.user.access);
-  return json({ role: emp.user.role, active: !!emp.user.active, apps: a.apps, manage: a.manage, fleet_manage: a.fleetManage, role_apps: ROLE_APPS[emp.user.role] || [] });
+  const perms = permsFor(emp.user.role, emp.user.access);
+  return json({ role: emp.user.role, active: !!emp.user.active, apps: a.apps, manage: a.manage, fleet_manage: a.fleetManage, role_apps: ROLE_APPS[emp.user.role] || [],
+    perms, custom: Object.keys(permOverrides(emp.user.role, perms)), perm_list: PERMS, bundles: BUNDLES });
 }
 async function saveAccess(request, env, C, emp) {
   const b = await readJson(request);
   const uid = emp.user.id;
   if (emp.user.role === "inspector") return bad("Inspector logins are managed in Permits → More → Logins.");
   const role = ROLE_APPS[b.role] && b.role !== "inspector" ? b.role : emp.user.role;
+  // Staff managers (not admins) can set anyone's access except an admin's or their own, and can't make admins.
+  if (!C.acc.admin) {
+    if (emp.user.role === "admin" || role === "admin") return bad("Only an admin can change an admin's access.", 403);
+    if (uid === C.user.id) return bad("Ask an admin to change your own access.", 403);
+  }
   const active = b.active === false ? 0 : 1;
   if (uid === C.user.id && (role !== "admin" || !active)) return bad("You can't remove your own admin access.");
   const allowed = ROLE_APPS[role] || [];
@@ -651,6 +659,11 @@ async function saveAccess(request, env, C, emp) {
   if (Object.keys(off).length) access.apps = off;
   if (role === "staff" && b.manage === true) access.manage = true;
   if ((role === "crew" || role === "driver") && b.fleet_manage === true) access.fleet_manage = true;
+  // CRM permissions: the role's bundle plus this person's own changes (only the differences are kept).
+  // No perms sent: keep their changes if the role stayed the same, start from the new bundle if it changed.
+  const prev = (() => { try { return JSON.parse(emp.user.access || "{}").perms || {}; } catch { return {}; } })();
+  const po = b.perms && typeof b.perms === "object" ? permOverrides(role, b.perms) : role === emp.user.role ? permOverrides(role, { ...BUNDLES[role], ...prev }) : {};
+  if (Object.keys(po).length) access.perms = po;
   const raw = Object.keys(access).length ? JSON.stringify(access) : null;
   await env.DB.prepare("UPDATE users SET role = ?, active = ?, access = ? WHERE id = ?").bind(role, active, raw, uid).run();
   if (!active) await env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(uid).run();
