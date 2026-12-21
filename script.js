@@ -24,9 +24,9 @@ var checks=document.querySelectorAll('#p-signs input');
 function signs(){var s=0;checks.forEach(function(c){if(c.checked)s+=+c.dataset.w});
   var el=document.getElementById('signs-result');if(!el)return;
   if(s===0){el.innerHTML='<b>Check anything you\'ve noticed</b>We\'ll tell you how urgent it sounds.';}
-  else if(s<4){el.innerHTML='<b>Worth a look soon</b>Early signs like these are usually cheaper to fix now than later. <a href="tel:+19049800493"><strong>Call (904) 980-0493</strong></a>';}
-  else if(s<7){el.innerHTML='<b>Schedule service this week</b>Several signs point to a tank or drain field problem. <a href="tel:+19049800493"><strong>Call (904) 980-0493</strong></a>';}
-  else{el.innerHTML='<b>Call today</b>This sounds urgent. Limit water use and call us now. <a href="tel:+19049800493"><strong>(904) 980-0493</strong></a>';}}
+  else if(s<4){el.innerHTML='<b>Worth a look soon</b>Early signs like these are usually cheaper to fix now than later. <a href="tel:+19049990087"><strong>Call (904) 999-0087</strong></a>';}
+  else if(s<7){el.innerHTML='<b>Schedule service this week</b>Several signs point to a tank or drain field problem. <a href="tel:+19049990087"><strong>Call (904) 999-0087</strong></a>';}
+  else{el.innerHTML='<b>Call today</b>This sounds urgent. Limit water use and call us now. <a href="tel:+19049990087"><strong>(904) 999-0087</strong></a>';}}
 checks.forEach(function(c){c.addEventListener('change',signs)});signs();
 
 /* ---------- tracking (only runs when IDs are set in config.js) ---------- */
@@ -39,7 +39,7 @@ if(tagId){
   gtag('js',new Date());
   if(C.ga4Id)gtag('config',C.ga4Id);
   if(C.adsId)gtag('config',C.adsId);
-  if(C.adsId&&C.adsWebsiteCallLabel)gtag('config',C.adsId+'/'+C.adsWebsiteCallLabel,{phone_conversion_number:'(904) 980-0493'});
+  if(C.adsId&&C.adsWebsiteCallLabel)gtag('config',C.adsId+'/'+C.adsWebsiteCallLabel,{phone_conversion_number:'(904) 999-0087'});
 }
 document.addEventListener('click',function(e){
   var a=e.target.closest('a[href^="tel:"],a[href^="sms:"]');if(!a||!tagId)return;
@@ -76,8 +76,8 @@ function smsFallback(d){
   // lead delivery not set up yet: open a pre-filled text message instead
   var msg='Service request from '+d.get('name')+' ('+d.get('phone')+(d.get('email')?', '+d.get('email'):'')+')\nService: '+d.get('service')+'\nAddress/town: '+d.get('town')+'\n'+d.get('message');
   var note=document.getElementById('cf-note');
-  note.innerHTML='Online requests are not connected yet. Please <a href="tel:+19049800493"><b>call</b></a> or <a href="sms:+19049800493"><b>text</b></a> us at (904) 980-0493.';
+  note.innerHTML='Online requests are not connected yet. Please <a href="tel:+19049990087"><b>call</b></a> or <a href="sms:+19049990087"><b>text</b></a> us at (904) 999-0087.';
   note.hidden=false;
   // only phones can open a text message
-  if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent))window.location.href='sms:+19049800493?&body='+encodeURIComponent(msg);
+  if(/Android|iPhone|iPad|iPod/i.test(navigator.userAgent))window.location.href='sms:+19049990087?&body='+encodeURIComponent(msg);
 }

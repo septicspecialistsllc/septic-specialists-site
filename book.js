@@ -9,7 +9,7 @@
 
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function showErr(msg) { errBox.innerHTML = msg; errBox.hidden = false; }
-  var callMsg = 'Please call <a href="tel:+19049800493"><b>(904) 980-0493</b></a> and we\'ll get you scheduled.';
+  var callMsg = 'Please call <a href="tel:+19049990087"><b>(904) 999-0087</b></a> and we\'ll get you scheduled.';
 
   function loadSlots(keep) {
     slotsBox.innerHTML = '<p class="hint">Loading open times…</p>';
@@ -55,7 +55,7 @@
           var box = document.getElementById('booked');
           document.getElementById('booked-title').textContent = j.scheduled ? 'You\'re booked for ' + j.when + '.' : 'We got your request for ' + j.when + '.';
           if (!j.scheduled) box.querySelector('.eyebrow').textContent = 'Request received';
-          if (!j.scheduled) document.getElementById('booked-msg').innerHTML = esc(j.message || '') + ' Questions? Call <a href="tel:+19049800493">(904) 980-0493</a>.';
+          if (!j.scheduled) document.getElementById('booked-msg').innerHTML = esc(j.message || '') + ' Questions? Call <a href="tel:+19049990087">(904) 999-0087</a>.';
           box.hidden = false; box.focus(); box.scrollIntoView({ behavior: 'smooth', block: 'center' });
           if (typeof gtag === 'function') gtag('event', 'generate_lead', { form: 'pump_booking' });
           return;

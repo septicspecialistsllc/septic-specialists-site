@@ -169,11 +169,11 @@ function mailHtml(heading, rows, paragraphs = [], button) {
   <div style="border:1px solid #DDE5D3;border-top:0;padding:18px;border-radius:0 0 10px 10px">
   <h2 style="margin:0 0 12px;color:#1F3D0C;font-size:19px">${esc(heading)}</h2>${ps}
   <table style="border-collapse:collapse;margin:6px 0 10px">${tr}</table>${btn}
-  <p style="margin:16px 0 0;color:#5A6652;font-size:13px">Septic Specialists LLC · (904) 980-0493 · info@septicspecialistsllc.com</p></div></div>`;
+  <p style="margin:16px 0 0;color:#5A6652;font-size:13px">Septic Specialists LLC · (904) 999-0087 · info@septicspecialistsllc.com</p></div></div>`;
 }
 function mailText(heading, rows, paragraphs = [], button) {
   return [heading, "", ...paragraphs, "", ...rows.filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`),
-    button ? `\n${button.label}: ${button.href}` : "", "", "Septic Specialists LLC · (904) 980-0493"].join("\n");
+    button ? `\n${button.label}: ${button.href}` : "", "", "Septic Specialists LLC · (904) 999-0087"].join("\n");
 }
 
 /* ------------------------------------------------------------------ router */
@@ -588,7 +588,7 @@ async function inspectionEmail(env, origin, permit, insp, inspector, user, docs)
   const paras = [`Hi${inspector.name ? " " + inspector.name.replace(/\s*\(.*\)$/, "") : ""}, Septic Specialists is requesting a ${insp.kind.toLowerCase()} for the permit below.`];
   if (insp.request_notes) paras.push(`Notes: ${insp.request_notes}`);
   if (linked.length) paras.push("Documents:\n" + linked.map((d) => `${d.name}: ${d.external_url}`).join("\n"));
-  paras.push("Reply to this email to confirm a date, or call (904) 980-0493.");
+  paras.push("Reply to this email to confirm a date, or call (904) 999-0087.");
   const hasLogin = await env.DB.prepare("SELECT 1 FROM users WHERE inspector_id = ? AND active = 1").bind(inspector.id).first();
   const button = hasLogin ? { href: link, label: "Open in Permit Progress" } : null;
   if (hasLogin) paras.push("You can also log in to Permit Progress to schedule, record the result and upload your report.");

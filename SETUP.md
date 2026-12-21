@@ -5,7 +5,7 @@ The website's back end lives in `worker/index.js`. It does two things:
 - **`/api/lead`**: the free-estimate form on the Contact page.
 - **`/api/chat`**: the chat assistant (Claude Sonnet). It answers questions in English or Spanish, collects estimate requests, and suggests open times from ServiceM8.
 
-Every estimate request, from the form or the chat, goes to **every channel you've set up** below. A channel with no keys is skipped. If no channel is set up yet, the form falls back to opening a pre-filled text message to (904) 980-0493, and the chat tells visitors to call.
+Every estimate request, from the form or the chat, goes to **every channel you've set up** below. A channel with no keys is skipped. If no channel is set up yet, the form falls back to opening a pre-filled text message to (904) 999-0087, and the chat tells visitors to call.
 
 ## Where to enter keys
 

@@ -13,5 +13,5 @@ Linked policies: /privacy-policy#sms and /terms-conditions#sms (updated 2026-12-
 
 ### Suggested texts for the Twilio A2P 10DLC campaign registration
 - Opt-in confirmation: "Septic Specialists: You're signed up for texts about your service request/appointment. Msg frequency varies. Msg & data rates may apply. Reply HELP for help, STOP to cancel."
-- HELP reply: "Septic Specialists: For help call (904) 980-0493 (Mon–Fri 8am–5pm). Msg & data rates may apply. Reply STOP to cancel."
+- HELP reply: "Septic Specialists: For help call (904) 999-0087 (Mon–Fri 8am–5pm). Msg & data rates may apply. Reply STOP to cancel."
 - STOP reply: "Septic Specialists: You've been unsubscribed and won't receive more texts. Reply START to resubscribe."

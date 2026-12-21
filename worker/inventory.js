@@ -466,12 +466,12 @@ function orderEmail(dist, lines, notes, user) {
   <table style="border-collapse:collapse;width:100%;margin:6px 0 14px;font-size:14px"><thead><tr>${th("Qty", true)}${th("Unit")}${th("Part #")}${th("Item")}</tr></thead><tbody>${rows}</tbody></table>
   ${notes ? `<p style="margin:0 0 12px"><b>Notes:</b> ${esc(notes).replace(/\n/g, "<br>")}</p>` : ""}
   <p style="margin:0 0 12px">Please reply to confirm availability, price and when it will be ready or delivered.</p>
-  <p style="margin:0">Thank you,<br>${esc(user.name)}<br>Septic Specialists LLC<br>2615 Dawin Rd N, Jacksonville, FL 32207<br>(904) 980-0493 · ${esc(user.email)}</p>
+  <p style="margin:0">Thank you,<br>${esc(user.name)}<br>Septic Specialists LLC<br>2615 Dawin Rd N, Jacksonville, FL 32207<br>(904) 999-0087 · ${esc(user.email)}</p>
   </div></div>`;
   const text = [hi, "", `Septic Specialists would like to order the following${dist.account_no ? ` on account ${dist.account_no}` : ""}:`, "",
     ...lines.map((l) => `${fmt(l.qty)} ${l.unit}  ${l.dist_part_no ? "#" + l.dist_part_no + "  " : ""}${l.name}`), "",
     notes ? `Notes: ${notes}\n` : "", "Please reply to confirm availability, price and when it will be ready or delivered.", "",
-    "Thank you,", user.name, "Septic Specialists LLC", "2615 Dawin Rd N, Jacksonville, FL 32207", `(904) 980-0493 · ${user.email}`].join("\n");
+    "Thank you,", user.name, "Septic Specialists LLC", "2615 Dawin Rd N, Jacksonville, FL 32207", `(904) 999-0087 · ${user.email}`].join("\n");
   return { html, text };
 }
 

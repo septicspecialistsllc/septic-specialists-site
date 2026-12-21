@@ -27,7 +27,7 @@ import { handleFleet } from "./fleet.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
-const PHONE = "(904) 980-0493";
+const PHONE = "(904) 999-0087";
 // Wording shown next to the SMS checkbox; see SMS_CONSENT.md for the exact text of each version.
 const SMS_CONSENT_VERSION = "sms-consent-v1 (2026-12-17)";
 function smsConsentLine(data, request, where) {
@@ -312,7 +312,7 @@ function customerEmailHtml({ heading, intro, rows = [], outro = [] }) {
 ${rows.length ? `<table role="presentation" cellpadding="0" cellspacing="0" style="font-size:15px;margin:0 0 16px">${rowHtml}</table>` : ""}
 ${outro.map((p) => `<p style="margin:0 0 12px;font-size:15px;line-height:1.5;color:#1B2416">${escHtml(p)}</p>`).join("")}
 </td></tr>
-<tr><td style="padding:8px 24px 24px;font-size:14px;color:#5A6652;line-height:1.5">Questions or need to reschedule? Call <a href="tel:+19049800493" style="color:#1F3D0C;font-weight:700">${PHONE}</a> or just reply to this email.<br>Septic Specialists LLC · 2615 Dawin Rd N, Jacksonville, FL 32207</td></tr>
+<tr><td style="padding:8px 24px 24px;font-size:14px;color:#5A6652;line-height:1.5">Questions or need to reschedule? Call <a href="tel:+19049990087" style="color:#1F3D0C;font-weight:700">${PHONE}</a> or just reply to this email.<br>Septic Specialists LLC · 2615 Dawin Rd N, Jacksonville, FL 32207</td></tr>
 </table></td></tr></table></body></html>`;
 }
 function customerEmailText({ heading, intro, rows = [], outro = [] }) {

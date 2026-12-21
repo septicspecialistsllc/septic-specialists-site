@@ -1,7 +1,7 @@
 /* Septic Specialists – chat assistant widget (talks to /api/chat) */
 (function () {
   var KEY = "ss_chat_v1";
-  var PHONE = "(904) 980-0493";
+  var PHONE = "(904) 999-0087";
   var es = /^es\b/i.test(navigator.language || "");
   var GREETING = es
     ? "¡Hola! Soy el asistente de Septic Specialists. ¿En qué le puedo ayudar? Puedo programar un estimado gratis o responder preguntas sobre su sistema séptico."
@@ -23,13 +23,13 @@
       '<span>' + (es ? "Chatee con nosotros" : "Chat with us") + "</span></button>" +
     '<section class="ssc-panel" id="ssc-panel" role="dialog" aria-label="Chat with Septic Specialists" hidden>' +
       '<header><div><b>Septic Specialists</b><small>' + (es ? "Respondemos en inglés y español" : "Ask us anything · Hablamos Español") + "</small></div>" +
-      '<a class="ssc-call" href="tel:+19049800493" aria-label="Call ' + PHONE + '">📞</a>' +
+      '<a class="ssc-call" href="tel:+19049990087" aria-label="Call ' + PHONE + '">📞</a>' +
       '<button class="ssc-x" type="button" aria-label="Close chat">×</button></header>' +
       '<div class="ssc-log" aria-live="polite"></div>' +
       '<div class="ssc-chips"></div>' +
       '<form class="ssc-form"><input type="text" maxlength="1000" autocomplete="off" placeholder="' + (es ? "Escriba su mensaje…" : "Type your message…") + '" aria-label="Message">' +
       '<button type="submit" aria-label="Send">➤</button></form>' +
-      '<p class="ssc-foot">' + (es ? "Asistente con IA. Para emergencias llame al " : "AI assistant. For emergencies call ") + '<a href="tel:+19049800493">' + PHONE + "</a>.</p>" +
+      '<p class="ssc-foot">' + (es ? "Asistente con IA. Para emergencias llame al " : "AI assistant. For emergencies call ") + '<a href="tel:+19049990087">' + PHONE + "</a>.</p>" +
     "</section>";
   document.body.appendChild(root);
 
@@ -42,7 +42,7 @@
     var div = document.createElement("div");
     div.className = "ssc-msg " + (role === "user" ? "me" : "bot");
     // plain text only; make the phone number tappable
-    String(text).split(/(\(904\) 980-0493|\(904\) 999-0087)/).forEach(function (part) {
+    String(text).split(/(\(904\) 999-0087)/).forEach(function (part) {
       if (/^\(904\)/.test(part)) {
         var a = document.createElement("a");
         a.href = "tel:+1" + part.replace(/\D/g, "");

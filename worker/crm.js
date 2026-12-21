@@ -36,7 +36,7 @@ const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
 const MAX_FILE = 50 * 1024 * 1024;
 const PAY_METHODS = ["Card", "Check", "Cash", "ACH / Bank transfer", "Financing", "Other"];
-export const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 980-0493", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
+export const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 999-0087", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
 const PALETTE = ["#2E5A12", "#2F7FA8", "#A86A00", "#B4382B", "#6B4FA0", "#0E8A7A", "#C2551E", "#5A6652", "#8A6A3F", "#3D6FD1", "#9A3D7A", "#4D8B1F", "#1F6E5A", "#7A5C00", "#B0476A"];
 // Import order matters: later resources look up earlier ones by ServiceM8 uuid.
 const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "taxrate", "material", "company", "companycontact", "job", "jobcontact", "jobactivity", "jobmaterial", "jobpayment", "note", "attachment", "sms", "email"];
@@ -1324,7 +1324,7 @@ export async function syncChanges(env) {
 
 const DEFAULT_TERMS = {
   invoice: "Payment is due on receipt. Checks payable to Septic Specialists LLC. Thank you for your business!",
-  quote: "This estimate is good for 30 days. To accept, approve and sign it online below, reply to this email or call us at (904) 980-0493.",
+  quote: "This estimate is good for 30 days. To accept, approve and sign it online below, reply to this email or call us at (904) 999-0087.",
 };
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
