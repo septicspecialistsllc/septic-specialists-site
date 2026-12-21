@@ -189,7 +189,7 @@
     const owners = [...items.map(() => null), ...placed.map((P) => own.get(P) || null)];
     const res = [];
     for (const e of out) {
-      if (!(e.t === "line" && e.dim)) { res.push(e); continue; }
+      if (!(e.t === "line" && e.dim) || e.dim === "through") { res.push(e); continue; }
       let keep = [[0, 1]];
       cutters.forEach((C, ci) => {
         if (owners[ci] === e) return;
@@ -289,7 +289,7 @@
     const spanX = maxX - minX, spanY = maxY - Math.max(minY, 0);
 
     const out = []; // {t:"line",a,b,w,dash} {t:"text",p,s,size,angle,bold,anchor}
-    const line = (a, b, w = 1, dash, dim) => out.push({ t: "line", a, b, w, dash, dim: !!dim });
+    const line = (a, b, w = 1, dash, dim) => out.push({ t: "line", a, b, w, dash, dim: dim || false });
     const text = (p, s, size = 8, o = {}) => out.push({ t: "text", p, s: String(s), size, angle: o.angle || 0, bold: !!o.bold, anchor: o.anchor || "middle", mv: o.mv, blk: o.blk });
     const boxes = []; // item outlines on the page {x0,y0,x1,y1}: measurement lines break there and labels stay off them
     const blocks = {}; // item label blocks: id -> the item's box, so the label can move around it
@@ -427,7 +427,7 @@
         if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
           const a = pg(toSeptic.p), b = pg(toSeptic.q);
           if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
-            line(a, b, 0.6, [4, 2], true);
+            line(a, b, 0.6, [4, 2], "through"); // well / meter to septic: a straight run, allowed to cross things
             const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
             line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
             let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
