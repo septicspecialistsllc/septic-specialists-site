@@ -27,6 +27,8 @@ import {
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
+import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
+const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 import {
   stripeOn, publicPay, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
   qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
@@ -226,6 +228,8 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url, ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/send\/draft$/)) && method === "POST") return office() || draftDocMessage(request, env, user, +m[1]);
+    if (path === "/doc-preview" && method === "POST") return office() || docPreview(request, env, url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/doc\.pdf$/)) && method === "GET") return office() || jobDocPdf(env, +m[1], url);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
     if (path === "/property/directions" && method === "GET") return office() || directionsTo(env, url);
     if (path === "/signature" && method === "GET") return office() || getSignature(env);
@@ -286,7 +290,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     isOffice(user) ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
@@ -294,7 +298,7 @@ async function meta(env, user) {
   const logins = isAdmin(user) ? (await env.DB.prepare("SELECT id, name, email, role FROM users WHERE active = 1 ORDER BY name").all()).results : [];
   return json({
     statuses: STATUSES, staff, categories, badges, queues, templates, logins, tax_rates: taxRates, pay_methods: PAY_METHODS,
-    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, sms_notify_email: s.sms_notify_email || COMPANY.email,
+    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, doc_layout: parseLayout(s.doc_layout), sms_notify_email: s.sms_notify_email || COMPANY.email,
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
@@ -1058,6 +1062,7 @@ async function saveSettings(request, env, user) {
   }
   if ("sms_notify_email" in b) { const e = clean(b.sms_notify_email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); await setSetting(env, "sms_notify_email", e || null); }
   if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
+  if (b.doc_layout && typeof b.doc_layout === "object") await setSetting(env, "doc_layout", JSON.stringify(parseLayout(b.doc_layout)));
   return json({ ok: true });
 }
 
@@ -1322,6 +1327,18 @@ export async function syncChanges(env) {
 
 /* ------------------------------------------------------------------ invoicing */
 
+// How estimates and invoices look: which columns show, titles, logo, colour (More → Estimate & invoice layout).
+const COLS = ["item", "qty", "price", "tax", "amount"];
+function parseLayout(raw) {
+  let o = raw; if (typeof raw === "string") { try { o = JSON.parse(raw); } catch { o = {}; } }
+  o = o && typeof o === "object" ? o : {};
+  const one = (x, title) => {
+    x = x && typeof x === "object" ? x : {};
+    const cols = {}; for (const c of COLS) cols[c] = !(x.cols && x.cols[c] === false);
+    return { title: clean(x.title, 40) || title, cols, desc: x.desc !== false, subtotal: x.subtotal !== false };
+  };
+  return { logo: o.logo !== false, accent: /^#[0-9a-f]{6}$/i.test(o.accent || "") ? o.accent : "#8DC63F", contact: o.contact !== false, quote: one(o.quote, "Estimate"), invoice: one(o.invoice, "Invoice") };
+}
 const DEFAULT_TERMS = {
   invoice: "Payment is due on receipt. Checks payable to Septic Specialists LLC. Thank you for your business!",
   quote: "This estimate is good for 30 days. To accept, approve and sign it online below, reply to this email or call us at (904) 999-0087.",
@@ -1567,26 +1584,30 @@ export async function docData(env, jobId) {
     invoice: (await getSetting(env, "invoice_terms")) || DEFAULT_TERMS.invoice,
     quote: (await getSetting(env, "quote_terms")) || DEFAULT_TERMS.quote,
   };
-  return { ...d, customer, billing, terms };
+  return { ...d, customer, billing, terms, layout: parseLayout(await getSetting(env, "doc_layout")) };
 }
 
 function docHtml(d, type, origin, { forCustomer, payUrl, justPaid, sig, token } = {}) {
   const j = d.job, t = d.totals;
   const isQuote = type === "quote";
-  const title = isQuote ? "Estimate" : "Invoice";
+  const L = d.layout || parseLayout(null), LT = isQuote ? L.quote : L.invoice, C = LT.cols;
+  const title = LT.title;
   const billName = (d.customer && d.customer.name) || [d.billing.first, d.billing.last].filter(Boolean).join(" ") || "";
   const billAddr = j.billing_address || (d.customer && (d.customer.billing_address || d.customer.address)) || j.site_address || "";
   const dateStr = isQuote ? (j.quote_date || j.job_date || nyNowString().slice(0, 10)) : (j.invoice_date || j.completion_date || nyNowString().slice(0, 10));
-  const lines = d.items.length ? d.items.map((i) => `<tr><td>${esc(i.name)}${i.item_number ? `<div class="sm">${esc(i.item_number)}</div>` : ""}</td>
-      <td class="n">${esc(+Number(i.qty).toFixed(3))}</td><td class="n">${money(i.price)}</td><td class="n">${Number(i.tax_rate) ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")
-    : `<tr><td colspan="4">${esc(j.description || j.work_done || "Services")}</td><td class="n">${money(t.total)}</td></tr>`;
+  const ncol = COLS.filter((c) => C[c]).length;
+  const cell = { item: (i) => `<td>${esc(i.name)}${i.item_number ? `<div class="sm">${esc(i.item_number)}</div>` : ""}</td>`, qty: (i) => `<td class="n">${esc(+Number(i.qty).toFixed(3))}</td>`,
+    price: (i) => `<td class="n">${money(i.price)}</td>`, tax: (i) => `<td class="n">${Number(i.tax_rate) ? esc(i.tax_rate) + "%" : "—"}</td>`, amount: (i) => `<td class="n">${money(i.qty * i.price)}</td>` };
+  const head = { item: "<th>Description</th>", qty: '<th class="n">Qty</th>', price: '<th class="n">Price</th>', tax: '<th class="n">Tax</th>', amount: '<th class="n">Amount</th>' };
+  const lines = d.items.length ? d.items.map((i) => `<tr>${COLS.filter((c) => C[c]).map((c) => cell[c](i)).join("")}</tr>`).join("")
+    : `<tr><td colspan="${Math.max(1, ncol - (C.amount ? 1 : 0))}">${esc(j.description || j.work_done || "Services")}</td>${C.amount ? `<td class="n">${money(t.total)}</td>` : ""}</tr>`;
   const pays = !isQuote && d.payments.length ? d.payments.map((p) => `<tr><td>Payment ${esc(prettyDate(p.paid_at))}${p.method ? " · " + esc(p.method) : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("") : "";
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>${title} #${esc(j.job_no)} · ${esc(COMPANY.name)}</title><meta name="robots" content="noindex">
 <style>
 *{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;color:#1B2416;margin:0;background:#EEF2E8;font-size:14px;line-height:1.45}
 .page{max-width:820px;margin:24px auto;background:#fff;padding:40px 44px;border-radius:12px;box-shadow:0 10px 30px -18px rgba(31,61,12,.5)}
-.top{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;border-bottom:4px solid #8DC63F;padding-bottom:18px}
+.top{display:flex;justify-content:space-between;gap:20px;align-items:flex-start;border-bottom:4px solid ${L.accent};padding-bottom:18px}.coname{font-size:22px;font-weight:800;color:#1F3D0C}
 .top img{height:70px}.co{text-align:right;color:#5A6652;font-size:13px}.co b{color:#1F3D0C;font-size:15px}
 h1{font-size:30px;color:#1F3D0C;margin:22px 0 4px;letter-spacing:.02em}
 .meta{display:grid;grid-template-columns:1fr 1fr 1fr;gap:16px;margin:16px 0 22px}.meta div{font-size:13px}.meta .l{color:#5A6652;font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:3px}
@@ -1615,19 +1636,132 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 <div class="bar">${payUrl ? `<a class="pay" href="${esc(payUrl)}">Pay ${money(t.balance)} online</a>` : ""}<button onclick="window.print()">Print / Save as PDF</button></div>
 ${justPaid ? `<div class="thanks">Thank you! Your payment is going through. You'll get a receipt by email, and this page shows it as paid once it's recorded (bank payments take a few business days).</div>` : ""}
 <div class="page">
-<div class="top"><img src="${esc(origin)}/logo-300.png" alt="${esc(COMPANY.name)}"><div class="co"><b>${esc(COMPANY.name)}</b><br>${esc(COMPANY.phone)}<br>${esc(COMPANY.email)}<br>${esc(COMPANY.web)}</div></div>
+<div class="top">${L.logo ? `<img src="${esc(origin)}/logo-300.png" alt="${esc(COMPANY.name)}">` : `<div class="coname">${esc(COMPANY.name)}</div>`}<div class="co"><b>${esc(COMPANY.name)}</b><br>${esc(COMPANY.phone)}<br>${esc(COMPANY.email)}<br>${esc(COMPANY.web)}</div></div>
 <h1>${title} #${esc(j.job_no)}${!isQuote && t.total > 0 && t.balance <= 0.005 ? '<span class="paidstamp">PAID</span>' : ""}</h1>
-<div class="meta"><div><div class="l">${isQuote ? "Prepared for" : "Bill to"}</div><b>${esc(billName)}</b><br>${esc(billAddr)}${d.billing.email ? `<br>${esc(d.billing.email)}` : ""}</div>
+<div class="meta"><div><div class="l">${isQuote ? "Prepared for" : "Bill to"}</div><b>${esc(billName)}</b><br>${esc(billAddr)}${L.contact && d.billing.email ? `<br>${esc(d.billing.email)}` : ""}</div>
 <div><div class="l">Job address</div>${esc(j.site_address || "—")}</div>
 <div><div class="l">Date</div>${esc(prettyDate(dateStr))}${j.po_number ? `<div class="l" style="margin-top:8px">PO #</div>${esc(j.po_number)}` : ""}</div></div>
-${isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQuote && j.work_done ? `<p class="desc">${esc(j.work_done)}</p>` : ""}
-<table><thead><tr><th>Description</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr></thead><tbody>${lines}</tbody></table>
-<table class="tot"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
+${!LT.desc ? "" : isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQuote && j.work_done ? `<p class="desc">${esc(j.work_done)}</p>` : ""}
+${ncol ? `<table><thead><tr>${COLS.filter((c) => C[c]).map((c) => head[c]).join("")}</tr></thead><tbody>${lines}</tbody></table>` : ""}
+<table class="tot">${LT.subtotal ? `<tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>` : ""}${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
 <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
 ${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div></div>` : ""}
 <div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
 ${isQuote ? approvalHtml(d, { forCustomer, sig, token }) : ""}
 </div></body></html>`;
+}
+
+// Live preview for the layout settings: a recent job with line items, drawn with the unsaved layout.
+async function docPreview(request, env, url) {
+  const b = (await readJson(request)) || {};
+  const type = b.type === "quote" ? "quote" : "invoice";
+  const pick = await env.CRM_DB.prepare(`SELECT j.id FROM crm_jobs j WHERE j.active = 1 AND EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1)
+    ORDER BY (SELECT COUNT(*) FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1) >= 2 DESC, j.updated_at DESC LIMIT 1`).first();
+  if (!pick) return new Response("<p style='font:15px sans-serif;padding:20px'>Add line items to a job to see a preview.</p>", { headers: { "Content-Type": "text/html; charset=utf-8" } });
+  const d = await docData(env, pick.id);
+  d.layout = parseLayout(b.layout);
+  if (typeof b.terms === "string") d.terms = { ...d.terms, [type]: b.terms };
+  return new Response(docHtml(d, type, url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+/* ---------- PDF copy of an estimate / invoice (same layout settings) ---------- */
+async function docPdf(env, d, type, origin, sigDataUrl) {
+  const L = d.layout || parseLayout(null), LT = type === "quote" ? L.quote : L.invoice, C = LT.cols, j = d.job, t = d.totals;
+  const doc = await PDFLib.PDFDocument.create();
+  const font = await doc.embedFont(PDFLib.StandardFonts.Helvetica), bold = await doc.embedFont(PDFLib.StandardFonts.HelveticaBold);
+  const hex = (h) => PDFLib.rgb(parseInt(h.slice(1, 3), 16) / 255, parseInt(h.slice(3, 5), 16) / 255, parseInt(h.slice(5, 7), 16) / 255);
+  const ink = hex("#1B2416"), green = hex("#1F3D0C"), grey = hex("#5A6652"), accent = hex(L.accent), line = hex("#DDE5D3");
+  const W = 612, H = 792, M = 44;
+  const clean2 = (s) => String(s ?? "").replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/[·•]/g, "-").replace(/[^\x20-\x7E\xA0-\xFF\n]/g, "");
+  const wrap = (s, f, size, width) => {
+    const out = [];
+    for (const para of clean2(s).split("\n")) {
+      let cur = "";
+      for (const w of para.split(/\s+/)) { const tr = cur ? cur + " " + w : w; if (f.widthOfTextAtSize(tr, size) > width && cur) { out.push(cur); cur = w; } else cur = tr; }
+      out.push(cur);
+    }
+    return out;
+  };
+  let page = doc.addPage([W, H]), y = H - M;
+  const T = (s, x, yy, size = 10, f = font, color = ink, align = "left") => { const str = clean2(s); const w = f.widthOfTextAtSize(str, size); page.drawText(str, { x: align === "right" ? x - w : x, y: yy, size, font: f, color }); };
+  const need = (h) => { if (y - h < M + 20) { page = doc.addPage([W, H]); y = H - M; } };
+  // Header
+  let logoDrawn = false;
+  if (L.logo && env.ASSETS) {
+    try { const res = await env.ASSETS.fetch(new Request(origin + "/logo-300.png")); if (res.ok) { const img = await doc.embedPng(await res.arrayBuffer()); const h = 56, w = (img.width / img.height) * h; page.drawImage(img, { x: M, y: y - h, width: w, height: h }); logoDrawn = true; } } catch {}
+  }
+  if (!logoDrawn) T(COMPANY.name, M, y - 22, 18, bold, green);
+  T(COMPANY.name, W - M, y - 10, 11, bold, green, "right"); T(COMPANY.phone, W - M, y - 24, 9, font, grey, "right"); T(COMPANY.email, W - M, y - 36, 9, font, grey, "right"); T(COMPANY.web, W - M, y - 48, 9, font, grey, "right");
+  y -= 66; page.drawRectangle({ x: M, y, width: W - 2 * M, height: 3, color: accent }); y -= 34;
+  T(`${LT.title} #${j.job_no}`, M, y, 22, bold, green); y -= 26;
+  // Who / where / when
+  const billName = (d.customer && d.customer.name) || [d.billing.first, d.billing.last].filter(Boolean).join(" ") || "";
+  const billAddr = j.billing_address || (d.customer && (d.customer.billing_address || d.customer.address)) || j.site_address || "";
+  const dateStr = type === "quote" ? (j.quote_date || j.job_date || nyNowString().slice(0, 10)) : (j.invoice_date || j.completion_date || nyNowString().slice(0, 10));
+  const colW = (W - 2 * M) / 3, metas = [[type === "quote" ? "PREPARED FOR" : "BILL TO", [billName, billAddr, L.contact ? d.billing.email || "" : ""]], ["JOB ADDRESS", [j.site_address || "-"]], ["DATE", [prettyDate(dateStr), j.po_number ? "PO # " + j.po_number : ""]]];
+  let lowest = y;
+  metas.forEach(([lab, vals], k) => {
+    let yy = y; T(lab, M + k * colW, yy, 7.5, bold, grey); yy -= 13;
+    vals.filter(Boolean).forEach((v, vi) => wrap(v, vi === 0 && k === 0 ? bold : font, 9.5, colW - 10).forEach((l) => { T(l, M + k * colW, yy, 9.5, vi === 0 && k === 0 ? bold : font); yy -= 12; }));
+    lowest = Math.min(lowest, yy);
+  });
+  y = lowest - 10;
+  const desc = LT.desc ? (type === "quote" ? j.description : j.work_done) : "";
+  if (desc) { for (const l of wrap(desc, font, 9.5, W - 2 * M)) { need(14); T(l, M, y, 9.5, font, hex("#3d4a35")); y -= 12.5; } y -= 8; }
+  // Line items
+  const cols = COLS.filter((c) => C[c]);
+  if (cols.length) {
+    const nums = cols.filter((c) => c !== "item"), numW = 70, itemW = W - 2 * M - nums.length * numW;
+    const xOf = (c) => c === "item" ? M : M + itemW + nums.indexOf(c) * numW + numW; // right edge for numbers
+    const headRow = () => { need(24); cols.forEach((c) => c === "item" ? T("DESCRIPTION", M + 4, y, 7.5, bold, grey) : T(c.toUpperCase(), xOf(c) - 4, y, 7.5, bold, grey, "right")); y -= 6; page.drawRectangle({ x: M, y, width: W - 2 * M, height: 1.5, color: line }); y -= 14; };
+    headRow();
+    const rows = d.items.length ? d.items : [{ name: j.description || j.work_done || "Services", qty: 1, price: t.total, tax_rate: 0 }];
+    for (const i of rows) {
+      const nameLines = C.item ? wrap(i.name, font, 9.5, itemW - 10) : [""];
+      if (y - nameLines.length * 12 < M + 30) { page = doc.addPage([W, H]); y = H - M; headRow(); }
+      const vals = { qty: String(+Number(i.qty).toFixed(3)), price: money(i.price), tax: Number(i.tax_rate) ? i.tax_rate + "%" : "-", amount: money(i.qty * i.price) };
+      nameLines.forEach((l, k) => T(l, M + 4, y - k * 12, 9.5));
+      nums.forEach((c) => T(vals[c], xOf(c) - 4, y, 9.5, font, ink, "right"));
+      y -= nameLines.length * 12 + 6; page.drawRectangle({ x: M, y: y + 2, width: W - 2 * M, height: 0.6, color: line }); y -= 8;
+    }
+  }
+  // Totals
+  const tot = []; if (LT.subtotal) tot.push(["Subtotal", money(t.subtotal)]); if (t.tax) tot.push(["Tax", money(t.tax)]);
+  need(90); y -= 4;
+  for (const [a, b] of tot) { T(a, W - M - 220, y, 10); T(b, W - M - 4, y, 10, font, ink, "right"); y -= 15; }
+  page.drawRectangle({ x: W - M - 224, y: y + 9, width: 224, height: 1.5, color: green }); y -= 6;
+  T("Total", W - M - 220, y, 13, bold, green); T(money(t.total), W - M - 4, y, 13, bold, green, "right"); y -= 18;
+  if (type !== "quote" && d.payments.length) {
+    for (const p of d.payments) { T(`Payment ${prettyDate(p.paid_at)}${p.method ? " - " + p.method : ""}`, W - M - 220, y, 9.5); T("-" + money(p.amount), W - M - 4, y, 9.5, font, ink, "right"); y -= 14; }
+    T("Balance due", W - M - 220, y, 12, bold); T(money(Math.max(0, t.balance)), W - M - 4, y, 12, bold, ink, "right"); y -= 18;
+  }
+  // Terms
+  const terms = wrap(type === "quote" ? d.terms.quote : d.terms.invoice, font, 9, W - 2 * M - 24);
+  need(terms.length * 11.5 + 30); y -= 10;
+  page.drawRectangle({ x: M, y: y - terms.length * 11.5 - 8, width: W - 2 * M, height: terms.length * 11.5 + 18, color: hex("#F6F8F2") });
+  terms.forEach((l) => { T(l, M + 12, y, 9, font, hex("#3d4a35")); y -= 11.5; }); y -= 22;
+  // Approval
+  if (type === "quote" && j.approved_at) {
+    need(146);
+    const when = new Date(String(j.approved_at).replace(" ", "T") + "Z").toLocaleString("en-US", { timeZone: TZ, month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+    page.drawRectangle({ x: M, y: y - 124, width: W - 2 * M, height: 138, borderColor: green, borderWidth: 1.5 });
+    T("APPROVED", M + 14, y - 4, 8, bold, grey); y -= 20;
+    wrap(`${j.approved_name} approved and signed this estimate on ${when}${j.approved_total !== null && j.approved_total !== undefined ? ` (total ${money(j.approved_total)})` : ""}.`, font, 10, W - 2 * M - 28).forEach((l) => { T(l, M + 14, y, 10); y -= 13; });
+    if (sigDataUrl) {
+      try { const img = await doc.embedPng(Uint8Array.from(atob(sigDataUrl.split(",")[1]), (c) => c.charCodeAt(0))); const h = 54, w = Math.min(260, (img.width / img.height) * h); page.drawImage(img, { x: M + 14, y: y - h, width: w, height: h }); } catch {}
+    }
+    page.drawRectangle({ x: M + 14, y: y - 58, width: 260, height: 0.8, color: ink });
+    T("Signature", M + 14, y - 70, 7.5, font, grey);
+  }
+  doc.setTitle(`${LT.title} #${j.job_no} - ${COMPANY.name}`); doc.setAuthor(COMPANY.name);
+  return doc.save();
+}
+
+async function jobDocPdf(env, jobId, url) {
+  const d = await docData(env, jobId); if (!d) return bad("Job not found.", 404);
+  const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
+  const bytes = await docPdf(env, d, type, url.origin, await approvalSig(env, d.job));
+  return new Response(bytes, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${type === "quote" ? "Estimate" : "Invoice"}-${d.job.job_no}.pdf"`, "Cache-Control": "no-store" } });
 }
 
 // Estimate approval: the signed block, or (for the customer) the sign-and-approve form.
@@ -1790,19 +1924,29 @@ async function approveEstimate(request, env, token, url, ctx) {
   if (env.CRM_FILES) {
     key = `job-${j.id}/estimate-approval-${Date.now()}.png`;
     await env.CRM_FILES.put(key, bytes, { httpMetadata: { contentType: "image/png" } });
-    await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(j.id, safeName(`Estimate ${j.job_no} signature - ${name}.png`), key, "image/png", bytes.length, `${name} (customer, online)`).run();
   }
   await env.CRM_DB.prepare("UPDATE crm_jobs SET approved_at = ?, approved_name = ?, approved_sig_key = ?, approved_ip = ?, approved_total = ?, updated_at = datetime('now') WHERE id = ?")
     .bind(now, name, key, ip, d.totals.total, j.id).run();
   const bot = { name: `${name} (customer)` };
+  // Keep a signed copy of the estimate (PDF) on the job, so it shows in the diary.
+  let pdfName = null;
+  if (env.CRM_FILES) {
+    try {
+      const d2 = await docData(env, j.id);
+      const pdf = await docPdf(env, d2, "quote", url.origin, `data:image/png;base64,${m[1]}`);
+      pdfName = safeName(`Estimate ${j.job_no} - signed by ${name}.pdf`);
+      const pkey = `job-${j.id}/${Date.now()}-signed-estimate.pdf`;
+      await env.CRM_FILES.put(pkey, pdf, { httpMetadata: { contentType: "application/pdf" } });
+      await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)").bind(j.id, pdfName, pkey, "application/pdf", pdf.length, `${name} (customer, online)`).run();
+    } catch (e) { console.log("signed estimate pdf", String(e)); }
+  }
   let moved = false;
   if (j.status === "Quote") {
     await env.CRM_DB.prepare("UPDATE crm_jobs SET status = 'Work Order', work_order_date = ifnull(work_order_date, ?) WHERE id = ?").bind(nyNowString().slice(0, 10), j.id).run();
     if (j.sm8_uuid) ctx.waitUntil(pushSM8(env, "POST", `job/${j.sm8_uuid}.json`, { status: "Work Order" }).catch(() => {}));
     moved = true;
   }
-  const text = `Estimate approved online and signed by ${name} (${money(d.totals.total)}).${moved ? " Job moved to Work Order." : ""}`;
+  const text = `Estimate approved online and signed by ${name} (${money(d.totals.total)}).${moved ? " Job moved to Work Order." : ""}${pdfName ? ` Signed copy saved: ${pdfName}` : ""}`;
   await systemNote(env, j.id, bot, text);
   ctx.waitUntil(sm8DiaryNote(env, j.id, text).catch(() => {}));
   // Let the office know, and send the customer a confirmation.

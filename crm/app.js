@@ -1427,6 +1427,7 @@
         ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>Card / bank payment</button>` : ""}
         <button class="btn small ghost" data-pay-add>Record payment</button>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
+        <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>
       </div>${qboOn() && j.status !== "Quote" ? qboLine(b.qbo, t) : ""}</div>`;
   }
   const qboOn = () => !!(S.meta.qbo && S.meta.qbo.connected);
@@ -1712,13 +1713,58 @@
   }
 
   function showWording() {
-    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Estimate & invoice wording</h1></div>
-      <form class="card" id="wf"><label class="f" style="margin-top:0">Printed at the bottom of every invoice</label><textarea class="i" name="invoice_terms" rows="4">${esc(S.meta.invoice_terms)}</textarea>
-        <label class="f">Printed at the bottom of every quote</label><textarea class="i" name="quote_terms" rows="4">${esc(S.meta.quote_terms)}</textarea>
-        <div style="margin-top:14px"><button class="btn primary">Save</button></div></form>`);
-    document.getElementById("wf").addEventListener("submit", async (e) => {
+    const L0 = JSON.parse(JSON.stringify(S.meta.doc_layout || {}));
+    const L = { logo: L0.logo !== false, accent: L0.accent || "#8DC63F", contact: L0.contact !== false,
+      quote: L0.quote || { title: "Estimate", cols: { item: true, qty: true, price: true, tax: true, amount: true }, desc: true, subtotal: true },
+      invoice: L0.invoice || { title: "Invoice", cols: { item: true, qty: true, price: true, tax: true, amount: true }, desc: true, subtotal: true } };
+    const terms = { quote: S.meta.quote_terms || "", invoice: S.meta.invoice_terms || "" };
+    let tab = "quote";
+    const COLS = [["item", "Item"], ["qty", "Qty"], ["price", "Price"], ["tax", "Tax"], ["amount", "Amount"]];
+    const ACCENTS = ["#8DC63F", "#1F3D0C", "#2B6CB0", "#B4382B", "#E0A100", "#444444"];
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Estimate & invoice layout</h1></div>
+      <div class="layoutgrid"><form class="card" id="wf">
+        <div class="seg" role="tablist"><button type="button" data-tab="quote" class="on">Estimates</button><button type="button" data-tab="invoice">Invoices</button></div>
+        <div data-pane></div>
+        <label class="f">For both</label>
+        <label class="check"><input type="checkbox" data-g="logo"> Show the logo at the top</label>
+        <label class="check"><input type="checkbox" data-g="contact"> Show the customer's email</label>
+        <label class="f">Accent colour</label><div class="swatches">${ACCENTS.map((c) => `<span class="swatch" data-acc="${c}" style="background:${c}" role="button" tabindex="0" aria-label="${c}"></span>`).join("")}</div>
+        <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary">Save</button><span class="mini" data-dirty></span></div>
+      </form>
+      <div class="card prevcard"><h3>Preview<span class="mini" style="margin-left:auto">a recent job, with these settings</span></h3><iframe data-prev title="Preview" sandbox="allow-same-origin"></iframe></div></div>`);
+    const form = document.getElementById("wf"), pane = form.querySelector("[data-pane]"), frame = $app.querySelector("[data-prev]");
+    let timer = null;
+    const preview = () => { clearTimeout(timer); timer = setTimeout(async () => {
+      try {
+        const res = await fetch("/api/crm/doc-preview", { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ type: tab, layout: L, terms: terms[tab] }) });
+        frame.srcdoc = await res.text();
+      } catch (e) { frame.srcdoc = `<p style="font:14px sans-serif;padding:16px">${esc(e.message)}</p>`; }
+    }, 250); };
+    const dirty = () => { form.querySelector("[data-dirty]").textContent = "Not saved yet"; preview(); };
+    const drawPane = () => {
+      const T = L[tab];
+      pane.innerHTML = `<label class="f">Title</label><input class="i" data-t="title" maxlength="40" value="${esc(T.title)}" placeholder="${tab === "quote" ? "Estimate" : "Invoice"}">
+        <label class="f">Columns</label><div class="colpick">${COLS.map(([k, l]) => `<label class="check"><input type="checkbox" data-col="${k}" ${T.cols[k] ? "checked" : ""}> ${l}</label>`).join("")}</div>
+        <p class="mini" style="margin-top:2px">Turn off Price and Amount to show a lump-sum ${tab === "quote" ? "estimate" : "invoice"} with just the total. Turn them all off to hide the item list.</p>
+        <label class="check"><input type="checkbox" data-t="desc" ${T.desc ? "checked" : ""}> Show the ${tab === "quote" ? "job description" : "work done"} above the items</label>
+        <label class="check"><input type="checkbox" data-t="subtotal" ${T.subtotal ? "checked" : ""}> Show the subtotal line</label>
+        <label class="f">Printed at the bottom of every ${tab === "quote" ? "estimate" : "invoice"}</label><textarea class="i" data-terms rows="4">${esc(terms[tab])}</textarea>`;
+      pane.querySelector("[data-t=title]").addEventListener("input", (e) => { T.title = e.target.value.trim() || (tab === "quote" ? "Estimate" : "Invoice"); dirty(); });
+      pane.querySelectorAll("[data-col]").forEach((c) => c.addEventListener("change", () => { T.cols[c.dataset.col] = c.checked; dirty(); }));
+      pane.querySelectorAll("input[type=checkbox][data-t]").forEach((c) => c.addEventListener("change", () => { T[c.dataset.t] = c.checked; dirty(); }));
+      pane.querySelector("[data-terms]").addEventListener("input", (e) => { terms[tab] = e.target.value; dirty(); });
+    };
+    form.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
+      tab = b.dataset.tab; form.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b)); drawPane(); preview();
+    }));
+    form.querySelectorAll("[data-g]").forEach((c) => { c.checked = !!L[c.dataset.g]; c.addEventListener("change", () => { L[c.dataset.g] = c.checked; dirty(); }); });
+    const markAcc = () => form.querySelectorAll("[data-acc]").forEach((s) => s.classList.toggle("on", s.dataset.acc === L.accent));
+    form.querySelectorAll("[data-acc]").forEach((s) => { const pick = () => { L.accent = s.dataset.acc; markAcc(); dirty(); }; s.addEventListener("click", pick); s.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); pick(); } }); });
+    markAcc(); drawPane(); preview();
+    form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); }
+      try { await api("/settings", { method: "PATCH", body: { doc_layout: L, quote_terms: terms.quote, invoice_terms: terms.invoice } }); await loadMeta(); form.querySelector("[data-dirty]").textContent = ""; toast("Saved"); }
+      catch (err) { toast(err.message); }
     });
   }
 
@@ -2486,7 +2532,7 @@
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
-        ${isOffice() ? `<a class="row" href="#/wording"><span>Estimate & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
+        ${isOffice() ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         <a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>
         <a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>

@@ -482,3 +482,7 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .attrow{display:flex;align-items:center;gap:10px;cursor:pointer;font-size:.9rem}.attrow img,.attrow .ic{width:40px;height:40px;object-fit:cover;border-radius:6px;flex:none;background:#eef2e8;display:flex;align-items:center;justify-content:center;font-size:.65rem;font-weight:800;color:#3d5a12}
 .attrow input{width:18px;height:18px;flex:none}.attrow span:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .apprline{background:#e7f4d6;border:1px solid #8DC63F;border-radius:8px;padding:6px 10px;margin:4px 0 10px;font-size:.88rem;color:#1F3D0C}
+
+.layoutgrid{display:grid;grid-template-columns:minmax(280px,420px) 1fr;gap:16px;align-items:start}@media (max-width:900px){.layoutgrid{grid-template-columns:1fr}}
+.layoutgrid .seg{margin-bottom:6px}.colpick{display:flex;flex-wrap:wrap;gap:4px 14px}
+.prevcard iframe{width:100%;height:min(78vh,900px);border:1px solid var(--line);border-radius:10px;background:#EEF2E8}.prevcard h3{display:flex;align-items:center}
