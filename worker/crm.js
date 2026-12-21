@@ -31,7 +31,7 @@ import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 import {
-  stripeOn, publicPay, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
+  stripeOn, publicPay, payQuote, payConfirm, surchargeLive, surchargeNotice, saveSurcharge, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
   qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
 } from "./payments.js";
 import { collectVoice, collectKey, collectStatus, statementPage, collectionsOverview, saveCollectSettings, saveCustomerCollect, customerCollect, collectNow } from "./collections.js";
@@ -139,6 +139,8 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/public/twilio/status" && method === "POST") return twilioStatus(request, env);
     // Online payments (Stripe) and the QuickBooks sign-in return (checked by its one-time state value).
     if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})$/)) && method === "GET") return publicPay(env, pm[1], url);
+    if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})\/quote$/)) && method === "POST") return payQuote(request, env, pm[1]);
+    if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})\/confirm$/)) && method === "POST") return payConfirm(request, env, pm[1], url, ctx);
     if (path === "/public/stripe/webhook" && method === "POST") return stripeWebhook(request, env, ctx);
     if (path === "/public/qbo/callback" && method === "GET") return qboCallback(env, url);
     // Payment reminder calls (Twilio voice) and the customer's "what you owe" page.
@@ -234,6 +236,7 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1], ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/paylink$/)) && method === "POST") return office() || payLink(env, +m[1], url, ensureToken);
     if ((m = path.match(/^\/jobs\/(\d+)\/qbo$/)) && method === "POST") return office() || qboSyncJob(env, +m[1]);
+    if (path === "/payments/surcharge" && method === "PUT") return admin() || saveSurcharge(request, env);
     if (path === "/payments/setup" && method === "GET") return admin() || paymentsSetup(env, url);
     if (path === "/qbo/connect" && method === "GET") return admin() || qboConnect(env, user, url);
     if (path === "/qbo/disconnect" && method === "POST") return admin() || qboDisconnect(env, user);
@@ -1679,7 +1682,7 @@ export async function docData(env, jobId) {
   return { ...d, customer, billing, terms, layout: parseLayout(await getSetting(env, "doc_layout")) };
 }
 
-function docHtml(d, type, origin, { forCustomer, payUrl, justPaid, sig, token } = {}) {
+function docHtml(d, type, origin, { forCustomer, payUrl, justPaid, sig, token, feeNote } = {}) {
   const j = d.job, t = d.totals;
   const isQuote = type === "quote";
   const L = d.layout || parseLayout(null), LT = isQuote ? L.quote : L.invoice, C = LT.cols;
@@ -1737,7 +1740,7 @@ ${!LT.desc ? "" : isQuote && j.description ? `<p class="desc">${esc(j.descriptio
 ${ncol ? `<table><thead><tr>${COLS.filter((c) => C[c]).map((c) => head[c]).join("")}</tr></thead><tbody>${lines}</tbody></table>` : ""}
 <table class="tot">${LT.subtotal ? `<tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>` : ""}${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
 <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
-${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div></div>` : ""}
+${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div>${feeNote ? `<div class="sm">${esc(feeNote)}</div>` : ""}</div>` : ""}
 <div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
 ${isQuote ? approvalHtml(d, { forCustomer, sig, token }) : ""}
 </div></body></html>`;
@@ -2013,7 +2016,8 @@ async function publicDoc(env, token, url) {
   const d = await docData(env, j.id);
   const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
   const payUrl = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}` : null;
-  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, justPaid: url.searchParams.get("paid") === "1", sig: await approvalSig(env, d.job), token }), {
+  const sc = payUrl ? await surchargeLive(env) : null;
+  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, feeNote: sc ? surchargeNotice(sc) : null, justPaid: url.searchParams.get("paid") === "1", sig: await approvalSig(env, d.job), token }), {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" },
   });
 }
@@ -2036,7 +2040,8 @@ async function sendDoc(request, env, user, jobId, url, ctx) {
     ? `Thanks for choosing Septic Specialists. Here's your estimate for the work we discussed. You can review it and approve it online with your signature.`
     : `Thank you for your business. Here's your invoice for the work we completed.`);
   const payOnline = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5;
-  const paras = [`Hi${name ? " " + name : ""},`, msg, ...(payOnline ? ["You can pay online by card or bank transfer from the invoice page."] : [])];
+  const sc = payOnline ? await surchargeLive(env) : null;
+  const paras = [`Hi${name ? " " + name : ""},`, msg, ...(payOnline ? ["You can pay online by card or bank transfer from the invoice page." + (sc ? " " + surchargeNotice(sc) : "")] : [])];
   const btn = { href: link, label: type === "quote" ? (d.job.approved_at ? "View your estimate" : "Review & approve your estimate") : payOnline ? "View & pay your invoice" : "View your invoice" };
   // Photos and documents picked from the job (or just uploaded to it) go along as attachments.
   const ids = (Array.isArray(b.attach_ids) ? b.attach_ids : []).map((x) => intOrNull(x)).filter(Boolean).slice(0, 15);

@@ -38,15 +38,162 @@ function formBody(obj, prefix = "", out = new URLSearchParams()) {
   return out;
 }
 
-async function stripe(env, method, path, params) {
-  const res = await fetch("https://api.stripe.com/v1/" + path, {
+async function stripe(env, method, path, params, { version = STRIPE_VERSION, idempotencyKey } = {}) {
+  const res = await fetch((env.STRIPE_API_BASE || "https://api.stripe.com") + "/v1/" + path, {
     method,
-    headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "Stripe-Version": STRIPE_VERSION, ...(params ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
+    headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "Stripe-Version": version, ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
+      ...(params ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
     body: params ? formBody(params).toString() : undefined,
   });
   const data = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error("Stripe: " + ((data.error && data.error.message) || res.status));
+  if (!res.ok) { const e = new Error("Stripe: " + ((data.error && data.error.message) || res.status)); e.stripe = data.error || {}; throw e; }
   return data;
+}
+
+/* ---- Card surcharge (credit cards only, like ServiceM8). Uses our own pay page with Stripe's Payment Element so the
+   card's funding type is known before charging: ConfirmationToken → credit? add fee → PaymentIntent with
+   amount_details[surcharge]. Needs STRIPE_PUBLISHABLE_KEY; the secret key needs PaymentIntents: Write and
+   ConfirmationTokens: Read. Surcharging is a Stripe public-preview feature, hence its own API version. */
+const SURCHARGE_VERSION = "2026-03-25.preview";
+export async function surchargeCfg(env) {
+  const s = await getSetting(env, "surcharge_cfg").catch(() => null);
+  const c = { enabled: false, pct: 3, ...(s ? JSON.parse(s) : {}) };
+  c.pct = Math.min(3, Math.max(0, Number(c.pct) || 0));
+  return c;
+}
+export async function surchargeLive(env) {
+  if (!stripeOn(env) || !env.STRIPE_PUBLISHABLE_KEY) return null;
+  const c = await surchargeCfg(env);
+  return c.enabled && c.pct > 0 ? c : null;
+}
+export const surchargeNotice = (c) => `Credit card payments include a ${c.pct}% card processing fee. Debit cards and bank (ACH) payments have no fee.`;
+export async function saveSurcharge(request, env) {
+  const b = await request.json().catch(() => ({}));
+  const c = await surchargeCfg(env);
+  if ("enabled" in b) c.enabled = !!b.enabled;
+  if ("pct" in b) { const p = Number(b.pct); if (!(p > 0 && p <= 3)) return bad("The fee must be more than 0% and no more than 3% (card network limit)."); c.pct = Math.round(p * 100) / 100; }
+  if (c.enabled && !env.STRIPE_PUBLISHABLE_KEY) return bad("Add the Stripe publishable key (STRIPE_PUBLISHABLE_KEY) in Cloudflare first.");
+  await setSetting(env, "surcharge_cfg", JSON.stringify(c));
+  return json({ ok: true, cfg: c });
+}
+
+async function payJob(env, token) {
+  const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
+  if (!j) return null;
+  const d = await docData(env, j.id);
+  return { d, balanceCents: Math.round(r2(d.totals.balance) * 100), email: d.billing.email || (d.customer && d.customer.email) || undefined, label: `Invoice #${d.job.job_no} · ${COMPANY.name}` };
+}
+
+// What the fee is for this card: only credit cards (incl. Apple/Google Pay credit cards) are surcharged.
+async function quoteFor(env, cfg, balanceCents, ctId) {
+  const ct = await stripe(env, "GET", `confirmation_tokens/${encodeURIComponent(ctId)}`);
+  const pm = ct.payment_method_preview || {};
+  const card = pm.card || null;
+  const credit = pm.type === "card" && card && card.funding === "credit";
+  const fee = credit ? Math.round(balanceCents * cfg.pct / 100) : 0;
+  return { fee, total: balanceCents + fee, kind: pm.type === "card" ? (card && card.funding) || "card" : pm.type,
+    brand: card && card.brand, last4: (card && card.last4) || (pm.us_bank_account && pm.us_bank_account.last4) || null };
+}
+
+export async function payQuote(request, env, token) {
+  const cfg = await surchargeLive(env);
+  const p = cfg && await payJob(env, token);
+  if (!p) return bad("This payment link isn't available. Please call " + COMPANY.phone + ".", 404);
+  const b = await request.json().catch(() => ({}));
+  if (!/^ctoken_/.test(String(b.confirmation_token || ""))) return bad("Missing payment details.");
+  try {
+    const q = await quoteFor(env, cfg, p.balanceCents, b.confirmation_token);
+    return json({ ...q, balance: p.balanceCents, pct: cfg.pct });
+  } catch (e) { console.log("pay quote", String(e)); return bad("We couldn't check that card. Please try again or call " + COMPANY.phone + ".", 502); }
+}
+
+export async function payConfirm(request, env, token, url, ctx) {
+  const cfg = await surchargeLive(env);
+  const p = cfg && await payJob(env, token);
+  if (!p) return bad("This payment link isn't available. Please call " + COMPANY.phone + ".", 404);
+  if (p.balanceCents < 50) return json({ status: "succeeded", nothing_owed: true });
+  const b = await request.json().catch(() => ({}));
+  const ctId = String(b.confirmation_token || "");
+  if (!/^ctoken_/.test(ctId)) return bad("Missing payment details.");
+  let q;
+  try { q = await quoteFor(env, cfg, p.balanceCents, ctId); } catch (e) { return bad("We couldn't check that card. Please try again.", 502); }
+  if (Number(b.expected_total) !== q.total) return json({ changed: true, ...q, balance: p.balanceCents, pct: cfg.pct }, 409);
+  const done = `${url.origin}/api/crm/public/doc/${token}?type=invoice&paid=1`;
+  try {
+    const pi = await stripe(env, "POST", "payment_intents", {
+      amount: q.total, currency: "usd", confirm: "true", confirmation_token: ctId, return_url: done,
+      description: p.label, receipt_email: p.email,
+      metadata: { job_id: p.d.job.id, job_no: p.d.job.job_no, source: "septic-crm", surcharge: q.fee, pay_page: "1" },
+      ...(q.fee > 0 ? { amount_details: { surcharge: { amount: q.fee, enforce_validation: "enabled" } } } : {}),
+    }, { version: SURCHARGE_VERSION, idempotencyKey: `septic-pay-${ctId}` });
+    if (pi.status === "succeeded") await recordPI(env, pi.id, ctx);
+    else if (pi.status === "processing") await systemNote(env, p.d.job.id, { name: "Online payment" }, `Bank payment of $${(q.total / 100).toFixed(2)} started online. It usually clears in about 4 business days; it's recorded here when it does.`);
+    return json({ status: pi.status, client_secret: pi.status === "requires_action" ? pi.client_secret : undefined, done });
+  } catch (e) {
+    console.log("pay confirm", String(e));
+    const se = e.stripe || {};
+    const msg = se.type === "card_error" ? se.message : /surcharge/i.test(String(e.message)) ? "The card fee couldn't be applied to this card. Please use a different card or pay by bank." : "The payment didn't go through. Please try again or call " + COMPANY.phone + ".";
+    return bad(msg, 402);
+  }
+}
+
+// Record a PaymentIntent made on our pay page: the invoice gets the amount without the card fee.
+async function recordPI(env, piId, ctx) {
+  if (await env.CRM_DB.prepare("SELECT id FROM crm_payments WHERE stripe_id = ?").bind(piId).first()) return;
+  const pi = await stripe(env, "GET", `payment_intents/${piId}?expand[]=latest_charge`, null, { version: SURCHARGE_VERSION });
+  const jobId = Number((pi.metadata && pi.metadata.job_id) || 0);
+  if (!jobId || pi.status !== "succeeded") return;
+  const fee = Number((pi.amount_details && pi.amount_details.surcharge && pi.amount_details.surcharge.amount) || (pi.metadata && pi.metadata.surcharge) || 0);
+  const paid = Number(pi.amount_received || pi.amount);
+  const det = pi.latest_charge && pi.latest_charge.payment_method_details;
+  let method = "Card", how = "Paid online";
+  if (det && det.type === "us_bank_account") { method = "ACH / Bank transfer"; how = `Paid online · ${det.us_bank_account.bank_name || "bank"} ••${det.us_bank_account.last4 || ""}`; }
+  else if (det && det.card) how = `Paid online · ${String(det.card.brand || "card").replace(/^\w/, (c) => c.toUpperCase())} ${det.card.funding || ""} ••${det.card.last4}`.replace(/\s+/g, " ");
+  const amount = r2((paid - fee) / 100);
+  const feeTxt = fee ? ` · plus $${(fee / 100).toFixed(2)} card fee (total charged $${(paid / 100).toFixed(2)})` : "";
+  const r = await recordPayment(env, jobId, { amount, method, note: `${how}${feeTxt} · ${piId}`, paidAt: nyNowString().slice(0, 10), by: "Online payment", stripeId: piId }, ctx);
+  if (r.duplicate) return;
+  const job = await env.CRM_DB.prepare("SELECT j.job_no, j.site_address, c.name FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
+  await officeAlert(env, `Payment received – job #${job.job_no}`, [["Toward invoice", `$${amount.toFixed(2)}`], ...(fee ? [["Card fee", `$${(fee / 100).toFixed(2)}`], ["Total charged", `$${(paid / 100).toFixed(2)}`]] : []),
+    ["How", how], ["Customer", job.name], ["Address", job.site_address], ["Still owed", r.totals.balance > 0.005 ? `$${r.totals.balance.toFixed(2)}` : "Paid in full"]], "Recorded on the job in the CRM automatically.");
+}
+
+function payPageHtml(env, p, token, url, cfg) {
+  const amt = (c) => "$" + (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  const back = `${url.origin}/api/crm/public/doc/${token}?type=invoice`;
+  const conf = JSON.stringify({ pk: env.STRIPE_PUBLISHABLE_KEY, bal: p.balanceCents, pct: cfg.pct, base: `${url.origin}/api/crm/public/pay/${token}`, back }).replace(/</g, "\\u003c");
+  const x = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Pay invoice #${x(p.d.job.job_no)} · Septic Specialists</title><script src="https://js.stripe.com/v3/"></script>
+<style>body{margin:0;font:16px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;background:#EEF2E6;color:#1B2416}.w{max-width:560px;margin:24px auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 6px 24px rgba(0,0,0,.06)}
+h1{margin:0;color:#1F3D0C;font-size:24px}.top{border-bottom:4px solid #8DC63F;padding-bottom:12px;margin-bottom:16px}.mini{color:#5A6652;font-size:14px}.amt{font-size:30px;font-weight:800;color:#1F3D0C;margin:6px 0 2px}
+.note{background:#F4F8EC;border:1px solid #D5E5BC;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0}#pe{margin:16px 0}
+table{width:100%;border-collapse:collapse;margin:12px 0}td{padding:6px 0;border-bottom:1px solid #E3E8DA}td.n{text-align:right}tr.t td{font-weight:800;font-size:18px;border:0}
+button{width:100%;border:0;border-radius:10px;background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:14px;cursor:pointer}button:disabled{opacity:.6}
+.err{color:#B4382B;font-weight:600;margin-top:10px}a{color:#1F3D0C}</style></head><body><div class="w">
+<div class="top"><h1>Pay invoice #${x(p.d.job.job_no)}</h1><div class="mini">Septic Specialists LLC · ${x(COMPANY.phone)}${p.d.job.site_address ? " · " + x(p.d.job.site_address) : ""}</div></div>
+<div class="mini">Amount due</div><div class="amt">${amt(p.balanceCents)}</div>
+<div class="note">${x(surchargeNotice(cfg))} The fee is shown before you pay.</div>
+<div id="pe"></div><div id="sum"></div><button id="go">Continue</button><div class="err" id="err"></div>
+<p class="mini" style="margin-top:16px"><a href="${x(back)}">View the invoice</a> · Secure payment by Stripe</p></div>
+<script>const C=${conf};const stripe=Stripe(C.pk);const money=c=>"$"+(c/100).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
+const elements=stripe.elements({mode:"payment",amount:C.bal,currency:"usd",paymentMethodCreation:"manual",appearance:{theme:"stripe",variables:{colorPrimary:"#1F3D0C",borderRadius:"10px"}}});
+const pe=elements.create("payment",{layout:"tabs"});pe.mount("#pe");
+const go=document.getElementById("go"),sum=document.getElementById("sum"),err=document.getElementById("err");let quote=null;
+function reset(){if(!quote)return;quote=null;sum.innerHTML="";go.textContent="Continue";elements.update({amount:C.bal});}
+pe.on("change",reset);
+async function post(path,body){const r=await fetch(C.base+"/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok&&r.status!==409)throw new Error(d.error||"Something went wrong. Please try again.");return d;}
+async function token(){const s=await elements.submit();if(s.error)throw new Error(s.error.message);const t=await stripe.createConfirmationToken({elements,params:{return_url:C.back+"&paid=1"}});if(t.error)throw new Error(t.error.message);return t.confirmationToken.id;}
+function show(q){quote=q;const kind=q.kind==="credit"?"credit card":q.kind==="us_bank_account"?"bank account":q.kind==="debit"||q.kind==="prepaid"?q.kind+" card":"payment method";
+sum.innerHTML='<table><tr><td>Invoice</td><td class="n">'+money(C.bal)+'</td></tr>'+(q.fee?'<tr><td>Card processing fee ('+C.pct+'%, credit card)</td><td class="n">'+money(q.fee)+'</td></tr>':'<tr><td class="mini" colspan="2">No fee for this '+kind+'.</td></tr>')+'<tr class="t"><td>Total</td><td class="n">'+money(q.total)+'</td></tr></table>'+(q.fee?'<div class="mini">Want to skip the fee? Change to a debit card or bank account above.</div>':'');
+go.textContent="Pay "+money(q.total);}
+go.onclick=async()=>{err.textContent="";go.disabled=true;try{
+ if(!quote){const q=await post("quote",{confirmation_token:await token()});if(q.fee)await elements.update({amount:q.total});show(q);return;}
+ const r=await post("confirm",{confirmation_token:await token(),expected_total:quote.total});
+ if(r.changed){await elements.update({amount:r.total});show(r);err.textContent="The amount was updated. Please check it and press Pay again.";return;}
+ if(r.status==="requires_action"){const a=await stripe.handleNextAction({clientSecret:r.client_secret});if(a.error)throw new Error(a.error.message);}
+ location.href=r.done||C.back+"&paid=1";
+}catch(e){err.textContent=e.message;}finally{go.disabled=false;}};</script></body></html>`;
 }
 
 // Customer clicks "Pay online": make a Checkout page for whatever is still owed and send them there.
@@ -59,6 +206,11 @@ export async function publicPay(env, token, url) {
   const d = await docData(env, j.id);
   const balance = r2(d.totals.balance);
   if (balance < 0.5) return Response.redirect(backTo(balance <= 0.005 && d.totals.total > 0 ? "&paid=1" : ""), 303);
+  const scfg = await surchargeLive(env);
+  if (scfg) {
+    const p = await payJob(env, token);
+    return new Response(payPageHtml(env, p, token, url, scfg), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
+  }
   const email = d.billing.email || (d.customer && d.customer.email) || undefined;
   const label = `Invoice #${d.job.job_no} · ${COMPANY.name}`;
   try {
@@ -117,12 +269,21 @@ export async function stripeWebhook(request, env, ctx) {
       await systemNote(env, jobId, sys, `Online bank payment of $${r2(o.amount_total / 100).toFixed(2)} FAILED (the bank turned it down). Nothing was recorded.`);
       await officeAlert(env, `Bank payment failed – job #${job ? job.job_no : jobId}`, [["Amount", `$${r2(o.amount_total / 100).toFixed(2)}`], ["Customer", o.customer_details && o.customer_details.email]],
         "The customer's bank payment didn't go through. The job still shows the balance as owed.");
+    } else if (ev.type === "payment_intent.succeeded") {
+      if (jobId && o.metadata.pay_page === "1") await recordPI(env, o.id, ctx);
+    } else if (ev.type === "payment_intent.payment_failed") {
+      const pmType = o.last_payment_error && o.last_payment_error.payment_method && o.last_payment_error.payment_method.type;
+      if (jobId && o.metadata.pay_page === "1" && pmType === "us_bank_account") {
+        const job = await env.CRM_DB.prepare("SELECT job_no FROM crm_jobs WHERE id = ?").bind(jobId).first();
+        await systemNote(env, jobId, sys, `Online bank payment of $${r2(o.amount / 100).toFixed(2)} FAILED (${(o.last_payment_error && o.last_payment_error.message) || "the bank turned it down"}). Nothing was recorded.`);
+        await officeAlert(env, `Bank payment failed – job #${job ? job.job_no : jobId}`, [["Amount", `$${r2(o.amount / 100).toFixed(2)}`]], "The customer's bank payment didn't go through. The job still shows the balance as owed.");
+      }
     } else if (ev.type === "charge.refunded") {
       const pi = o.payment_intent;
-      const p = pi ? await env.CRM_DB.prepare("SELECT p.job_id, j.job_no FROM crm_payments p JOIN crm_jobs j ON j.id = p.job_id WHERE p.stripe_id = ?").bind(pi).first() : null;
+      const p = pi ? await env.CRM_DB.prepare("SELECT p.job_id, p.note, j.job_no FROM crm_payments p JOIN crm_jobs j ON j.id = p.job_id WHERE p.stripe_id = ?").bind(pi).first() : null;
       if (p) {
         const amt = r2((o.amount_refunded || 0) / 100);
-        await systemNote(env, p.job_id, sys, `Refund of $${amt.toFixed(2)} made in Stripe. Remove or adjust the payment on this job (and in QuickBooks) to match.`);
+        await systemNote(env, p.job_id, sys, `Refund of $${amt.toFixed(2)} made in Stripe. Remove or adjust the payment on this job (and in QuickBooks) to match.${/card fee/.test(p.note || "") ? " This payment included a card fee: card rules say a full refund must return the whole fee and a partial refund a matching share of it." : ""}`);
         await officeAlert(env, `Refund made – job #${p.job_no}`, [["Refunded", `$${amt.toFixed(2)}`]], "A refund was made in Stripe. Adjust the payment on the job so the balance is right.");
       }
     }
@@ -283,7 +444,8 @@ export async function paymentsSetup(env, url) {
     `SELECT l.*, j.job_no FROM crm_qbo_log l LEFT JOIN crm_jobs j ON j.id = l.job_id ORDER BY l.id DESC LIMIT 60`).all().catch(() => ({ results: [] }))).results;
   const start = cfg.start || "9999-12-31";
   return json({
-    stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: /^(sk|rk)_test_/.test(String(env.STRIPE_SECRET_KEY || "")), webhook_url: `${url.origin}/api/crm/public/stripe/webhook` },
+    stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: /^(sk|rk)_test_/.test(String(env.STRIPE_SECRET_KEY || "")), webhook_url: `${url.origin}/api/crm/public/stripe/webhook`,
+      pk: !!env.STRIPE_PUBLISHABLE_KEY, surcharge: await surchargeCfg(env) },
     qbo: { keys: qboKeys(env), sandbox: !!env.QBO_SANDBOX, connected: !!(t && t.realm_id), company: t && t.company, connected_at: t && t.connected_at, connected_by: t && t.connected_by,
       redirect_uri: redirectUri(url.origin), cfg,
       waiting_invoices: await q1(`SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND invoice_sent = 1 AND ifnull(total,0) > 0 AND ifnull(invoice_date, '') >= '${start}'

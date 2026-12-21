@@ -1817,11 +1817,19 @@
         <p>${s.on ? on(s.test ? "Connected · TEST mode" : "Connected") : off("Not connected")} ${s.on && !s.webhook ? off("Webhook secret missing – payments won't be recorded") : ""}</p>
         <p class="mini">Customers get a <b>Pay online</b> button on emailed invoices, and the office can take a card or text a pay link from any job (<b>Card / bank payment</b>). Payments are recorded on the job automatically.</p>
         ${s.on && s.webhook ? "" : `<ol class="mini" style="padding-left:18px;line-height:1.6">
-          <li>Stripe → Developers → API keys → <b>Create restricted key</b> (Checkout Sessions: Write, PaymentIntents: Read, Charges: Read) and put it (rk_live_…) in the Cloudflare secret <code>STRIPE_SECRET_KEY</code>.</li>
-          <li>Stripe → Developers → Webhooks → Add endpoint: <code>${esc(s.webhook_url)}</code>, events <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code>, <code>charge.refunded</code>.</li>
+          <li>Stripe → Developers → API keys → <b>Create restricted key</b> (Checkout Sessions: Write, PaymentIntents: Write, Confirmation Tokens: Read, Charges: Read) and put it (rk_live_…) in the Cloudflare secret <code>STRIPE_SECRET_KEY</code>.</li>
+          <li>Stripe → Developers → Webhooks → Add endpoint: <code>${esc(s.webhook_url)}</code>, events <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code>, <code>payment_intent.succeeded</code>, <code>payment_intent.payment_failed</code>, <code>charge.refunded</code>.</li>
           <li>Copy that endpoint's <b>Signing secret</b> (whsec_…) into the Cloudflare secret <code>STRIPE_WEBHOOK_SECRET</code>.</li>
           <li>For bank (ACH) payments: Stripe → Settings → Payment methods → turn on <b>ACH Direct Debit</b>.</li></ol>`}
-        <p class="mini">Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste keys in chat.</p></div>
+        <p class="mini">Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste keys in chat.</p>
+        ${s.on ? `<form id="scfg" style="border-top:1px solid var(--line,#E3E8DA);margin-top:12px;padding-top:12px">
+          <b>Card processing fee (surcharge)</b> ${s.surcharge.enabled && s.pk ? on("On") : off("Off")}
+          <p class="mini" style="margin:4px 0 8px">Adds a fee to <b>credit card</b> payments only (US limit 3%). Debit cards and bank payments never get it. Customers see the fee and the new total before they pay, and it shows on Stripe's receipt. The job records the invoice amount; the fee is noted separately.</p>
+          ${s.pk ? "" : `<p class="err">Needs the Stripe publishable key (pk_live_…) in the Cloudflare secret <code>STRIPE_PUBLISHABLE_KEY</code>, and the secret key needs <b>PaymentIntents: Write</b> and <b>Confirmation Tokens: Read</b>.</p>`}
+          <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><label class="check"><input type="checkbox" name="enabled" ${s.surcharge.enabled ? "checked" : ""}> Charge the fee</label>
+            <input class="i" type="number" name="pct" min="0.1" max="3" step="0.1" value="${esc(s.surcharge.pct)}" style="width:90px"> %
+            <button class="btn small primary">Save</button></div>
+          <p class="mini" style="margin-top:6px">Card rules: Visa must be notified 30 days before you start (ask Stripe support to register this account for surcharging); refunds must include the fee.</p></form>` : ""}</div>
       <div class="card"><h3>QuickBooks Online</h3>
         ${!q.keys ? `<p>${off("Not set up")}</p><ol class="mini" style="padding-left:18px;line-height:1.6">
             <li>Sign in at <b>developer.intuit.com</b> with the QuickBooks admin login → Dashboard → <b>Create an app</b> → QuickBooks Online and Payments → scope <b>Accounting</b>.</li>
@@ -1847,6 +1855,13 @@
       ${d.log.length ? `<div class="card"><h3>QuickBooks activity${q.errors ? ` <span class="pill st-unsuccessful">${q.errors} need attention</span>` : ""}</h3>
         <table class="t">${d.log.map((l) => `<tr><td class="mini" style="white-space:nowrap">${esc(when(l.at))}</td><td>${l.job_no ? `<a href="#/job/${l.job_id}">#${esc(l.job_no)}</a>` : ""}</td>
           <td class="mini" style="${l.ok ? "" : "color:#B4382B"}">${l.ok ? "" : "⚠ "}${esc(l.message)}</td></tr>`).join("")}</table></div>` : ""}`);
+    const sf = document.getElementById("scfg");
+    if (sf) sf.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(sf);
+      try { await api("/payments/surcharge", { method: "PUT", body: { enabled: !!fd.get("enabled"), pct: Number(fd.get("pct")) } }); toast("Saved"); showPayments(new URLSearchParams()); }
+      catch (err) { toast(err.message, 7000); }
+    });
     const f = document.getElementById("qcfg");
     if (!f) return;
     api("/qbo/items").then((r) => {

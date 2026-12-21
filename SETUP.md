@@ -295,6 +295,15 @@ Set up and checked under **More → Payments & QuickBooks** (admins). Code: `wor
   `https://septic-specialists-site.heath-a3a.workers.dev/api/crm/public/stripe/webhook` with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
   `checkout.session.async_payment_failed`, `charge.refunded`).
 
+**Card processing fee (surcharge)** — More → Payments & QuickBooks → "Charge the fee" (up to 3%, credit cards only).
+- When on, **Pay online** opens our own pay page (Stripe Payment Element) instead of Stripe Checkout. After the customer enters a card the
+  CRM checks it (ConfirmationToken): credit cards get the fee, shown with the new total before paying; debit, prepaid and bank payments don't.
+- The charge is a PaymentIntent with `amount_details[surcharge]` (Stripe public preview, API version 2026-03-25.preview), so Stripe's receipt lists the fee.
+  The job records the invoice amount; the fee is in the payment note and the office email.
+- Needs: `STRIPE_PUBLISHABLE_KEY` (pk_live_…), the secret key with PaymentIntents: Write + Confirmation Tokens: Read, and webhook events
+  `payment_intent.succeeded` and `payment_intent.payment_failed`. Visa must be notified 30 days before surcharging (ask Stripe support).
+  Refunds must include the fee (whole fee on a full refund, a matching share on a partial one).
+
 **QuickBooks Online**
 - Make an app at developer.intuit.com (Accounting scope), add the redirect URI `https://septicspecialistsllc.com/api/crm/public/qbo/callback`,
   put its Production keys in the secrets `QBO_CLIENT_ID` and `QBO_CLIENT_SECRET` (`QBO_SANDBOX=1` to try a sandbox company), then **Connect to QuickBooks**.
