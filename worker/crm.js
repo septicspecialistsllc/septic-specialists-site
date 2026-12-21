@@ -2401,7 +2401,7 @@ async function receiptPdf(request, env, user, id) {
     if (!f || typeof f !== "object" || !f.size) return bad("The receipt PDF is missing.");
     if (f.size > 10 * 1024 * 1024) return bad("That receipt is too big.");
     buf = await f.arrayBuffer();
-    wantEmail = wantEmail;
+    wantEmail = form.get("email") === "1";
   }
   if (!buf.byteLength) return bad("The receipt PDF is missing.");
   const label = rec.kind === "pit" ? "Pit receipt" : rec.kind === "dump" ? "Dump receipt" : "Pump-out receipt";
@@ -2421,7 +2421,7 @@ async function receiptPdf(request, env, user, id) {
     } catch (e) { console.log("receipt sm8 note", String(e)); }
     out.file_id = fr.meta.last_row_id;
   }
-  if (form.get("email") === "1") {
+  if (wantEmail) {
     const sup = rec.supplier_id && (await env.CRM_DB.prepare("SELECT name, email FROM crm_suppliers WHERE id = ?").bind(rec.supplier_id).first());
     const to = sup && sup.email ? sup.email.split(/[,;\s]+/).filter(validEmail) : [];
     if (!to.length) out.email = `No email saved for ${rec.supplier_name || "this supplier"} — add one under More → Suppliers.`;
