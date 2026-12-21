@@ -1,7 +1,7 @@
 // Permit Progress service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; permit data and documents always come from the network.
-const CACHE = "permits-v9";
-const SHELL = ["/permits/", "/permits/app.css?v=7", "/permits/app.js?v=9", "/permits/icon-192.png", "/permits/icon-180.png"];
+const CACHE = "permits-v10";
+const SHELL = ["/permits/", "/permits/app.css?v=8", "/permits/app.js?v=10", "/permits/icon-192.png", "/permits/icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));

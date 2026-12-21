@@ -521,3 +521,11 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .chat .chatin{border-top:1px solid var(--line);padding-top:10px;margin-top:4px}.chat .chatto{display:flex;gap:8px;align-items:center;margin-bottom:6px;flex-wrap:wrap}.chat .chatto .i{flex:1;min-width:180px;min-height:36px;padding:4px 8px}
 .chat .chatrow{display:flex;gap:8px;align-items:flex-end}.chat .chatrow textarea{flex:1;resize:none;min-height:42px}
 .bcount[hidden]{display:none}
+
+.portalbtn{display:inline-flex;align-items:center;gap:6px;margin-left:10px;color:#fff;text-decoration:none;font-weight:800;font-size:.85rem;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:6px 12px;white-space:nowrap}
+.portalbtn:hover{background:rgba(255,255,255,.24)}.portalbtn svg{flex:none}
+@media (max-width:360px){.portalbtn span{display:none}.portalbtn{padding:7px;margin-left:6px}}
+
+/* Schedule folded: still shows the first 4 bookings */
+.card.fold.shut.peek>.visits{display:block!important}.card.fold.shut.peek>.visits .visit:nth-child(n+5){display:none}.card.fold.shut.peek>.peekmore{display:block!important;margin-top:6px}
+.card.fold:not(.shut)>.peekmore{display:none}.card.fold.shut.peek{padding-bottom:12px}

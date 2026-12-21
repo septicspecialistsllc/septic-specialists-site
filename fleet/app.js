@@ -120,9 +120,9 @@
       : canMap() ? [["#/", "home", "Home", I.home], ["#/map", "map", "Map", I.map], ["#/log", "log", "My history", I.list]]
       : [["#/", "home", "Home", I.home], ["#/log", "log", "My history", I.list]];
     const tabs = mg() ? nav.filter((n) => n[1] !== "tags" && n[1] !== "problems").map((n) => (n[1] === "due" ? [n[0], n[1], "Due", n[3]] : n[1] === "log" ? [n[0], n[1], "Used", n[3]] : n)) : nav;
-    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Fleet</small></div>
+    return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Fleet</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}</a>`).join("")}</nav>
-      <div class="apps"><a href="/portal/">All apps</a></div><div class="spacer"></div>
+      <a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a><div class="spacer"></div>
       <button class="btn small" style="background:var(--lime);color:var(--forest)" data-scan>${I.scan} Scan</button></header>
       <main class="${mg() ? "wide" : ""}">${inner}</main>
       <nav class="tabs">${tabs.slice(0, 2).map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}

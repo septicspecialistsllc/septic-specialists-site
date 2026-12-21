@@ -124,9 +124,9 @@
       ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
       : [["#/", "home", "My jobs", I.jobs], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]];
     const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
-    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
+    return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
-      <div class="apps"><a href="/portal/">All apps</a><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
+      <a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a>
       <div class="spacer"></div>${office ? `<div class="bellwrap"><button type="button" class="bell" data-bell aria-label="Notifications" aria-expanded="false">${I.bell}<span class="bcount" ${S.notif && S.notif.count ? "" : "hidden"}>${S.notif && S.notif.count > 99 ? "99+" : (S.notif && S.notif.count) || ""}</span></button><div class="notifp" hidden></div></div>` : ""}<div class="who">${esc(S.me.name)}</div></header>
       <main class="${wide ? "wide" : ""}">${inner}</main>
       <nav class="tabs">${tabs.map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}</nav>`;
@@ -371,7 +371,9 @@
         ${d.can_edit ? `<button class="btn small ghost" data-sandset>Loads needed</button>` : ""}</div>`
       : d.can_edit ? `<div class="sandbox"><div><small>No sand or fill on the estimate.</small></div><button class="btn small ghost" data-sandset>Loads needed</button></div>` : "";
     const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;
-    const visitsHtml = d.visits.length ? d.visits.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
+    const nowS = new Date(Date.now() - 4 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
+    const vSorted = [...d.visits.filter((v) => v.end_at >= nowS).sort((a, b) => a.start_at.localeCompare(b.start_at)), ...d.visits.filter((v) => v.end_at < nowS).sort((a, b) => b.start_at.localeCompare(a.start_at))];
+    const visitsHtml = d.visits.length ? vSorted.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
         <div class="when">${v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${v.kind === "pump" ? "Pump-out" : "Dump truck"}</span> ` : ""}${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
         ${!v.checked_out_at && (edit || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
@@ -388,9 +390,10 @@
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
-        <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}
+        <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
+          ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
           ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
-        <div class="card chat" data-chat><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
+        <div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
           <form class="chatin" data-chatform><div class="chatto"><label class="mini" for="chatto">To</label><select class="i" id="chatto" data-chatto></select><input class="i hidden" data-chatother type="tel" placeholder="(904) 555-1234"></div>
             <div class="chatrow"><textarea class="i" data-chatmsg rows="1" maxlength="1600" placeholder="Type a text…" aria-label="Text message"></textarea><button class="btn primary" type="submit">Send</button></div>
             <div class="mini" data-chatnote></div></form></div>
@@ -2338,7 +2341,8 @@
     try { open = JSON.parse(localStorage.getItem("jobFolds") || "{}"); } catch (e) {}
     root.querySelectorAll(".card.fold").forEach((c) => {
       const k = c.dataset.fold, h = c.querySelector("h3");
-      if (!open[k]) c.classList.add("shut");
+      const isOpen = k in open ? open[k] : c.dataset.foldDefault === "open";
+      if (!isOpen) c.classList.add("shut");
       if (!h) return;
       h.setAttribute("role", "button"); h.tabIndex = 0;
       const tog = (e) => {

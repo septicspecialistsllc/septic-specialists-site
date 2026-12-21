@@ -97,9 +97,9 @@
     const tabs = mg
       ? nav.filter((n) => n[1] !== "catalog").map((n) => (n[1] === "me" ? [n[0], n[1], "Me", n[3]] : n))
       : [["#/", "overview", "Home", I.home], ["#/hours", "hours", "Hours", I.clock], ["#/pay", "pay", "Pay", I.money], ["#/timeoff", "timeoff", "Time off", I.cal], ["#/training", "training", "Training", I.cert]];
-    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Staff</small></div>
+    return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Staff</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "timeoff" && S.pending ? ` <span class="nbadge">${S.pending}</span>` : ""}</a>`).join("")}</nav>
-      <div class="apps"><a href="/portal/">All apps</a></div>
+      <a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a>
       <div class="spacer"></div><div class="who">${esc(S.me.user.name)}</div></header>
       <main class="${mg ? "wide" : ""}">${inner}</main>
       <nav class="tabs">${tabs.map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}</nav>`;

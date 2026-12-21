@@ -106,7 +106,7 @@
   /* ---------- shell ---------- */
   function shell(active, content, mainClass = "") {
     const tab = (href, key, icon, label) => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}</a>`;
-    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/permits/icon-192.png" alt=""></a><div class="brand">Permit Progress<small>Septic Specialists</small></div><div class="spacer"></div>
+    return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/permits/icon-192.png" alt=""></a><div class="brand">Permit Progress<small>Septic Specialists</small></div>${S.me.role === "inspector" ? "" : `<a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a>`}<div class="spacer"></div>
       <nav><a href="#/" class="${active === "list" ? "on" : ""}">Permits</a><a href="#/inspections" class="${active === "insp" ? "on" : ""}">Inspections</a><a href="#/more" class="${active === "more" ? "on" : ""}">More</a></nav>
       <span class="who">${esc(S.me.name)}</span></header>
       <main class="${mainClass}">${content}${S.me.role === "inspector" && (active === "list" || active === "insp") && content !== loading() && window.Suggest ? window.Suggest.card("#/suggestions") : ""}</main>

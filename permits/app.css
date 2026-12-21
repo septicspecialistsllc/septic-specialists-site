@@ -216,3 +216,7 @@ table.t th{color:var(--muted);font-size:.78rem;text-transform:uppercase;letter-s
 .composer .attach{flex:none;width:46px;height:46px;border:1px solid var(--line);background:#fff}
 .composer .attach svg{width:20px;height:20px}
 .composer .mini{font-size:.78rem;color:var(--muted);margin-top:6px}
+
+.portalbtn{display:inline-flex;align-items:center;gap:6px;margin-left:10px;color:#fff;text-decoration:none;font-weight:800;font-size:.85rem;background:rgba(255,255,255,.14);border:1px solid rgba(255,255,255,.25);border-radius:999px;padding:6px 12px;white-space:nowrap}
+.portalbtn:hover{background:rgba(255,255,255,.24)}.portalbtn svg{flex:none}
+@media (max-width:360px){.portalbtn span{display:none}.portalbtn{padding:7px;margin-left:6px}}

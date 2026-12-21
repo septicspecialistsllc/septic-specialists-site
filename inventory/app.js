@@ -137,7 +137,7 @@
     const badge = low ? `<span class="badge">${low}</span>` : "";
     const tab = (href, key, icon, label, extra = "") => `<a href="${href}" class="${active === key ? "on" : ""}">${icon}${label}${extra}</a>`;
     const navA = (href, key, label, extra = "") => `<a href="${href}" class="${active === key ? "on" : ""}">${label}${extra}</a>`;
-    return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/inventory/icon-192.png" alt=""></a><div class="brand">Inventory<small>Septic Specialists</small></div><div class="spacer"></div>
+    return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/inventory/icon-192.png" alt=""></a><div class="brand">Inventory<small>Septic Specialists</small></div><a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a><div class="spacer"></div>
       <nav>${navA("#/", "scan", isCrew() ? "Job" : "Scan")}${navA("#/lists", "lists", "Lists")}${navA("#/items", "items", "Items")}${isOffice() ? navA("#/reorder", "reorder", "Reorder", badge) : ""}${navA("#/more", "more", "More")}</nav>
       <span class="who">${esc(S.me.name)}</span></header>
       <main class="${mainClass}">${content}</main>
