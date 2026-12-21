@@ -889,7 +889,7 @@ async function mySchedule(env, user, url) {
   return json({ me: { id: me.id, name: me.name }, day, visits: await visitsBetween(env, day + " 00:00:00", end.toISOString().slice(0, 10) + " 23:59:59", me.id) });
 }
 
-const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", dump: "Dump truck" };
+export const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", atu: "ATU maintenance", dump: "Dump truck" };
 // Bookings can have several staff: one visit row each, linked by grp. Times, note and kind move together;
 // each person's row can be moved to another person on its own (dragging on the dispatch board).
 export async function saveVisit(request, env, user, visitId, jobId) {

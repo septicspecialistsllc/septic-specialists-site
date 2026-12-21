@@ -6,7 +6,7 @@
 //  - Repeating jobs: a job can repeat; the next one is made as a Work Order a set number of days
 //    ahead and booked with the same people and time of day.
 import { json, bad, readJson, clean, sendMail, mailHtml, mailText } from "./permits.js";
-import { createJob, saveItem, saveVisit, saveJobContact, nyToUtc, myStaff, canSeeJob, systemNote, twilioSend, twilioOn, e164, nyNowString, COMPANY } from "./crm.js";
+import { createJob, saveItem, saveVisit, saveJobContact, nyToUtc, myStaff, canSeeJob, systemNote, twilioSend, twilioOn, e164, nyNowString, COMPANY, VISIT_KINDS } from "./crm.js";
 
 const UNITS = ["day", "week", "month", "year"];
 const isOffice = (u) => u && (u.role === "admin" || u.role === "staff");
@@ -124,7 +124,7 @@ export async function dueTaskNotifications(env, user) {
       ORDER BY t.due_at DESC LIMIT 20`).bind(me ? me.id : -1, user.id, nowLocal()).all().catch(() => ({ results: [] }))).results;
   return rows.map((t) => ({ kind: t.kind === "reminder" ? "reminder" : "task",
     at: t.due_at > nowLocal() && t.last_done_at ? t.last_done_at : nyToUtc(t.due_at.length === 10 ? t.due_at + " 08:00" : t.due_at),
-    title: `${t.kind === "reminder" ? "Reminder" : "Task due"}: ${t.title}`, body: [t.job_no ? `Job #${t.job_no}` : "", t.notes || ""].filter(Boolean).join(" · ").slice(0, 140),
+    title: t.kind === "confirm" ? t.title : `${t.kind === "reminder" ? "Reminder" : "Task due"}: ${t.title}`, body: [t.job_no ? `Job #${t.job_no}` : "", t.notes || ""].filter(Boolean).join(" · ").slice(0, 140),
     href: t.job_id ? `#/job/${t.job_id}` : "#/tasks" }));
 }
 
@@ -145,9 +145,12 @@ async function saveJobRepeat(request, env, user, jobId) {
   const lead = Math.max(0, Math.min(365, intOrNull(b.lead_days) ?? 14));
   const ids = (Array.isArray(b.staff_ids) ? b.staff_ids : []).map(intOrNull).filter(Boolean);
   const start = /^\d{2}:\d{2}$/.test(b.start || "") ? b.start : null, end = /^\d{2}:\d{2}$/.test(b.end || "") ? b.end : null;
-  const cfg = { ...r, lead_days: lead, staff_ids: ids, start, end, kind: ["job", "pump", "dump"].includes(b.kind) ? b.kind : "job" };
+  const times = intOrNull(b.times), cdays = b.confirm_days === null || b.confirm_days === undefined || b.confirm_days === "" ? null : Math.max(0, Math.min(60, intOrNull(b.confirm_days) ?? 2));
+  const me = await myStaff(env, user);
+  const cfg = { ...r, lead_days: lead, staff_ids: ids, start, end, kind: VISIT_KINDS[b.kind] ? b.kind : "job",
+    times: times && times > 0 ? Math.min(200, times) : null, confirm_days: cdays, confirm_staff_id: intOrNull(b.confirm_staff_id) || (me ? me.id : null), set_by_user: user.id };
   await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat = ?, repeat_next = ? WHERE id = ?").bind(JSON.stringify(cfg), b.next, jobId).run();
-  await systemNote(env, jobId, user, `Repeats ${repeatText(r)}; next one ${b.next} (made ${lead} days ahead${ids.length && start ? ", booked " + start + "–" + (end || "") : ""})`);
+  await systemNote(env, jobId, user, `Repeats ${repeatText(r)}${cfg.times ? ` (${cfg.times} more time${cfg.times > 1 ? "s" : ""})` : ""}; next one ${b.next} (made ${lead} days ahead${ids.length && start ? ", booked " + start + "–" + (end || "") : ""}${cdays !== null ? `, time confirmed ${cdays} day${cdays === 1 ? "" : "s"} before` : ""})`);
   return json({ ok: true });
 }
 
@@ -164,7 +167,10 @@ export async function runRepeatJobs(env, ctx) {
     const cfg = JSON.parse(j.repeat), rep = parseRepeat(cfg), when = j.repeat_next;
     // Move the series on first, so a retry can never make the same job twice.
     const next = stepDate(when, rep);
-    const claimed = await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat_next = ? WHERE id = ? AND repeat_next = ?").bind(next, j.id, when).run();
+    const left = cfg.times ? cfg.times - 1 : null; // how many more after this one
+    const claimed = left === 0
+      ? await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat = NULL, repeat_next = NULL WHERE id = ? AND repeat_next = ?").bind(j.id, when).run()
+      : await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat_next = ?, repeat = ? WHERE id = ? AND repeat_next = ?").bind(next, JSON.stringify({ ...cfg, times: left }), j.id, when).run();
     if (!claimed.meta.changes) continue;
     try {
       const res = await createJob(internalReq({ status: "Work Order", customer_id: j.customer_id, site_address: j.site_address, billing_address: j.billing_address,
@@ -176,20 +182,46 @@ export async function runRepeatJobs(env, ctx) {
       for (const c of (await env.CRM_DB.prepare("SELECT * FROM crm_job_contacts WHERE job_id = ? AND active = 1").bind(j.id).all()).results)
         await saveJobContact(internalReq({ first: c.first, last: c.last, email: c.email, phone: c.phone, mobile: c.mobile, type: c.type }), env, nj.id, null);
       // Book it with the same people and time of day.
-      if (cfg.staff_ids && cfg.staff_ids.length && cfg.start && cfg.end)
-        await saveVisit(internalReq({ staff_ids: cfg.staff_ids, start_at: `${when} ${cfg.start}`, end_at: `${when} ${cfg.end}`, kind: cfg.kind || "job", note: "Repeat job" }), env, bot, null, nj.id);
+      const booked = cfg.staff_ids && cfg.staff_ids.length && cfg.start && cfg.end;
+      if (booked) await saveVisit(internalReq({ staff_ids: cfg.staff_ids, start_at: `${when} ${cfg.start}`, end_at: `${when} ${cfg.end}`, kind: cfg.kind || "job", note: "Repeat job" }), env, bot, null, nj.id);
+      // Confirm the time: on the morning N days before, text the customer and give the office a follow-up task.
+      if (booked && cfg.confirm_days !== null && cfg.confirm_days !== undefined) {
+        const d = new Date(when + "T12:00:00Z"); d.setUTCDate(d.getUTCDate() - cfg.confirm_days);
+        const due = `${d.toISOString().slice(0, 10)} 09:00`;
+        const cust = await env.CRM_DB.prepare("SELECT name FROM crm_customers WHERE id = ?").bind(j.customer_id).first();
+        await env.CRM_DB.prepare(`INSERT INTO crm_tasks (kind, title, notes, due_at, staff_id, job_id, created_by, created_by_user) VALUES ('confirm', ?, ?, ?, ?, ?, 'Repeat schedule', ?)`)
+          .bind(`Confirm the time with ${(cust && cust.name) || "the customer"}: ${VISIT_KINDS[cfg.kind] || "visit"} ${when} ${cfg.start}`, "The customer was texted to confirm. Check their reply in the job's texts, or call them.", due, cfg.confirm_staff_id || null, nj.id, cfg.set_by_user || null).run();
+      }
       await systemNote(env, nj.id, bot, `Made from repeating job #${j.job_no} (${repeatText(rep)})`);
-      await systemNote(env, j.id, bot, `Next repeat made: job #${nj.job_no || nj.id} for ${when}. Following one: ${next}`);
+      await systemNote(env, j.id, bot, `Next repeat made: job #${nj.job_no || nj.id} for ${when}. ${left === 0 ? "That was the last one." : `Following one: ${next}${left ? ` (${left} more after this)` : ""}`}`);
       made.push(nj.job_no || nj.id);
     } catch (e) {
       console.log("repeat job", j.id, String(e));
-      await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat_next = ? WHERE id = ?").bind(when, j.id).run(); // try again next time
+      await env.CRM_DB.prepare("UPDATE crm_jobs SET repeat_next = ?, repeat = ? WHERE id = ?").bind(when, JSON.stringify(cfg), j.id).run(); // try again next time
     }
   }
   return { made };
 }
 
 /* ------------------------------------------------------------------ alerts (cron) */
+
+// Ask the customer to confirm their booking (the next one on the job). The reply comes back to the job's texts.
+async function textConfirm(env, jobId, origin) {
+  if (!twilioOn(env)) return;
+  const v = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE job_id = ? AND active = 1 AND start_at >= ? ORDER BY start_at LIMIT 1").bind(jobId, nyNowString().slice(0, 10)).first();
+  if (!v) return;
+  const j = await env.CRM_DB.prepare("SELECT j.site_address, c.name, c.mobile, c.phone FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
+  const ct = await env.CRM_DB.prepare("SELECT first, mobile, phone FROM crm_job_contacts WHERE job_id = ? AND active = 1 AND (mobile IS NOT NULL AND mobile <> '') ORDER BY type = 'JOB' DESC, type = 'BILLING' DESC LIMIT 1").bind(jobId).first();
+  const to = e164((ct && ct.mobile) || (j && (j.mobile || j.phone)) || "");
+  if (!to || to.length < 11) return;
+  const first = (ct && ct.first) || (j && j.name ? j.name.split(" ")[0] : "");
+  const when = new Date(v.start_at.replace(" ", "T") + "Z").toLocaleString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const body = `Hi${first ? " " + first : ""}, this is Septic Specialists. Your ${{ pump: "septic pump-out", atu: "ATU maintenance", dump: "fill delivery" }[v.kind] || "service visit"} is booked for ${when}${j && j.site_address ? " at " + j.site_address.split(",")[0] : ""}. Reply YES to confirm, or call ${COMPANY.phone} to change it.`;
+  const r = await twilioSend(env, to, body, origin);
+  if (!r.ok) { console.log("confirm text", r.error); return; }
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, sent_by, via, ext_id, status, sent_at)
+    VALUES (?, 'sms', 'out', ?, ?, ?, 'Septic Specialists (auto)', 'twilio', ?, ?, datetime('now'))`).bind(jobId, to, env.TWILIO_FROM || null, body, r.sid || null, r.status || "queued").run();
+}
 
 export async function runTaskAlerts(env, origin) {
   const now = nowLocal();
@@ -204,7 +236,10 @@ export async function runTaskAlerts(env, origin) {
       const s = await env.CRM_DB.prepare("SELECT name, mobile, email FROM crm_staff WHERE user_id = ? AND active = 1").bind(t.created_by_user).first();
       if (s) { mobile = s.mobile; email = s.email; name = s.name; }
     }
-    const what = t.kind === "reminder" ? "Reminder" : "Task due";
+    if (t.kind === "confirm" && t.job_id) {
+      try { await textConfirm(env, t.job_id, origin); } catch (e) { console.log("confirm text", String(e)); }
+    }
+    const what = t.kind === "reminder" ? "Reminder" : t.kind === "confirm" ? "Confirm time" : "Task due";
     const jobBit = t.job_no ? ` (job #${t.job_no}${t.customer ? ", " + t.customer : ""})` : "";
     const link = t.job_id ? `${origin}/crm/#/job/${t.job_id}` : `${origin}/crm/#/tasks`;
     const sms = `${what}: ${t.title}${jobBit}${t.notes ? "\n" + t.notes.slice(0, 300) : ""}\n${link}`;

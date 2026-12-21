@@ -536,3 +536,4 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .trow2 .tick input{width:20px;height:20px;cursor:pointer}.trow2 .tbody{flex:1;min-width:0;text-align:left;background:none;border:0;padding:2px;cursor:pointer;display:flex;flex-direction:column;gap:2px;color:inherit;font:inherit}
 .trow2 .tbody small{color:#6b7363}.trow2.over .tbody b{color:#B4382B}.trow2 .late{color:#B4382B;font-weight:700}.trow2.done .tbody b{text-decoration:line-through;color:#8a9084}
 .notifp .nic.k-task,.notifp .nic.k-reminder{background:#fde8e6;color:#B4382B}
+.vkind.atu{background:#dbeefa;color:#1c4f7a}

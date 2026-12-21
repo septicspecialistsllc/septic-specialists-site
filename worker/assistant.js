@@ -68,7 +68,7 @@ const WRITE_TOOLS = [
   W("update_job", "Change a job's status, description, work done, job address or PO number.", { job_no: N, status: { type: "string", enum: ["Quote", "Work Order", "Completed", "Unsuccessful"] }, description: S, work_done: S, site_address: S, po_number: S }, ["job_no"]),
   W("create_job", "Create a new job (an estimate) for an existing customer (customer_id) or a new customer (new_customer). Put all its line items in items so the whole estimate is confirmed on one card.", { customer_id: N, new_customer: { type: "object", properties: { name: S, mobile: S, phone: S, email: S, address: S } }, site_address: S, description: S, category: { type: "string", description: "Category name, optional" }, items: { type: "array", items: { type: "object", properties: { name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, required: ["name", "qty", "price"] } } }, []),
   W("add_line_items", "Add several lines to a job's estimate/invoice at once (one card for the whole set). Use this instead of add_line_item when adding more than one line.", { job_no: N, items: { type: "array", items: { type: "object", properties: { name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, required: ["name", "qty", "price"] } } }, ["job_no", "items"]),
-  W("book_visit", "Book a visit on a job's schedule. kind: job (normal visit), pump (pump-out) or dump (dump truck run; loads = loads needed on the job).", { job_no: N, staff: { type: "string", description: "Staff member's name" }, date: { type: "string", description: "YYYY-MM-DD" }, start: { type: "string", description: "HH:MM 24h" }, end: { type: "string", description: "HH:MM 24h" }, kind: { type: "string", enum: ["job", "pump", "dump"] }, note: S, loads: N }, ["job_no", "staff", "date", "start", "end"]),
+  W("book_visit", "Book a visit on a job's schedule. kind: job (normal visit), pump (pump-out), atu (ATU / aerobic system maintenance) or dump (dump truck run; loads = loads needed on the job).", { job_no: N, staff: { type: "string", description: "Staff member's name" }, date: { type: "string", description: "YYYY-MM-DD" }, start: { type: "string", description: "HH:MM 24h" }, end: { type: "string", description: "HH:MM 24h" }, kind: { type: "string", enum: ["job", "pump", "atu", "dump"] }, note: S, loads: N }, ["job_no", "staff", "date", "start", "end"]),
   W("change_visit", "Move or reassign a booked visit (crm_visits.id).", { visit_id: N, staff: S, date: S, start: S, end: S, note: S }, ["visit_id"]),
   W("cancel_visit", "Remove a booked visit (crm_visits.id) from the schedule and ServiceM8.", { visit_id: N }, ["visit_id"]),
   W("add_line_item", "Add a line to a job's quote/invoice.", { job_no: N, name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, ["job_no", "name", "qty", "price"]),
@@ -121,11 +121,11 @@ async function proposeAction(env, name, x) {
     }
     case "book_visit": { const j = await job(x.job_no), st = await staff(x.staff);
       if (!okD(x.date) || !okT(x.start) || !okT(x.end)) throw new Error("Give the date as YYYY-MM-DD and times as HH:MM.");
-      const kind = ["job", "pump", "dump"].includes(x.kind) ? x.kind : "job";
+      const kind = ["job", "pump", "atu", "dump"].includes(x.kind) ? x.kind : "job";
       const b = { staff_id: st.id, start_at: `${x.date} ${x.start.padStart(5, "0")}`, end_at: `${x.date} ${x.end.padStart(5, "0")}`, kind, note: x.note || "" };
       if (kind === "dump" && x.loads !== undefined && x.loads !== null) b.loads = x.loads;
       return { method: "POST", path: `/jobs/${j.id}/visits`, body: b, title: `Book ${st.name} on ${jl(j)}`, job_id: j.id,
-        detail: `${kind === "pump" ? "Pump-out" : kind === "dump" ? "Dump truck" : "Job visit"} · ${day(x.date)}, ${hm(x.start)}–${hm(x.end)}${b.loads !== undefined ? ` · ${b.loads} loads needed` : ""}${x.note ? "\nNote: " + x.note : ""}` }; }
+        detail: `${{ pump: "Pump-out", dump: "Dump truck", atu: "ATU maintenance" }[kind] || "Job visit"} · ${day(x.date)}, ${hm(x.start)}–${hm(x.end)}${b.loads !== undefined ? ` · ${b.loads} loads needed` : ""}${x.note ? "\nNote: " + x.note : ""}` }; }
     case "change_visit": {
       const v = await db.prepare("SELECT v.*, j.job_no, s.name AS staff FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.id = ? AND v.active = 1").bind(+x.visit_id).first();
       if (!v) throw new Error("That booking isn't on the schedule.");
@@ -184,7 +184,7 @@ What you do:
 How the data works:
 - crm_jobs.status is Quote, Work Order, Completed or Unsuccessful. Only rows with active = 1 are real; ignore active = 0 in every table.
 - Money: crm_jobs.total is the job total (from its line items), amount_paid is what's been paid, paid = 1 means paid in full. Owed = total - amount_paid on jobs with invoice_sent = 1 and paid = 0. Invoice date is invoice_date. Line items are crm_job_items (qty, price). Payments are crm_payments.
-- Schedule: crm_visits (start_at/end_at as 'YYYY-MM-DD HH:MM:SS' local time, staff_id, kind = job / pump / dump (null means job), active = 1). Staff names in crm_staff.
+- Schedule: crm_visits (start_at/end_at as 'YYYY-MM-DD HH:MM:SS' local time, staff_id, kind = job / pump / atu / dump (null means job), active = 1). Staff names in crm_staff.
 - Customers in crm_customers (name, mobile, phone, email). Job site address is crm_jobs.site_address. Job numbers (job_no) are what people use; when you mention a job, link it as [#1234](#/job/<id>) using crm_jobs.id.
 - Sand / fill: crm_jobs.sand_needed (loads set by hand) else sand lines on the quote; pit receipts in crm_receipts (kind = 'pit', loads, voided_at null = counts). The truck_board tool does this math for you.
 - Permits live in the other database; crm_jobs.permit_id points to permits.id there.

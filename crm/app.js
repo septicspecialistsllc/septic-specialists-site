@@ -375,7 +375,7 @@
     const nowS = new Date(Date.now() - 4 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
     const vSorted = [...d.visits.filter((v) => v.end_at >= nowS).sort((a, b) => a.start_at.localeCompare(b.start_at)), ...d.visits.filter((v) => v.end_at < nowS).sort((a, b) => b.start_at.localeCompare(a.start_at))];
     const visitsHtml = d.visits.length ? vSorted.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
-        <div class="when">${v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${v.kind === "pump" ? "Pump-out" : "Dump truck"}</span> ` : ""}${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
+        <div class="when">${v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${esc(vkLabel(v.kind))}</span> ` : ""}${esc(localWhen(v.start_at))}–${hm(v.end_at)}<small>${esc(v.staff || "Unassigned")}${v.checked_in_at ? ` · in ${hm(v.checked_in_at)}` : ""}${v.checked_out_at ? ` · out ${hm(v.checked_out_at)}` : ""}${v.note ? ` · ${esc(v.note)}` : ""}</small></div>
         ${edit ? `<button class="iconbtn" data-visit="${v.id}" aria-label="Edit booking">${I.edit}</button>` : ""}
         ${!v.checked_out_at && (edit || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
 
@@ -393,7 +393,7 @@
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
         <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
-          ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
+          ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}${(() => { const c = typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat; return (c.times ? ` · ${c.times} more` : "") + (c.confirm_days !== null && c.confirm_days !== undefined ? ` · confirms ${c.confirm_days} day${c.confirm_days == 1 ? "" : "s"} before` : ""); })()}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
           ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
         <div class="card fold" data-jtasks data-fold="tasks" data-fold-default="open"><h3>Tasks<span class="count" data-tcount></span>${edit ? `<button class="btn small ghost act" data-tadd>${I.plus} Task</button>` : ""}</h3><div data-tlist><div class="mini">Loading…</div></div></div>
         <div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
@@ -457,7 +457,7 @@
     $app.querySelectorAll("[data-ct=form]").forEach((b) => b.addEventListener("click", () => pickForm(j, d, reload)));
     wireDiary(d.diary);
     $app.querySelectorAll("[data-ct=note]").forEach((b) => b.addEventListener("click", () => document.getElementById("note").focus()));
-    const bj = { id: j.id, job_no: j.job_no, customer: j.customer, sand: d.sand, kind: cat && /pump/i.test(cat.name || "") ? "pump" : "job" };
+    const bj = { id: j.id, job_no: j.job_no, customer: j.customer, sand: d.sand, kind: cat && /pump/i.test(cat.name || "") ? "pump" : cat && /atu|aerobic/i.test(cat.name || "") ? "atu" : "job" };
     $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: bj }, reload)));
     $app.querySelectorAll("[data-kbook]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { ...bj, kind: b.dataset.kbook } }, reload)));
     $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => { const vv = d.visits.find((v) => v.id === +b.dataset.visit); bookSheet({ visit: vv, job: bj, members: groupOf(vv, d.visits) }, reload); }));
@@ -585,6 +585,8 @@
       },
     });
   }
+  const VKINDS = [["job", "Job visit"], ["pump", "Pump-out"], ["atu", "ATU maintenance"], ["dump", "Dump truck"]];
+  const vkLabel = (k) => (VKINDS.find((x) => x[0] === k) || [k, "Job visit"])[1];
   /* ---------- tasks & reminders ---------- */
   const REP_UNITS = [["day", "days"], ["week", "weeks"], ["month", "months"], ["year", "years"]];
   const repText = (r) => (r ? `every ${r.every === 1 ? "" : r.every + " "}${r.every === 1 ? r.unit : r.unit + "s"}` : "");
@@ -624,7 +626,7 @@
   }
   const taskRow = (t, { showJob = true } = {}) => `<div class="trow2 ${t.overdue ? "over" : ""} ${t.done_at ? "done" : ""}">
       <label class="tick"><input type="checkbox" data-tdone="${t.id}" ${t.done_at ? "checked" : ""} aria-label="Done"></label>
-      <button type="button" class="tbody" data-tedit="${t.id}"><b>${t.kind === "reminder" ? "⏰ " : ""}${esc(t.title)}</b>
+      <button type="button" class="tbody" data-tedit="${t.id}"><b>${t.kind === "reminder" ? "⏰ " : t.kind === "confirm" ? "📞 " : ""}${esc(t.title)}</b>
         <small>${esc(dueLabel(t))}${t.overdue ? " · <span class='late'>overdue</span>" : ""}${t.repeat ? " · ↻ " + esc(repText(t.repeat)) : ""}${t.staff ? " · " + esc(t.staff) : ""}${showJob && t.job_no ? ` · #${esc(t.job_no)} ${esc(t.customer || "")}` : ""}</small></button>
       ${showJob && t.job_id ? `<a class="btn small ghost" href="#/job/${t.job_id}">Job</a>` : ""}</div>`;
   function wireTaskRows(root, list, reload, ctx) {
@@ -666,18 +668,24 @@
     sheet(`Repeat job #${j.job_no}`, `
       <label class="f" style="margin-top:0">Repeat every</label><div class="reprow"><input class="i" name="every" type="number" min="1" max="120" value="${cur ? cur.every : 1}" style="width:80px"> <select class="i" name="unit" style="width:auto">${REP_UNITS.map(([u, l]) => `<option value="${u}" ${(cur ? cur.unit : "year") === u ? "selected" : ""}>${l}</option>`).join("")}</select></div>
       <label class="f">Next one on</label><input class="i" type="date" name="next" value="${esc(j.repeat_next || "")}" required>
-      <label class="f">Make it this many days ahead</label><input class="i" type="number" name="lead_days" min="0" max="365" value="${cur ? cur.lead_days : 14}">
+      <label class="f">How many times</label><div class="reprow"><input class="i" type="number" name="times" min="1" max="200" value="${cur && cur.times ? cur.times : ""}" placeholder="Keep going" style="width:130px"><span class="mini">${cur && cur.times ? `${cur.times} more to go` : "Leave blank to keep repeating"}</span></div>
+      <label class="f">Make the job this many days ahead</label><input class="i" type="number" name="lead_days" min="0" max="365" value="${cur ? cur.lead_days : 14}">
+      <label class="check" style="margin-top:12px"><input type="checkbox" name="confirm_on" ${!cur || cur.confirm_days !== null && cur.confirm_days !== undefined ? "checked" : ""}> Confirm the time before each visit</label>
+      <div data-confirm class="grid2" ${!cur || cur.confirm_days !== null && cur.confirm_days !== undefined ? "" : "hidden"}><div><label class="f">Days before the visit</label><input class="i" type="number" name="confirm_days" min="0" max="60" value="${cur && cur.confirm_days !== null && cur.confirm_days !== undefined ? cur.confirm_days : 2}"></div>
+        <div><label class="f">Office follow-up by</label><select class="i" name="confirm_staff">${opts(S.meta.staff.filter((s) => s.active), (cur && cur.confirm_staff_id) || S.meta.my_staff_id || "", "Me")}</select></div>
+        <p class="mini" style="grid-column:1/-1;margin:0">That morning the customer gets a text with the date and time asking them to reply YES or call to change it, and the office gets a task to make sure it's confirmed.</p></div>
       <label class="f">Book it for <span class="mini" style="text-transform:none;letter-spacing:0">(same people and time each time)</span></label>
       <div class="whopick">${staff.map((s) => `<label><input type="checkbox" name="rwho" value="${s.id}" ${ids.has(s.id) ? "checked" : ""}><span><i style="background:${esc(s.color || "#5A6652")}"></i>${esc(s.name)}</span></label>`).join("")}</div>
       <div class="grid2"><div><label class="f">Start</label><input class="i" type="time" name="start" step="900" value="${esc(st)}"></div><div><label class="f">End</label><input class="i" type="time" name="end" step="900" value="${esc(en)}"></div></div>
-      <label class="f">What for</label><div class="kindpick">${[["job", "Job visit"], ["pump", "Pump-out"], ["dump", "Dump truck"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <label class="f">What for</label><div class="kindpick">${VKINDS.map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
       <p class="mini" style="margin-top:8px">Each time, a new work order is made with this job's customer, address, description and line items, and booked on the next date with the people ticked above.</p>`, {
       submitLabel: "Save",
       extraFoot: cur ? `<button type="button" class="btn ghost" data-stop>Stop repeating</button>` : "",
-      onOpen: (form, close) => { const s2 = form.querySelector("[data-stop]"); if (s2) s2.addEventListener("click", async () => { try { await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { off: true } }); close(); toast("Stopped repeating"); done(); } catch (e) { toast(e.message); } }); },
+      onOpen: (form, close) => { const co = form.querySelector("[name=confirm_on]"); co.addEventListener("change", () => (form.querySelector("[data-confirm]").hidden = !co.checked)); const s2 = form.querySelector("[data-stop]"); if (s2) s2.addEventListener("click", async () => { try { await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { off: true } }); close(); toast("Stopped repeating"); done(); } catch (e) { toast(e.message); } }); },
       submit: async (f) => {
         const staff_ids = [...document.querySelectorAll(".scrim [name=rwho]:checked")].map((x) => +x.value);
-        await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { every: +f.every, unit: f.unit, next: f.next, lead_days: +f.lead_days, staff_ids, start: f.start, end: f.end, kind: f.kind || "job" } });
+        await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { every: +f.every, unit: f.unit, next: f.next, lead_days: +f.lead_days, staff_ids, start: f.start, end: f.end, kind: f.kind || "job",
+          times: f.times ? +f.times : null, confirm_days: f.confirm_on ? +f.confirm_days : null, confirm_staff_id: f.confirm_staff || null } });
         toast("Repeat saved"); done();
       },
     });
@@ -2503,7 +2511,7 @@
     const loads0 = sand && (sand.needed || sand.quoted) ? sand.needed || sand.quoted : "";
     sheet(v.id ? "Change booking" : `Schedule${job && job.job_no ? " job #" + job.job_no : ""}`, `
       ${job ? `<p class="mini" style="margin-bottom:4px">${esc(job.customer || "")}</p>` : `<label class="f">Job number</label><input class="i" name="job_no" inputmode="numeric" placeholder="e.g. 1433" required>`}
-      <label class="f">What for</label><div class="kindpick">${[["job", "Job visit"], ["pump", "Pump-out"], ["dump", "Dump truck"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <label class="f">What for</label><div class="kindpick">${VKINDS.map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
       <div data-loads ${kind0 === "dump" ? "" : "hidden"}><label class="f">Loads needed on this job</label><input class="i" name="loads" inputmode="decimal" value="${esc(loads0)}" placeholder="e.g. 4">
         <p class="mini">${sand && sand.quoted ? `The estimate has ${esc(sand.quoted)}. ` : ""}${sand && sand.delivered ? `${esc(sand.delivered)} delivered so far. ` : ""}Shows on the dump truck board.</p></div>
       <label class="f">Who <span class="mini" style="text-transform:none;letter-spacing:0">(tick everyone going)</span></label>
@@ -2707,7 +2715,8 @@
         }
         const j = u.jobs.find((x) => x.id === +data); if (!j) return;
         const start = slotTime(lane, e.clientX);
-        const kind = (catOf(j.category_id) && /pump/i.test(catOf(j.category_id).name || "")) ? "pump" : "job";
+        const cn = (catOf(j.category_id) && catOf(j.category_id).name) || "";
+        const kind = /pump/i.test(cn) ? "pump" : /atu|aerobic/i.test(cn) ? "atu" : "job";
         try { await api(`/jobs/${j.id}/visits`, { method: "POST", body: { staff_ids: [sid], start_at: start, end_at: isoAdd(start, 120), kind } }); toast(`Booked #${j.job_no} for ${staffName(sid)} at ${hm(start)}`); } catch (err) { toast(err.message, 6000); }
         reload();
       });
