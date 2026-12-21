@@ -16,12 +16,25 @@
     drainfield: { label: "DRAIN FIELD", short: "DF", w: 20, h: 40, dash: [5, 3] },
     shed: { label: "SHED", short: "SHED", w: 10, h: 12 },
     // Surface water: measured to the closest septic part.
-    pond: { label: "POND", short: "POND", w: 40, h: 30, oval: true, water: true },
+    pond: { label: "POND", short: "POND", w: 40, h: 30, oval: true, shape: true, water: true },
     ditch: { label: "DITCH", short: "DITCH", w: 4, h: 80, water: true, ditch: true },
-    standing: { label: "STANDING WATER", short: "SW", w: 25, h: 15, oval: true, dash: [1.5, 2], water: true },
+    standing: { label: "STANDING WATER", short: "SW", w: 25, h: 15, oval: true, shape: true, dash: [1.5, 2], water: true },
     nwell: { label: "NEIGHBOR WELL", short: "NW", w: 4, h: 4, round: true, min: 9, outside: true, many: true },
     nowell: { label: "VACANT LOT - NO WELL", textOnly: true, outside: true, many: true },
   };
+  // Free-form shapes (pond, standing water): corner points in -0.5..0.5 of the width/height, drawn as a smooth curve.
+  const DEFAULT_PTS = Array.from({ length: 8 }, (_, j) => [0.5 * Math.cos((j * Math.PI) / 4), 0.5 * Math.sin((j * Math.PI) / 4)]);
+  function smooth(P, n = 8) { // closed Catmull-Rom curve through the points
+    const out = [], N = P.length;
+    for (let i = 0; i < N; i++) {
+      const p0 = P[(i - 1 + N) % N], p1 = P[i], p2 = P[(i + 1) % N], p3 = P[(i + 2) % N];
+      for (let t = 0; t < 1; t += 1 / n) {
+        const t2 = t * t, t3 = t2 * t;
+        out.push([0, 1].map((k) => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * t + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * t2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * t3)));
+      }
+    }
+    return out;
+  }
   function toFeet(ring) {
     const lat0 = ring.reduce((s, p) => s + p[1], 0) / ring.length, lon0 = ring.reduce((s, p) => s + p[0], 0) / ring.length;
     const r = (lat0 * Math.PI) / 180;
@@ -367,12 +380,20 @@
         feats.push({ i, type: f.type, x: f.x, y: f.y, outside_ok: true, to_lot: null, to_house: null, to_septic: null });
         return;
       }
-      const w = (f.rot ? +f.h || def.h : +f.w || def.w), h = (f.rot ? +f.w || def.w : +f.h || def.h);
+      const rot = f.rot && !def.shape;
+      const w = (rot ? +f.h || def.h : +f.w || def.w), h = (rot ? +f.w || def.w : +f.h || def.h);
       const c = pg([f.x, f.y]), pw = Math.max(w * k, def.min || 0), ph = Math.max(h * k, def.min || 0);
+      const ctrl = def.shape ? (Array.isArray(f.pts) && f.pts.length >= 3 ? f.pts : DEFAULT_PTS).map(([u, v]) => [f.x + u * w, f.y + v * h]) : null;
+      const curve = ctrl ? smooth(ctrl) : null;
       const start = out.length;
       out.push({ t: "hit", a: [c[0] - pw / 2 - 6, c[1] - ph / 2 - 6], b: [c[0] + pw / 2 + 6, c[1] + ph / 2 + 14] });
       { const ib = { x0: c[0] - pw / 2, x1: c[0] + pw / 2, y0: c[1] - ph / 2, y1: c[1] + ph / 2 }; boxes.push(ib); blocks["f" + i] = ib; }
       if (def.round) out.push({ t: "circle", c, r: pw / 2, w: 1.1 });
+      else if (curve) out.push({ t: "path", pts: curve.map(pg), w: 1.1, dash: def.dash });
+      if (curve && f.type === "pond") for (const [dx, dy] of [[-0.25, 0.22], [0.12, -0.2]]) {
+        const x = c[0] + dx * pw, y = c[1] + dy * ph, s2 = Math.min(pw, 24) * 0.18; line([x - s2, y], [x + s2, y], 0.4); line([x - s2 * 0.6, y - 2.5], [x + s2 * 0.6, y - 2.5], 0.4);
+      }
+      if (def.round || curve) {}
       else if (def.oval) {
         out.push({ t: "ellipse", c, rx: pw / 2, ry: ph / 2, w: 1.1, dash: def.dash });
         if (f.type === "pond") for (const [dx, dy] of [[-0.25, 0.22], [0.12, -0.2]]) { // a couple of water marks inside
@@ -396,7 +417,7 @@
       else if (fitsInside) { text([c[0], c[1]], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] - ph / 2 - 6], dimTxt, 6, { blk: "f" + i }); }
       else { text([c[0], c[1] + ph / 2 + (dimTxt ? 13 : 6)], name, size, { bold: true, blk: "f" + i }); if (dimTxt) text([c[0], c[1] + ph / 2 + 5], dimTxt, 6, { blk: "f" + i }); }
       // Distance to the nearest lot line and to the house (proposed house, or the nearest existing building).
-      const shape = def.round ? [[f.x, f.y]] : def.oval ? Array.from({ length: 28 }, (_, j) => [f.x + (w / 2) * Math.cos((j * Math.PI) / 14), f.y + (h / 2) * Math.sin((j * Math.PI) / 14)])
+      const shape = def.round ? [[f.x, f.y]] : curve ? curve : def.oval ? Array.from({ length: 28 }, (_, j) => [f.x + (w / 2) * Math.cos((j * Math.PI) / 14), f.y + (h / 2) * Math.sin((j * Math.PI) / 14)])
         : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
       const rad = def.round ? w / 2 : 0;
       const measure = (target) => {
@@ -453,7 +474,7 @@
       // Direction to push the item to change each distance (unit vector from the target toward the item, in feet).
       const unit = (g) => { if (!g) return null; const vx = g.p[0] - g.q[0], vy = g.p[1] - g.q[1], L = Math.hypot(vx, vy); return L > 0.01 ? [vx / L, vy / L] : null; };
       const vec = { lot: unit(toLot), house: unit(toHouse), septic: toSeptic && !toSeptic.typed ? unit(toSeptic) : null };
-      feats.push({ i, vec, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off || def.water ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      feats.push({ i, vec, ctrl: ctrl ? ctrl.map((q) => { const pp = pg(q); return [pp[0], PAGE_H - pp[1]]; }) : null, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off || def.water ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [D.x1 - 26, D.y1 - 34];
@@ -475,6 +496,7 @@
     const Y = (y) => PAGE_H - y;
     const one = (e) => {
       if (e.t === "hit") return `<rect x="${e.a[0].toFixed(1)}" y="${Y(e.b[1]).toFixed(1)}" width="${(e.b[0] - e.a[0]).toFixed(1)}" height="${(e.b[1] - e.a[1]).toFixed(1)}" fill="transparent" stroke="none"/>`;
+      if (e.t === "path") return `<path d="M${e.pts.map((q) => `${q[0].toFixed(1)} ${Y(q[1]).toFixed(1)}`).join("L")}Z" fill="none" stroke="#000" stroke-width="${e.w}" stroke-linejoin="round"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
       if (e.t === "ellipse") return `<ellipse cx="${e.c[0].toFixed(1)}" cy="${Y(e.c[1]).toFixed(1)}" rx="${e.rx.toFixed(1)}" ry="${e.ry.toFixed(1)}" fill="none" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
       if (e.t === "circle") return `<circle cx="${e.c[0].toFixed(1)}" cy="${Y(e.c[1]).toFixed(1)}" r="${e.r.toFixed(1)}" fill="none" stroke="#000" stroke-width="${e.w}"/>`;
       if (e.t === "line") return `<line x1="${e.a[0].toFixed(1)}" y1="${Y(e.a[1]).toFixed(1)}" x2="${e.b[0].toFixed(1)}" y2="${Y(e.b[1]).toFixed(1)}" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
@@ -498,6 +520,7 @@
     const clean = (s) => String(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/·/g, "-").replace(/[^\x20-\x7E\xA0-\xFF]/g, "");
     for (const e of L.pieces) {
       if (e.t === "hit") continue;
+      if (e.t === "path") { page.drawSvgPath("M" + e.pts.map((q) => `${q[0].toFixed(2)} ${(-q[1]).toFixed(2)}`).join(" L") + " Z", { x: 0, y: 0, borderWidth: e.w, borderColor: black, borderDashArray: e.dash || undefined }); continue; }
       if (e.t === "ellipse") { page.drawEllipse({ x: e.c[0], y: e.c[1], xScale: e.rx, yScale: e.ry, borderWidth: e.w, borderColor: black, borderDashArray: e.dash || undefined }); continue; }
       if (e.t === "circle") { page.drawCircle({ x: e.c[0], y: e.c[1], size: e.r, borderWidth: e.w, borderColor: black }); continue; }
       if (e.t === "line") { page.drawLine({ start: { x: e.a[0], y: e.a[1] }, end: { x: e.b[0], y: e.b[1] }, thickness: e.w, color: black, dashArray: e.dash || undefined }); continue; }

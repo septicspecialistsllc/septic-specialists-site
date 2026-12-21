@@ -1059,7 +1059,9 @@
         <div class="featctl">${Object.entries(window.SitePlan.FEATURES).filter(([, d]) => !d.many).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
           return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : k === "shed" ? "Shed" : k === "pond" ? "Pond" : k === "ditch" ? "Ditch" : "Standing water"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
-              <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
+              ${d.shape ? "" : `<button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button>`}</span>` : ""}
+            ${d.shape ? `<span class="fshape ${f ? "" : "hidden"}"><input class="i" data-flabel="${k}" maxlength="30" value="${esc((f && f.label) || d.label)}" aria-label="Wording on the plan" placeholder="${esc(d.label)}">
+              <button type="button" class="btn small ghost" data-fshape="${k}">Edit shape</button></span>` : ""}
             <span class="fdist mini" data-fdist="${k}"></span>${ovInputs(f, k, null)}</div>`; }).join("")}</div>
         <label class="f">Neighboring lots</label>
         <div class="nlist">${(pl.features || []).map((f, i) => f.type === "nwell" ? `<div class="nrow" data-ni="${i}">
@@ -1079,12 +1081,33 @@
         <div class="planprev"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
-      let sides = 4, frame = null, area = null, view = null;
+      let sides = 4, frame = null, area = null, view = null, shapeEdit = null, lastL = null;
       const PW = 612, PH = 792;
       const clampView = (v) => {
         const w = Math.min(PW, Math.max(PW / 10, v.w)), h = (w * PH) / PW;
         if (w >= PW - 0.5) return null;
         return { w, h, x: Math.min(Math.max(v.x, 0), PW - w), y: Math.min(Math.max(v.y, 0), PH - h) };
+      };
+      // Shape editing: a handle on every corner point (drag to move, double-tap to remove) and a + between points to add one.
+      const drawHandles = () => {
+        const svg = q(".planprev svg"); if (!svg || !shapeEdit || !lastL) return;
+        const ft2 = (lastL.feats || []).find((x) => x.type === shapeEdit); if (!ft2 || !ft2.ctrl) return;
+        const r = 4.5 * ((view ? view.w : PW) / PW), P = ft2.ctrl;
+        let h = `<g class="vhs">`;
+        P.forEach((p, j) => { const n = P[(j + 1) % P.length]; h += `<circle class="vm" data-vm="${j}" cx="${((p[0] + n[0]) / 2).toFixed(1)}" cy="${((p[1] + n[1]) / 2).toFixed(1)}" r="${(r * 0.7).toFixed(2)}"/>`; });
+        P.forEach((p, j) => { h += `<circle class="vh" data-vh="${j}" cx="${p[0].toFixed(1)}" cy="${p[1].toFixed(1)}" r="${r.toFixed(2)}"/>`; });
+        svg.insertAdjacentHTML("beforeend", h + "</g>");
+      };
+      // Change a shape's corner points (page coords) and refit its size/centre.
+      const setShape = (k, pagePts) => {
+        const { cur, np } = feats(), f = np.features.find((x) => x.type === k); if (!f || !frame) return;
+        const ftP = pagePts.map(([x, y]) => [(x - frame.ox) / frame.k, (PH - y - frame.oy) / frame.k]);
+        const xs = ftP.map((p) => p[0]), ys = ftP.map((p) => p[1]);
+        const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys), w = Math.max(1, x1 - x0), h = Math.max(1, y1 - y0);
+        f.x = Math.round(((x0 + x1) / 2) * 10) / 10; f.y = Math.round(((y0 + y1) / 2) * 10) / 10; f.w = Math.round(w * 10) / 10; f.h = Math.round(h * 10) / 10;
+        f.pts = ftP.map(([x, y]) => [Math.round(((x - f.x) / w) * 1000) / 1000, Math.round(((y - f.y) / h) * 1000) / 1000]);
+        const fw = planBox.querySelector(`[data-fw="${k}"]`), fh = planBox.querySelector(`[data-fh="${k}"]`); if (fw) fw.value = Math.round(f.w); if (fh) fh.value = Math.round(f.h);
+        ctl.set(cur.parcel, np); preview();
       };
       const applyView = () => {
         const svg = q(".planprev svg"); if (!svg) return;
@@ -1092,6 +1115,7 @@
         svg.setAttribute("viewBox", `${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.w.toFixed(1)} ${v.h.toFixed(1)}`);
         const z = q("[data-zlvl]"); if (z) z.textContent = Math.round((PW / v.w) * 100) + "%";
         q(".planprev").classList.toggle("zoomed", !!view);
+        const hr = 4.5 * (v.w / PW); svg.querySelectorAll(".vh").forEach((c) => c.setAttribute("r", hr.toFixed(2))); svg.querySelectorAll(".vm").forEach((c) => c.setAttribute("r", (hr * 0.7).toFixed(2)));
       };
       const zoomBy = (f, cx, cy) => {
         const v = view || { x: 0, y: 0, w: PW, h: PH };
@@ -1105,7 +1129,7 @@
         let L; try { L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date()); } catch (e) { q(".planprev").innerHTML = `<div class="none">Couldn't draw the site plan: ${esc(e.message)}</div>`; return; }
         sides = L.sides;
         q(".planprev").innerHTML = window.SitePlan.toSvg(L);
-        frame = L.frame; area = L.area; applyView();
+        frame = L.frame; area = L.area; lastL = L; drawHandles(); applyView();
         planBox.querySelectorAll("[data-fdisti]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.i === +el.dataset.fdisti);
           el.textContent = !f ? "" : f.off ? (f.to_septic !== null ? `${ftx(f.to_septic)} to ${f.septic_name} (typed in)` : "Place a septic tank or drain field to show the distance") : [f.to_lot !== null ? `${ftx(f.to_lot)} to lot line` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
@@ -1174,6 +1198,8 @@
         np.features = np.features.filter((x) => x.type !== k);
         if (cb.checked) np.features.push({ type: k, w: d.w, h: d.h });
         const sz = cb.closest(".featrow").querySelector(".fsize"); if (sz) sz.classList.toggle("hidden", !cb.checked);
+        const fsh = cb.closest(".featrow").querySelector(".fshape"); if (fsh) fsh.classList.toggle("hidden", !cb.checked);
+        if (!cb.checked && shapeEdit === k) shapeEdit = null;
         const fo = cb.closest(".featrow").querySelector(".dov"); if (fo) { fo.classList.toggle("hidden", !cb.checked); fo.querySelectorAll("input").forEach((x) => (x.value = "")); }
         ctl.set(cur.parcel, np); preview();
       }));
@@ -1186,8 +1212,17 @@
         const { cur, np } = feats(), f = np.features.find((x) => x.type === b.dataset.frot); if (!f) return;
         f.rot = !f.rot; ctl.set(cur.parcel, np); preview();
       }));
+      planBox.querySelectorAll("[data-flabel]").forEach((inp) => inp.addEventListener("input", () => {
+        const { cur, np } = feats(), f = np.features.find((x) => x.type === inp.dataset.flabel); if (!f) return;
+        f.label = inp.value.trim().toUpperCase() || undefined; ctl.set(cur.parcel, np); preview();
+      }));
+      planBox.querySelectorAll("[data-fshape]").forEach((b) => b.addEventListener("click", () => {
+        shapeEdit = shapeEdit === b.dataset.fshape ? null : b.dataset.fshape;
+        planBox.querySelectorAll("[data-fshape]").forEach((x) => { const on = x.dataset.fshape === shapeEdit; x.textContent = on ? "Done" : "Edit shape"; x.classList.toggle("primary", on); x.classList.toggle("ghost", !on); });
+        preview();
+      }));
       const box = q(".planprev");
-      let drag = null, pan = null;
+      let drag = null, pan = null, lastTap = null;
       const touches = new Map();
       q("[data-zin]").addEventListener("click", () => zoomBy(1.5));
       // Print: a one-page PDF of just the site plan, so it prints true to scale.
@@ -1228,6 +1263,17 @@
           if (drag) { drag.g.removeAttribute("transform"); drag.g.classList.remove("dragging"); drag = null; }
           const [a, b] = [...touches.values()]; pan = { pinch: Math.hypot(a.x - b.x, a.y - b.y) }; return;
         }
+        const vh = e.target.closest("[data-vh],[data-vm]");
+        if (vh && lastL) {
+          e.preventDefault(); e.stopPropagation();
+          const P = (lastL.feats || []).find((x) => x.type === shapeEdit).ctrl.map((p) => [...p]);
+          let j;
+          if (vh.dataset.vm !== undefined) { // add a point between two, then drag it
+            const a = +vh.dataset.vm, b = (a + 1) % P.length; j = a + 1; P.splice(j, 0, [(P[a][0] + P[b][0]) / 2, (P[a][1] + P[b][1]) / 2]);
+          } else j = +vh.dataset.vh;
+          drag = { vertex: true, P, j, p0: svgPt(e), el: vh, dx: 0, dy: 0 };
+          box.setPointerCapture(e.pointerId); return;
+        }
         const g = e.target.closest("[data-feat]");
         if (!g && view) { e.preventDefault(); pan = { cx: e.clientX, cy: e.clientY, v0: { ...view } }; box.setPointerCapture(e.pointerId); box.classList.add("panning"); return; }
         if (!g || !frame) return;
@@ -1246,12 +1292,20 @@
           view = clampView({ w: pan.v0.w, x: pan.v0.x - (e.clientX - pan.cx) * sc, y: pan.v0.y - (e.clientY - pan.cy) * sc }); applyView(); return;
         }
         if (!drag) return; const p = svgPt(e); drag.dx = p.x - drag.p0.x; drag.dy = p.y - drag.p0.y;
+        if (drag.vertex) { drag.el.setAttribute("cx", (drag.P[drag.j][0] + drag.dx).toFixed(1)); drag.el.setAttribute("cy", (drag.P[drag.j][1] + drag.dy).toFixed(1)); return; }
         drag.g.setAttribute("transform", `translate(${drag.dx.toFixed(1)} ${drag.dy.toFixed(1)})`);
       });
       const drop = (e) => {
         if (e && touches.has(e.pointerId)) touches.delete(e.pointerId);
         if (pan) { if (!pan.pinch || touches.size < 2) { pan = null; box.classList.remove("panning"); } return; }
         if (!drag) return; const d = drag; drag = null;
+        if (d.vertex) {
+          const now = Date.now(), tap = Math.abs(d.dx) < 2 && Math.abs(d.dy) < 2;
+          if (tap && d.el.dataset.vh !== undefined && lastTap && lastTap.j === d.j && now - lastTap.t < 400 && d.P.length > 3) { d.P.splice(d.j, 1); lastTap = null; setShape(shapeEdit, d.P); return; }
+          lastTap = tap ? { j: d.j, t: now } : null;
+          if (!tap || d.el.dataset.vm !== undefined) { d.P[d.j] = [d.P[d.j][0] + d.dx, d.P[d.j][1] + d.dy]; setShape(shapeEdit, d.P); }
+          return;
+        }
         if (d.i === "house") { // move the proposed house: right/left changes the shift, up/down the distance from the front line
           const cur = ctl.get(), np = cur.plan || defaultPlan(cur.parcel), pr = np.proposed || {};
           if (pr.on && (Math.abs(d.dx) > 0.5 || Math.abs(d.dy) > 0.5)) {

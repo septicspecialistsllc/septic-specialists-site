@@ -468,3 +468,6 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .asst .typing span:nth-child(2){animation-delay:.15s}.asst .typing span:nth-child(3){animation-delay:.3s}
 @keyframes asstb{0%,80%,100%{opacity:.3;transform:translateY(0)}40%{opacity:1;transform:translateY(-3px)}}
 @media (prefers-reduced-motion:reduce){.asst .typing span{animation:none}}
+
+.planprev .vhs .vh{fill:#8DC63F;stroke:#1b1f17;stroke-width:.8;cursor:grab}.planprev .vhs .vm{fill:#fff;stroke:#3d5a12;stroke-width:.7;cursor:copy;opacity:.85}
+.fshape{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}.fshape .i{width:170px;min-height:34px;padding:4px 8px}
