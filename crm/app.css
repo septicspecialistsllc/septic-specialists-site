@@ -471,3 +471,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 
 .planprev .vhs .vh{fill:#8DC63F;stroke:#1b1f17;stroke-width:.8;cursor:grab}.planprev .vhs .vm{fill:#fff;stroke:#3d5a12;stroke-width:.7;cursor:copy;opacity:.85}
 .fshape{display:inline-flex;gap:6px;align-items:center;flex-wrap:wrap}.fshape .i{width:170px;min-height:34px;padding:4px 8px}
+
+.asst .acard{margin-top:10px;background:#fff;border:1.5px solid #cfe0b4;border-radius:10px;padding:10px 12px}
+.asst .acard .ad{white-space:pre-wrap;font-size:.88rem;margin:4px 0 6px;color:#2b3226}
+.asst .acard .aact{display:flex;gap:8px;margin-top:8px}.asst .acard .aok{color:#3d5a12;font-weight:700;margin-top:6px}
+.asst .acard.cancelled,.asst .acard.done{border-color:#e1e8d4}.asst .acard.cancelled{opacity:.6}

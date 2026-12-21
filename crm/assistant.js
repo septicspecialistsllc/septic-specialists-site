@@ -38,13 +38,31 @@
       <div class="asst-chips"></div>
       <form class="asst-in"><textarea class="i" rows="1" placeholder="Ask about jobs, the schedule, invoices, permits… or ask for a draft text" aria-label="Ask the office assistant"></textarea>
         <button class="btn primary" type="submit">Ask</button></form>
-      <p class="mini asst-foot">Looks things up in the CRM and Permit Progress. It can't change anything. Check anything important before you act on it.</p></div>`;
+      <p class="mini asst-foot">Looks things up in the CRM and Permit Progress, and can make changes for you: each change shows here first and only happens when you tap Do it.</p></div>`;
     const log = el.querySelector(".asst-log"), chips = el.querySelector(".asst-chips"), form = el.querySelector("form"), ta = form.querySelector("textarea"), clr = el.querySelector("[data-clear]");
 
+    function card(a, i, k) {
+      const st = a.state || "ready";
+      return `<div class="acard ${st}"><b>${esc(a.title)}</b>${a.detail ? `<div class="ad">${esc(a.detail)}</div>` : ""}
+        ${a.job_id ? `<a class="mini" href="#/job/${a.job_id}">Open the job</a>` : ""}
+        ${st === "ready" ? `<div class="aact"><button type="button" class="btn small primary" data-go="${i}:${k}">${a.sends ? "Send it" : "Do it"}</button><button type="button" class="btn small ghost" data-no="${i}:${k}">Cancel</button></div>`
+          : st === "busy" ? `<div class="mini">Working…</div>` : st === "done" ? `<div class="aok">✓ Done${a.note ? " · " + esc(a.note) : ""}</div>` : st === "failed" ? `<div class="err">${esc(a.note || "That didn't work.")}</div><div class="aact"><button type="button" class="btn small ghost" data-go="${i}:${k}">Try again</button></div>` : `<div class="mini">Cancelled</div>`}</div>`;
+    }
+    async function act(i, k, go) {
+      const a = msgs[i].actions[k];
+      if (!go) { a.state = "cancelled"; save(msgs); render(); return; }
+      a.state = "busy"; render();
+      try {
+        const r = await api(a.path, { method: a.method, body: a.body });
+        a.state = "done"; a.note = (r && r.warnings && r.warnings.length ? r.warnings.join(" ") : "") + (a.method === "POST" && a.path === "/jobs" && r && r.job_no ? `Job #${r.job_no}` : "");
+        if (a.path === "/jobs" && r && r.id) a.job_id = r.id;
+      } catch (e) { a.state = "failed"; a.note = e.message; }
+      save(msgs); render();
+    }
     function render() {
       log.innerHTML = msgs.map((m, i) => m.role === "user"
         ? `<div class="am u"><div class="bub">${esc(m.content)}</div></div>`
-        : `<div class="am a"><div class="bub">${md(m.content)}${m.looked_at && m.looked_at.length ? `<small class="lk">Looked at: ${esc(m.looked_at.join(", "))}</small>` : ""}
+        : `<div class="am a"><div class="bub">${md(m.content)}${(m.actions || []).map((a, k) => card(a, i, k)).join("")}${m.looked_at && m.looked_at.length ? `<small class="lk">Looked at: ${esc(m.looked_at.join(", "))}</small>` : ""}
             <button type="button" class="btn small ghost cp" data-copy="${i}">Copy${/Draft:/i.test(m.content) ? " draft" : ""}</button></div></div>`).join("")
         + (busy ? `<div class="am a"><div class="bub typing"><span></span><span></span><span></span></div></div>` : "");
       chips.innerHTML = msgs.length ? "" : SUGGEST.map((s) => `<button type="button" class="chip">${esc(s)}</button>`).join("");
@@ -53,6 +71,7 @@
       log.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
         try { await navigator.clipboard.writeText(draftOf(msgs[+b.dataset.copy].content)); b.textContent = "Copied"; setTimeout(() => (b.textContent = "Copy"), 1500); } catch (e) {}
       }));
+      log.querySelectorAll("[data-go],[data-no]").forEach((b) => b.addEventListener("click", () => { const [i, k] = (b.dataset.go || b.dataset.no).split(":").map(Number); act(i, k, !!b.dataset.go); }));
       chips.querySelectorAll(".chip").forEach((c) => c.addEventListener("click", () => ask(c.textContent)));
       log.scrollTop = log.scrollHeight;
     }
@@ -60,8 +79,9 @@
       q = String(q || "").trim(); if (!q || busy) return;
       msgs.push({ role: "user", content: q }); busy = true; ta.value = ""; render();
       try {
-        const r = await api("/assistant", { method: "POST", body: { messages: msgs.map(({ role, content }) => ({ role, content })) } });
-        msgs.push({ role: "assistant", content: r.reply, looked_at: r.looked_at });
+        const hist = msgs.map(({ role, content, actions }) => ({ role, content: content + (actions && actions.length ? `\n[Changes: ${actions.map((a) => `${a.title} — ${a.state === "done" ? "done" : a.state === "cancelled" ? "cancelled" : a.state === "failed" ? "failed: " + (a.note || "") : "not confirmed yet"}`).join("; ")}]` : "") }));
+        const r = await api("/assistant", { method: "POST", body: { messages: hist } });
+        msgs.push({ role: "assistant", content: r.reply, looked_at: r.looked_at, actions: (r.actions || []).map((a) => ({ ...a, state: "ready" })) });
       } catch (e) {
         msgs.push({ role: "assistant", content: "Sorry, something went wrong: " + (e.message || "try again.") });
       }

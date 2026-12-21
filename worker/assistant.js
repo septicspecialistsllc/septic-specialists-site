@@ -60,6 +60,104 @@ const TOOLS = [
     input_schema: { type: "object", properties: {} } },
 ];
 
+/* ---------- changes: proposed here, done only when the person taps "Do it" on the card ---------- */
+const S = { type: "string" }, N = { type: "number" };
+const W = (name, description, props, required) => ({ name, description: description + " Nothing changes until the person taps Do it on the card.", input_schema: { type: "object", properties: props, required } });
+const WRITE_TOOLS = [
+  W("add_note", "Add a note to a job's diary (copied to ServiceM8).", { job_no: N, text: S }, ["job_no", "text"]),
+  W("update_job", "Change a job's status, description, work done, job address or PO number.", { job_no: N, status: { type: "string", enum: ["Quote", "Work Order", "Completed", "Unsuccessful"] }, description: S, work_done: S, site_address: S, po_number: S }, ["job_no"]),
+  W("create_job", "Create a new job (a Quote) for an existing customer (customer_id) or a new customer (new_customer).", { customer_id: N, new_customer: { type: "object", properties: { name: S, mobile: S, phone: S, email: S, address: S } }, site_address: S, description: S, category: { type: "string", description: "Category name, optional" } }, []),
+  W("book_visit", "Book a visit on a job's schedule. kind: job (normal visit), pump (pump-out) or dump (dump truck run; loads = loads needed on the job).", { job_no: N, staff: { type: "string", description: "Staff member's name" }, date: { type: "string", description: "YYYY-MM-DD" }, start: { type: "string", description: "HH:MM 24h" }, end: { type: "string", description: "HH:MM 24h" }, kind: { type: "string", enum: ["job", "pump", "dump"] }, note: S, loads: N }, ["job_no", "staff", "date", "start", "end"]),
+  W("change_visit", "Move or reassign a booked visit (crm_visits.id).", { visit_id: N, staff: S, date: S, start: S, end: S, note: S }, ["visit_id"]),
+  W("cancel_visit", "Remove a booked visit (crm_visits.id) from the schedule and ServiceM8.", { visit_id: N }, ["visit_id"]),
+  W("add_line_item", "Add a line to a job's quote/invoice.", { job_no: N, name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, ["job_no", "name", "qty", "price"]),
+  W("update_line_item", "Change a quote/invoice line (crm_job_items.id).", { item_id: N, name: S, qty: N, price: N }, ["item_id"]),
+  W("remove_line_item", "Remove a quote/invoice line (crm_job_items.id).", { item_id: N }, ["item_id"]),
+  W("update_customer", "Change a customer's name, phone, mobile, email, address or notes.", { customer_id: N, name: S, phone: S, mobile: S, email: S, address: S, notes: S }, ["customer_id"]),
+  W("set_sand_loads", "Set how many sand/fill loads a job needs (dump truck board). null clears it back to the quote.", { job_no: N, loads: { type: ["number", "null"] } }, ["job_no", "loads"]),
+  W("record_payment", "Record a payment received on a job.", { job_no: N, amount: N, method: { type: "string", enum: ["Card", "Check", "Cash", "ACH / Bank transfer", "Financing", "Other"] }, date: { type: "string", description: "YYYY-MM-DD, default today" }, note: S }, ["job_no", "amount", "method"]),
+  W("send_text", "Text a customer about a job (sent from the office number). to = phone number.", { job_no: N, to: S, message: S }, ["job_no", "to", "message"]),
+];
+const money = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const hm = (t) => { const [h, m] = String(t).split(":").map(Number); return `${h % 12 || 12}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; };
+const day = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
+const okD = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || ""), okT = (t) => /^\d{1,2}:\d{2}$/.test(t || "");
+
+async function proposeAction(env, name, x) {
+  const db = env.CRM_DB;
+  const job = async (no) => {
+    const j = await db.prepare("SELECT j.id, j.job_no, j.status, j.description, j.site_address, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.job_no = ? AND j.active = 1").bind(+no).first();
+    if (!j) throw new Error(`There's no job #${no}.`); return j;
+  };
+  const jl = (j) => `job #${j.job_no}${j.customer ? " (" + j.customer + ")" : ""}`;
+  const staff = async (name) => {
+    const rows = (await db.prepare("SELECT id, name FROM crm_staff WHERE active = 1 AND name LIKE ?").bind(`%${String(name || "").trim()}%`).all()).results;
+    if (!rows.length) throw new Error(`No active staff member matches "${name}".`);
+    if (new Set(rows.map((r) => r.name.toLowerCase())).size === 1) return rows[0];
+    if (rows.length > 1) { const ex = rows.find((r) => r.name.toLowerCase() === String(name).trim().toLowerCase()); if (ex) return ex; throw new Error(`"${name}" matches ${rows.map((r) => r.name).join(", ")}. Which one?`); }
+    return rows[0];
+  };
+  const pick = (o, keys) => Object.fromEntries(keys.filter((k) => o[k] !== undefined && o[k] !== null && o[k] !== "").map((k) => [k, o[k]]));
+  switch (name) {
+    case "add_note": { const j = await job(x.job_no); const t = String(x.text || "").trim(); if (!t) throw new Error("The note is empty.");
+      return { method: "POST", path: `/jobs/${j.id}/notes`, body: { body: t }, title: `Add a note to ${jl(j)}`, detail: t, job_id: j.id }; }
+    case "update_job": { const j = await job(x.job_no); const b = pick(x, ["status", "description", "work_done", "site_address", "po_number"]);
+      if (!Object.keys(b).length) throw new Error("Nothing to change.");
+      const lines = Object.entries(b).map(([k, v]) => k === "status" ? `Status: ${j.status} → ${v}` : `${k.replace("_", " ").replace(/^./, (c) => c.toUpperCase())}: ${v}`);
+      return { method: "PATCH", path: `/jobs/${j.id}`, body: b, title: `Change ${jl(j)}`, detail: lines.join("\n"), job_id: j.id }; }
+    case "create_job": {
+      const b = pick(x, ["site_address", "description"]);
+      let who;
+      if (x.customer_id) { const c = await db.prepare("SELECT id, name FROM crm_customers WHERE id = ?").bind(+x.customer_id).first(); if (!c) throw new Error("Customer not found."); b.customer_id = c.id; who = c.name; }
+      else if (x.new_customer && x.new_customer.name) { b.new_customer = pick(x.new_customer, ["name", "mobile", "phone", "email", "address"]); who = x.new_customer.name + " (new customer)"; }
+      else if (!b.site_address) throw new Error("Give a customer or a job address.");
+      if (x.category) { const c = await db.prepare("SELECT id, name FROM crm_categories WHERE active = 1 AND name LIKE ?").bind(`%${x.category}%`).first(); if (c) { b.category_id = c.id; } }
+      return { method: "POST", path: "/jobs", body: b, title: `Create a new quote${who ? " for " + who : ""}`, detail: [b.site_address && "Address: " + b.site_address, b.description && "Description: " + b.description, x.category && "Category: " + x.category].filter(Boolean).join("\n") };
+    }
+    case "book_visit": { const j = await job(x.job_no), st = await staff(x.staff);
+      if (!okD(x.date) || !okT(x.start) || !okT(x.end)) throw new Error("Give the date as YYYY-MM-DD and times as HH:MM.");
+      const kind = ["job", "pump", "dump"].includes(x.kind) ? x.kind : "job";
+      const b = { staff_id: st.id, start_at: `${x.date} ${x.start.padStart(5, "0")}`, end_at: `${x.date} ${x.end.padStart(5, "0")}`, kind, note: x.note || "" };
+      if (kind === "dump" && x.loads !== undefined && x.loads !== null) b.loads = x.loads;
+      return { method: "POST", path: `/jobs/${j.id}/visits`, body: b, title: `Book ${st.name} on ${jl(j)}`, job_id: j.id,
+        detail: `${kind === "pump" ? "Pump-out" : kind === "dump" ? "Dump truck" : "Job visit"} · ${day(x.date)}, ${hm(x.start)}–${hm(x.end)}${b.loads !== undefined ? ` · ${b.loads} loads needed` : ""}${x.note ? "\nNote: " + x.note : ""}` }; }
+    case "change_visit": {
+      const v = await db.prepare("SELECT v.*, j.job_no, s.name AS staff FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.id = ? AND v.active = 1").bind(+x.visit_id).first();
+      if (!v) throw new Error("That booking isn't on the schedule.");
+      const d = x.date || v.start_at.slice(0, 10), s0 = x.start || v.start_at.slice(11, 16), e0 = x.end || v.end_at.slice(11, 16);
+      if (!okD(d) || !okT(s0) || !okT(e0)) throw new Error("Give the date as YYYY-MM-DD and times as HH:MM.");
+      const st = x.staff ? await staff(x.staff) : { id: v.staff_id, name: v.staff };
+      const b = { staff_id: st.id, start_at: `${d} ${s0.padStart(5, "0")}`, end_at: `${d} ${e0.padStart(5, "0")}` }; if (x.note !== undefined) b.note = x.note;
+      return { method: "PATCH", path: `/visits/${v.id}`, body: b, title: `Change the booking on job #${v.job_no}`, job_id: v.job_id,
+        detail: `From: ${v.staff || "?"}, ${day(v.start_at.slice(0, 10))} ${hm(v.start_at.slice(11, 16))}–${hm(v.end_at.slice(11, 16))}\nTo: ${st.name}, ${day(d)} ${hm(s0)}–${hm(e0)}` }; }
+    case "cancel_visit": {
+      const v = await db.prepare("SELECT v.*, j.job_no, s.name AS staff FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.id = ? AND v.active = 1").bind(+x.visit_id).first();
+      if (!v) throw new Error("That booking isn't on the schedule.");
+      return { method: "DELETE", path: `/visits/${v.id}`, title: `Remove a booking from job #${v.job_no}`, job_id: v.job_id, detail: `${v.staff || "?"}, ${day(v.start_at.slice(0, 10))} ${hm(v.start_at.slice(11, 16))}–${hm(v.end_at.slice(11, 16))}` }; }
+    case "add_line_item": { const j = await job(x.job_no); if (!x.name || !(+x.qty > 0)) throw new Error("Give the line's name and quantity.");
+      return { method: "POST", path: `/jobs/${j.id}/items`, body: { name: x.name, qty: +x.qty, price: +x.price || 0 }, title: `Add a line to ${jl(j)}`, job_id: j.id, detail: `${x.qty} × ${x.name} @ ${money(x.price)} = ${money(x.qty * x.price)}` }; }
+    case "update_line_item": case "remove_line_item": {
+      const it = await db.prepare("SELECT i.*, j.job_no FROM crm_job_items i JOIN crm_jobs j ON j.id = i.job_id WHERE i.id = ? AND i.active = 1").bind(+x.item_id).first();
+      if (!it) throw new Error("That line isn't on the job.");
+      if (name === "remove_line_item") return { method: "DELETE", path: `/items/${it.id}`, title: `Remove a line from job #${it.job_no}`, job_id: it.job_id, detail: `${it.qty} × ${it.name} @ ${money(it.price)}` };
+      const b = pick(x, ["name", "qty", "price"]); if (!Object.keys(b).length) throw new Error("Nothing to change.");
+      return { method: "PATCH", path: `/items/${it.id}`, body: b, title: `Change a line on job #${it.job_no}`, job_id: it.job_id,
+        detail: `From: ${it.qty} × ${it.name} @ ${money(it.price)}\nTo: ${b.qty ?? it.qty} × ${b.name ?? it.name} @ ${money(b.price ?? it.price)}` }; }
+    case "update_customer": {
+      const c = await db.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(+x.customer_id).first(); if (!c) throw new Error("Customer not found.");
+      const b = pick(x, ["name", "phone", "mobile", "email", "address", "notes"]); if (!Object.keys(b).length) throw new Error("Nothing to change.");
+      return { method: "PATCH", path: `/customers/${c.id}`, body: b, title: `Change customer ${c.name}`, detail: Object.entries(b).map(([k, v]) => `${k[0].toUpperCase() + k.slice(1)}: ${c[k] || "(blank)"} → ${v}`).join("\n") }; }
+    case "set_sand_loads": { const j = await job(x.job_no);
+      return { method: "PUT", path: `/jobs/${j.id}/sand`, body: { needed: x.loads }, title: `Set sand / fill loads on ${jl(j)}`, job_id: j.id, detail: x.loads === null ? "Back to the quantity on the quote" : `${x.loads} loads needed` }; }
+    case "record_payment": { const j = await job(x.job_no); if (!(+x.amount > 0)) throw new Error("Give the amount.");
+      return { method: "POST", path: `/jobs/${j.id}/payments`, body: { amount: +x.amount, method: x.method, paid_at: okD(x.date) ? x.date : undefined, note: x.note || "" }, title: `Record a payment on ${jl(j)}`, job_id: j.id,
+        detail: `${money(x.amount)} by ${x.method}${okD(x.date) ? " on " + day(x.date) : " today"}${x.note ? "\nNote: " + x.note : ""}` }; }
+    case "send_text": { const j = await job(x.job_no); const t = String(x.message || "").trim(); if (!x.to || !t) throw new Error("Give the number and the message.");
+      return { method: "POST", path: `/jobs/${j.id}/sms`, body: { to: x.to, body: t }, title: `Text ${x.to} about ${jl(j)}`, job_id: j.id, detail: t, sends: true }; }
+  }
+  throw new Error("Unknown change.");
+}
+
 function systemPrompt(user, crmSchema, permitSchema, now) {
   return `You are the office assistant inside the Septic Specialists LLC CRM (septic installs, repairs, pump-outs and inspections around Jacksonville and St. Augustine, Florida). You are talking to ${user.name}, who works in the office.
 
@@ -68,7 +166,8 @@ Right now it is ${now} (America/New_York). "Today", "tomorrow", "this week" etc.
 What you do:
 - Answer questions about jobs, customers, the schedule, invoices and payments, quotes, permits and inspections, truck receipts and the team, using the tools. Always look the data up; never guess numbers, names or dates.
 - Draft customer texts, emails, notes and job descriptions when asked. Keep texts short and friendly and sign them "Septic Specialists". Office phone: 904-999-0087. Put each draft on its own lines after a line saying "Draft:" so it's easy to copy.
-- You can't change anything in the CRM (no booking, editing, sending or deleting). If asked, say so briefly and tell them where in the CRM to do it.
+- You can also make changes with the change tools (notes, job status and details, new jobs, bookings, quote/invoice lines, customers, sand loads, payments, texts). A change tool does NOT do it: it puts a card in front of ${user.name} with Do it / Cancel, and only their tap makes the change. So never say something is done; say "Tap Do it to confirm." Look things up first (job numbers, visit ids, item ids, customer ids, staff names, current values) so the card is right. Only propose what was asked; for several changes propose each one. Don't delete jobs, customers or payments, and don't change staff or settings — say they need to do that in the CRM.
+- Earlier messages may end with "[Changes: …]" showing which cards were done or cancelled.
 
 How the data works:
 - crm_jobs.status is Quote, Work Order, Completed or Unsuccessful. Only rows with active = 1 are real; ignore active = 0 in every table.
@@ -116,13 +215,13 @@ export async function officeAssistant(request, env, user, deps) {
   const now = new Date().toLocaleString("en-US", { timeZone: "America/New_York", weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
   const system = systemPrompt(user, await schemaText(env.CRM_DB, "crm"), await schemaText(env.DB, "permits"), now);
   const messages = [...history];
-  const used = [];
+  const used = [], actions = [];
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const out = await callClaude(env, { max_tokens: 1500, system, tools: TOOLS, messages });
+    const out = await callClaude(env, { max_tokens: 1500, system, tools: [...TOOLS, ...WRITE_TOOLS], messages });
     const calls = (out.content || []).filter((c) => c.type === "tool_use");
     if (out.stop_reason !== "tool_use" || !calls.length) {
       const text = (out.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
-      return json({ reply: text || "Sorry, I didn't get an answer. Try asking another way.", looked_at: [...new Set(used)] });
+      return json({ reply: text || (actions.length ? "Check the change below and tap Do it to confirm." : "Sorry, I didn't get an answer. Try asking another way."), looked_at: [...new Set(used)], actions });
     }
     messages.push({ role: "assistant", content: out.content });
     const results = [];
@@ -136,7 +235,10 @@ export async function officeAssistant(request, env, user, deps) {
           const u = new URL("https://x/?period=" + encodeURIComponent(c.input.period || "week") + (c.input.date ? "&date=" + encodeURIComponent(c.input.date) : ""));
           r = await (await deps.teamStats(env, u)).json();
         } else if (c.name === "truck_board") { used.push("Truck board"); r = await deps.boardData(env); }
-        else r = { error: "Unknown tool." };
+        else if (WRITE_TOOLS.some((t) => t.name === c.name)) {
+          try { const a = await proposeAction(env, c.name, c.input || {}); a.id = "a" + (actions.length + 1); actions.push(a); r = { queued: true, card: a.id, shows: a.title + (a.detail ? " — " + a.detail : ""), note: "Waiting for the person to tap Do it. Not done yet." }; }
+          catch (e) { r = { error: e.message }; }
+        } else r = { error: "Unknown tool." };
       } catch (e) { r = { error: String(e.message || e).slice(0, 300) }; }
       let s = JSON.stringify(r);
       if (s.length > 60000) s = s.slice(0, 60000) + "…(cut off: narrow the query)";
@@ -144,5 +246,5 @@ export async function officeAssistant(request, env, user, deps) {
     }
     messages.push({ role: "user", content: results });
   }
-  return json({ reply: "That one needed too many lookups. Try a narrower question (a date range, a customer or a job number).", looked_at: [...new Set(used)] });
+  return json({ reply: "That one needed too many lookups. Try a narrower question (a date range, a customer or a job number).", looked_at: [...new Set(used)], actions });
 }
