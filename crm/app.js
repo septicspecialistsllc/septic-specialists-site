@@ -1036,7 +1036,7 @@
       box.querySelectorAll("select[data-ak]").forEach((x) => x.addEventListener("change", () => (ap[x.dataset.ak] = x.value)));
     }
     // Boxes to type the real measured distances (left blank, the plan shows the distance it measured).
-    const OV_KEYS = { well: ["lot", "septic"], meter: ["lot", "septic"], shed: ["lot"], tank: ["lot", "house"], dosing: ["lot", "house"], drainfield: ["lot", "house"], nwell: ["lot", "septic"] };
+    const OV_KEYS = { well: ["lot", "septic"], meter: ["lot", "septic"], shed: ["lot"], tank: ["lot", "house"], dosing: ["lot", "house"], drainfield: ["lot", "house"], nwell: ["lot", "septic"], pond: ["septic"], ditch: ["septic"], standing: ["septic"] };
     const OV_LABEL = { lot: "to lot line", house: "to house", septic: "to septic" };
     // (Older plans may hold typed labels; distances now always match the drawing.)
     const ovInputs = (f, k, i) => `<span class="dov ${f ? "" : "hidden"}" data-fovk="${k}"${i !== null ? ` data-fovi="${i}"` : ""}>${(OV_KEYS[k] || []).map((key) =>
@@ -1057,7 +1057,7 @@
           <div style="grid-column:1/-1"><label class="f">Wording on the plan</label><input class="i" data-plabel maxlength="40" value="${esc(pl.label || "HOUSE")}" placeholder="HOUSE"></div></div>
         <label class="f">Add to the site plan</label>
         <div class="featctl">${Object.entries(window.SitePlan.FEATURES).filter(([, d]) => !d.many).map(([k, d]) => { const f = (pl.features || []).find((x) => x.type === k);
-          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : "Shed"}</label>
+          return `<div class="featrow"><label class="check"><input type="checkbox" data-feat="${k}" ${f ? "checked" : ""}> ${k === "well" ? "Well" : k === "meter" ? "Water meter" : k === "tank" ? "Septic tank" : k === "dosing" ? "Dosing tank" : k === "drainfield" ? "Drain field" : k === "shed" ? "Shed" : k === "pond" ? "Pond" : k === "ditch" ? "Ditch" : "Standing water"}</label>
             ${!d.round && k !== "meter" ? `<span class="fsize ${f ? "" : "hidden"}"><input class="i" type="number" min="1" data-fw="${k}" value="${f ? f.w || d.w : d.w}" aria-label="Width (ft)"> × <input class="i" type="number" min="1" data-fh="${k}" value="${f ? f.h || d.h : d.h}" aria-label="Length (ft)"> ft
               <button type="button" class="iconbtn" data-frot="${k}" title="Turn 90°" aria-label="Turn 90 degrees">⟳</button></span>` : ""}
             <span class="fdist mini" data-fdist="${k}"></span>${ovInputs(f, k, null)}</div>`; }).join("")}</div>
@@ -1156,7 +1156,7 @@
         const idx = box.dataset.fovi !== undefined ? +box.dataset.fovi : np.features.findIndex((x) => x.type === box.dataset.fovk);
         const f = np.features[idx]; if (!f || !isFinite(want) || want < 0) return;
         delete f.ov;
-        for (let k = 0; k < 4; k++) {
+        for (let k = 0; k < 12; k++) {
           const L = window.SitePlan.layout(cur.parcel, np, agentInfo(), ctl.date()), m = (L.feats || []).find((x) => x.i === idx);
           const have = m && m["to_" + key], v = m && m.vec && m.vec[key];
           if (have === null || have === undefined || !v || Math.abs(have - want) < 0.05) break;

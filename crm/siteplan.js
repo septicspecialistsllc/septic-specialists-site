@@ -15,6 +15,10 @@
     dosing: { label: "DOSING TANK", short: "DT", w: 6, h: 8 },
     drainfield: { label: "DRAIN FIELD", short: "DF", w: 20, h: 40, dash: [5, 3] },
     shed: { label: "SHED", short: "SHED", w: 10, h: 12 },
+    // Surface water: measured to the closest septic part.
+    pond: { label: "POND", short: "POND", w: 40, h: 30, oval: true, water: true },
+    ditch: { label: "DITCH", short: "DITCH", w: 4, h: 80, water: true, ditch: true },
+    standing: { label: "STANDING WATER", short: "SW", w: 25, h: 15, oval: true, dash: [1.5, 2], water: true },
     nwell: { label: "NEIGHBOR WELL", short: "NW", w: 4, h: 4, round: true, min: 9, outside: true, many: true },
     nowell: { label: "VACANT LOT - NO WELL", textOnly: true, outside: true, many: true },
   };
@@ -285,7 +289,7 @@
     const pg = ([x, y]) => [ox + x * k, oy + y * k];
     // Where a placed item goes when it's first ticked: spread around the middle of the lot.
     const cx0 = (Math.min(...lot.map((p) => p[0])) + Math.max(...lot.map((p) => p[0]))) / 2, cy0 = (Math.min(...lot.map((p) => p[1])) + Math.max(...lot.map((p) => p[1]))) / 2;
-    const spot = { well: [-0.3, 0.3], meter: [-0.35, -0.42], tank: [0.15, 0.05], dosing: [0.3, 0.05], drainfield: [0.15, 0.3], shed: [-0.3, 0.38] };
+    const spot = { well: [-0.3, 0.3], meter: [-0.35, -0.42], tank: [0.15, 0.05], dosing: [0.3, 0.05], drainfield: [0.15, 0.3], shed: [-0.3, 0.38], pond: [-0.32, 0.12], ditch: [0.44, 0.2], standing: [-0.2, -0.22] };
     const spanX = maxX - minX, spanY = maxY - Math.max(minY, 0);
 
     const out = []; // {t:"line",a,b,w,dash} {t:"text",p,s,size,angle,bold,anchor}
@@ -369,21 +373,31 @@
       out.push({ t: "hit", a: [c[0] - pw / 2 - 6, c[1] - ph / 2 - 6], b: [c[0] + pw / 2 + 6, c[1] + ph / 2 + 14] });
       { const ib = { x0: c[0] - pw / 2, x1: c[0] + pw / 2, y0: c[1] - ph / 2, y1: c[1] + ph / 2 }; boxes.push(ib); blocks["f" + i] = ib; }
       if (def.round) out.push({ t: "circle", c, r: pw / 2, w: 1.1 });
-      else {
+      else if (def.oval) {
+        out.push({ t: "ellipse", c, rx: pw / 2, ry: ph / 2, w: 1.1, dash: def.dash });
+        if (f.type === "pond") for (const [dx, dy] of [[-0.25, 0.22], [0.12, -0.2]]) { // a couple of water marks inside
+          const x = c[0] + dx * pw, y = c[1] + dy * ph, s2 = Math.min(pw, 24) * 0.18; line([x - s2, y], [x + s2, y], 0.4); line([x - s2 * 0.6, y - 2.5], [x + s2 * 0.6, y - 2.5], 0.4);
+        }
+      } else if (def.ditch) {
+        const x0 = c[0] - pw / 2, x1 = c[0] + pw / 2, y0 = c[1] - ph / 2, y1 = c[1] + ph / 2;
+        if (pw >= ph) { line([x0, y0], [x1, y0], 1); line([x0, y1], [x1, y1], 1); line([x0, c[1]], [x1, c[1]], 0.4, [6, 3]); }
+        else { line([x0, y0], [x0, y1], 1); line([x1, y0], [x1, y1], 1); line([c[0], y0], [c[0], y1], 0.4, [6, 3]); }
+      } else {
         const x0 = c[0] - pw / 2, x1 = c[0] + pw / 2, y0 = c[1] - ph / 2, y1 = c[1] + ph / 2;
         [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]].forEach(([a, b]) => line(a, b, 1.1, def.dash));
         if (f.type === "drainfield") for (const t of [1, 3]) { const yy = f.rot ? null : y0 + (ph * t) / 4, xx = f.rot ? x0 + (pw * t) / 4 : null; if (yy !== null) line([x0 + 3, yy], [x1 - 3, yy], 0.4, [2, 2]); else line([xx, y0 + 3], [xx, y1 - 3], 0.4, [2, 2]); }
       }
       const name = (f.label || def.label) + (f.off ? " (OFF PAGE)" : ""), size = 6.5;
       // Size under the name for tanks, drain field and shed (e.g. 20' x 40').
-      const dimTxt = !def.round && f.type !== "meter" ? `${ft(w)} x ${ft(h)}` : "";
+      const dimTxt = !def.round && f.type !== "meter" ? (def.ditch ? `${ft(Math.max(w, h))} LONG` : `${ft(w)} x ${ft(h)}`) : "";
       const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
       const fitsTwo = fitsInside && ph > size * 2 + 6 && dimTxt.length * 6 * 0.55 < pw - 4;
       if (fitsTwo) { text([c[0], c[1] + 3.5], name, size, { bold: true }); text([c[0], c[1] - 4.5], dimTxt, 6); }
       else if (fitsInside) { text([c[0], c[1]], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] - ph / 2 - 6], dimTxt, 6, { blk: "f" + i }); }
       else { text([c[0], c[1] + ph / 2 + (dimTxt ? 13 : 6)], name, size, { bold: true, blk: "f" + i }); if (dimTxt) text([c[0], c[1] + ph / 2 + 5], dimTxt, 6, { blk: "f" + i }); }
       // Distance to the nearest lot line and to the house (proposed house, or the nearest existing building).
-      const shape = def.round ? [[f.x, f.y]] : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
+      const shape = def.round ? [[f.x, f.y]] : def.oval ? Array.from({ length: 28 }, (_, j) => [f.x + (w / 2) * Math.cos((j * Math.PI) / 14), f.y + (h / 2) * Math.sin((j * Math.PI) / 14)])
+        : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
       const rad = def.round ? w / 2 : 0;
       const measure = (target) => {
         const g = gap(shape, target); if (!isFinite(g.d)) return null;
@@ -393,7 +407,7 @@
       const inLot = shape.every((p) => inside(p, lot));
       const toLot = measure(lot);
       // The well, water meter and shed are measured to the lot line (and the septic), not to the house.
-      const homes = def.outside || f.type === "well" || f.type === "meter" || f.type === "shed" ? [] : house ? [house] : blds;
+      const homes = def.outside || def.water || f.type === "well" || f.type === "meter" || f.type === "shed" ? [] : house ? [house] : blds;
       let toHouse = null;
       for (const hb of homes) { const g = measure(hb); if (g && (!toHouse || g.d < toHouse.d)) toHouse = g; }
       if (toHouse && homes.some((hb) => shape.some((p) => inside(p, hb)))) toHouse = { ...toHouse, d: 0 };
@@ -414,10 +428,10 @@
             let best = null; for (const R of obst) { const t = ray(o, dv, R); if (t !== null && (best === null || t < best)) best = t; }
             if (best !== null) dim({ p: o, q: [o[0] + dv[0] * best, o[1] + dv[1] * best], d: best });
           }
-        } else { if (!f.off) dim(toLot); dim(toHouse); }
+        } else if (!def.water) { if (!f.off) dim(toLot); dim(toHouse); }
       }
       let toSeptic = null;
-      if (f.type === "well" || f.type === "meter" || f.type === "nwell") {
+      if (f.type === "well" || f.type === "meter" || f.type === "nwell" || def.water) {
         for (const o of plan.features || []) {
           if (!SEPTIC.includes(o.type) || o.x === undefined) continue;
           const g = measure(outline(o)); if (g && (!toSeptic || g.d < toSeptic.d)) toSeptic = { ...g, name: FEATURES[o.type].label.toLowerCase() };
@@ -439,7 +453,7 @@
       // Direction to push the item to change each distance (unit vector from the target toward the item, in feet).
       const unit = (g) => { if (!g) return null; const vx = g.p[0] - g.q[0], vy = g.p[1] - g.q[1], L = Math.hypot(vx, vy); return L > 0.01 ? [vx / L, vy / L] : null; };
       const vec = { lot: unit(toLot), house: unit(toHouse), septic: toSeptic && !toSeptic.typed ? unit(toSeptic) : null };
-      feats.push({ i, vec, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
+      feats.push({ i, vec, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off || def.water ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
     const na = th + Math.PI / 2, nc = [D.x1 - 26, D.y1 - 34];
@@ -461,6 +475,7 @@
     const Y = (y) => PAGE_H - y;
     const one = (e) => {
       if (e.t === "hit") return `<rect x="${e.a[0].toFixed(1)}" y="${Y(e.b[1]).toFixed(1)}" width="${(e.b[0] - e.a[0]).toFixed(1)}" height="${(e.b[1] - e.a[1]).toFixed(1)}" fill="transparent" stroke="none"/>`;
+      if (e.t === "ellipse") return `<ellipse cx="${e.c[0].toFixed(1)}" cy="${Y(e.c[1]).toFixed(1)}" rx="${e.rx.toFixed(1)}" ry="${e.ry.toFixed(1)}" fill="none" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
       if (e.t === "circle") return `<circle cx="${e.c[0].toFixed(1)}" cy="${Y(e.c[1]).toFixed(1)}" r="${e.r.toFixed(1)}" fill="none" stroke="#000" stroke-width="${e.w}"/>`;
       if (e.t === "line") return `<line x1="${e.a[0].toFixed(1)}" y1="${Y(e.a[1]).toFixed(1)}" x2="${e.b[0].toFixed(1)}" y2="${Y(e.b[1]).toFixed(1)}" stroke="#000" stroke-width="${e.w}"${e.dash ? ` stroke-dasharray="${e.dash.join(" ")}"` : ""}/>`;
       const x = e.p[0].toFixed(1), y = Y(e.p[1]).toFixed(1);
@@ -483,6 +498,7 @@
     const clean = (s) => String(s).replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, "-").replace(/·/g, "-").replace(/[^\x20-\x7E\xA0-\xFF]/g, "");
     for (const e of L.pieces) {
       if (e.t === "hit") continue;
+      if (e.t === "ellipse") { page.drawEllipse({ x: e.c[0], y: e.c[1], xScale: e.rx, yScale: e.ry, borderWidth: e.w, borderColor: black, borderDashArray: e.dash || undefined }); continue; }
       if (e.t === "circle") { page.drawCircle({ x: e.c[0], y: e.c[1], size: e.r, borderWidth: e.w, borderColor: black }); continue; }
       if (e.t === "line") { page.drawLine({ start: { x: e.a[0], y: e.a[1] }, end: { x: e.b[0], y: e.b[1] }, thickness: e.w, color: black, dashArray: e.dash || undefined }); continue; }
       const f = e.bold ? bold : font, s = clean(e.s), w = f.widthOfTextAtSize(s, e.size);
