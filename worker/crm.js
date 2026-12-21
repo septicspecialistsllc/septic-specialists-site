@@ -34,6 +34,7 @@ import {
   stripeOn, publicPay, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
   qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
 } from "./payments.js";
+import { collectVoice, collectKey, collectStatus, statementPage, collectionsOverview, saveCollectSettings, saveCustomerCollect, customerCollect, collectNow } from "./collections.js";
 
 const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
@@ -140,6 +141,11 @@ export async function handleCrm(request, env, ctx) {
     if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})$/)) && method === "GET") return publicPay(env, pm[1], url);
     if (path === "/public/stripe/webhook" && method === "POST") return stripeWebhook(request, env, ctx);
     if (path === "/public/qbo/callback" && method === "GET") return qboCallback(env, url);
+    // Payment reminder calls (Twilio voice) and the customer's "what you owe" page.
+    if (path === "/public/twilio/collect/voice" && method === "POST") return collectVoice(request, env, url);
+    if (path === "/public/twilio/collect/key" && method === "POST") return collectKey(request, env, url);
+    if (path === "/public/twilio/collect/status" && method === "POST") return collectStatus(request, env);
+    if ((pm = path.match(/^\/public\/statement\/([0-9a-f]{64})$/)) && method === "GET") return statementPage(env, pm[1], url);
 
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
@@ -271,6 +277,15 @@ export async function handleCrm(request, env, ctx) {
       if (method === "GET") return office() || getCustomer(env, +m[1]);
       if (method === "PATCH") return office() || saveCustomer(request, env, user, +m[1]);
     }
+    // Payment reminders
+    if (path === "/collections" && method === "GET") return office() || collectionsOverview(env);
+    if (path === "/collections/settings" && method === "PUT") return admin() || saveCollectSettings(request, env);
+    if (path === "/collections/bulk" && method === "PATCH") return office() || saveCustomerCollect(request, env, null);
+    if ((m = path.match(/^\/customers\/(\d+)\/collect$/))) {
+      if (method === "GET") return office() || customerCollect(env, +m[1]);
+      if (method === "PATCH") return office() || saveCustomerCollect(request, env, +m[1]);
+    }
+    if ((m = path.match(/^\/customers\/(\d+)\/collect\/now$/)) && method === "POST") return office() || collectNow(request, env, user, +m[1], url);
 
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
 
@@ -1978,7 +1993,7 @@ fetch(location.pathname+"/approve",{method:"POST",headers:{"Content-Type":"appli
 .catch(function(e){err.textContent=e.message;b.disabled=false;b.textContent="Approve estimate";});};})();</script>`;
 }
 
-async function ensureToken(env, job) {
+export async function ensureToken(env, job) {
   if (job.doc_token) return job.doc_token;
   const t = randomToken();
   await env.CRM_DB.prepare("UPDATE crm_jobs SET doc_token = ? WHERE id = ?").bind(t, job.id).run();
@@ -2387,7 +2402,7 @@ export async function twilioSend(env, to, body, origin, mediaUrls = []) {
 }
 
 // Twilio signs every webhook: base64(HMAC-SHA1(auth token, full URL + each POST param name+value, sorted by name)).
-async function twilioVerify(request, env, params) {
+export async function twilioVerify(request, env, params) {
   const sig = request.headers.get("X-Twilio-Signature") || "";
   if (!sig || !env.TWILIO_AUTH_TOKEN) return false;
   const data = request.url + [...params.keys()].sort().map((k) => k + params.get(k)).join("");

@@ -22,6 +22,7 @@ import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { handleCrm, syncChanges } from "./crm.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
+import { runCollections } from "./collections.js";
 import { qboSyncPending } from "./payments.js";
 import { handleStaff, gate as staffGate } from "./staff.js";
 import { handleFleet } from "./fleet.js";
@@ -69,6 +70,8 @@ export default {
     if (event.cron === "*/5 * * * *") {
       if (env.CRM_DB) {
         ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
+        // Payment reminders (calls/texts/emails) to ticked customers, only inside the calling hours.
+        ctx.waitUntil(runCollections(env, SITE_URL).then((r) => r.sent && console.log("collections", JSON.stringify(r))).catch((e) => console.log("collections error", String(e))));
         if (new Date().getUTCMinutes() < 5 || env.REPEAT_EVERY_RUN) ctx.waitUntil(runRepeatJobs(env, ctx).then((r) => r.made.length && console.log("repeat jobs", JSON.stringify(r))).catch((e) => console.log("repeat jobs error", String(e))));
       }
       const mm = new Date().getUTCMinutes(); if (mm < 15 || mm > 19) return;

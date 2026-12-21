@@ -1854,7 +1854,7 @@
     const views = [["ready", "Ready to invoice"], ["unpaid", "Sent, not paid"], ["paid", "Paid"], ["quotes", "Estimates to send"]];
     const view = params.get("view") || S.invView || "ready"; S.invView = view;
     $app.innerHTML = shell("invoicing", `<div class="pagehead"><h1>Invoicing</h1><div class="search"><span>${I.search}</span><input class="i" id="q" placeholder="Job #, customer or address"></div></div>
-      <div class="chips">${views.map(([v, l]) => `<a class="chip ${view === v ? "on" : ""}" href="#/invoicing?view=${v}">${l}</a>`).join("")}</div>
+      <div class="chips">${views.map(([v, l]) => `<a class="chip ${view === v ? "on" : ""}" href="#/invoicing?view=${v}">${l}</a>`).join("")}<a class="chip" href="#/collections">📞 Payment reminders</a></div>
       <div id="list">${loading()}</div>`);
     const load = async (q = "") => {
       const d = await api(`/invoicing?view=${view}${q ? "&q=" + encodeURIComponent(q) : ""}`);
@@ -2775,12 +2775,111 @@
         <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd></dl>
         ${c.notes ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(c.notes)}</p>` : ""}</div>
         <div class="card"><h3>Contacts</h3>${d.contacts.map((x) => `<div class="contact"><div class="bd"><div class="ty">${esc(x.type || "")}${x.is_primary ? " · PRIMARY" : ""}</div><b>${esc([x.first, x.last].filter(Boolean).join(" "))}</b>
-          <div class="mini">${[tel(x.mobile), tel(x.phone), esc(x.email || "")].filter(Boolean).join(" · ")}</div></div></div>`).join("") || `<div class="none">No contacts.</div>`}</div></div></div>`);
+          <div class="mini">${[tel(x.mobile), tel(x.phone), esc(x.email || "")].filter(Boolean).join(" · ")}</div></div></div>`).join("") || `<div class="none">No contacts.</div>`}</div>
+        <div class="card" id="collect">${loading()}</div></div></div>`);
     $app.querySelector("[data-edit]").addEventListener("click", () => customerSheet(c, () => showCustomer(id)));
+    collectCard(id);
     $app.querySelector("[data-new]").addEventListener("click", () => {
       newJob({ site_address: c.address });
       setTimeout(() => { const f = document.querySelector(".scrim form"); if (!f) return; f.querySelector("[name=customer_id]").value = c.id; f.querySelector("[data-cust-q]").value = c.name; f.querySelector("[data-newcust]").classList.add("hidden"); }, 30);
     });
+  }
+
+  /* ---------- payment reminders (calls / texts / emails for unpaid invoices) ---------- */
+  const DAYN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const hm12 = (t) => { const [h, m] = String(t).split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "am" : "pm"}`; };
+  const hoursText = (c) => `${c.days.map((d) => DAYN[d]).join(", ") || "no days"} · ${hm12(c.start)}–${hm12(c.end)}`;
+  const nextDue = (x) => (!x.collect_on ? "" : !x.collect_last ? "next round" : (() => { const d = new Date(x.collect_last.replace(" ", "T") + "Z"); d.setDate(d.getDate() + Number(x.collect_every)); return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); })());
+  const logRow = (l, withName) => `<tr><td class="mini" style="white-space:nowrap">${esc(when(l.at))}</td>${withName ? `<td><a href="#/customer/${l.customer_id}">${esc(l.name)}</a></td>` : ""}
+    <td>${{ call: "📞 Call", text: "💬 Text", email: "✉️ Email" }[l.channel] || esc(l.channel)}</td><td class="mini">${esc(l.to_addr || "")}</td>
+    <td class="mini" style="${l.ok ? "" : "color:#B4382B"}">${esc(l.result || "")}${l.by && l.by !== "Automatic" ? ` · by ${esc(l.by)}` : ""}</td></tr>`;
+
+  async function collectCard(id) {
+    const box = document.getElementById("collect"); if (!box) return;
+    let d; try { d = await api(`/customers/${id}/collect`); } catch (e) { box.innerHTML = `<h3>Payment reminders</h3><div class="none">${esc(e.message)}</div>`; return; }
+    const st = d.settings, o = d.owed;
+    box.innerHTML = `<h3>Payment reminders${st.collect_on ? ` <span class="pill st-completed">On the list</span>` : ""}</h3>
+      ${o ? `<p style="margin-top:0"><b>${money(o.owed)}</b> owed on ${o.n} invoice${o.n === 1 ? "" : "s"} · oldest ${o.days} days</p>` : `<p class="none" style="margin-top:0">Nothing owed on a sent invoice.</p>`}
+      <label class="check"><input type="checkbox" data-k="collect_on" ${st.collect_on ? "checked" : ""}> Send this customer payment reminders</label>
+      <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin:8px 0">Every <input class="i" type="number" min="3" max="90" data-k="collect_every" value="${st.collect_every}" style="width:76px"> days by
+        <label class="check"><input type="checkbox" data-k="collect_call" ${st.collect_call ? "checked" : ""}> Call</label>
+        <label class="check"><input type="checkbox" data-k="collect_text" ${st.collect_text ? "checked" : ""}> Text</label>
+        <label class="check"><input type="checkbox" data-k="collect_email" ${st.collect_email ? "checked" : ""}> Email</label></div>
+      <p class="mini">${o ? `Calls/texts to ${esc(o.phone || "— no phone")} · email to ${esc(o.email || "— no email")}<br>` : ""}${d.enabled ? `Goes out ${esc(hoursText(d.cfg))}` : `<b>Reminders are switched off</b> for everyone (Invoicing → Payment reminders)`}${st.collect_on && o ? ` · next: ${esc(nextDue(st))}` : ""}${st.collect_count ? ` · sent ${st.collect_count} time${st.collect_count === 1 ? "" : "s"}` : ""}</p>
+      ${st.collect_stop_calls ? `<p class="mini" style="color:#B4382B">Customer pressed 9 to stop reminder calls. <a href="#" data-clear="calls">Turn calls back on</a> (only if they asked)</p>` : ""}
+      ${st.collect_stop_texts ? `<p class="mini" style="color:#B4382B">Customer replied STOP to texts; they won't get texts until they text START.</p>` : ""}
+      ${o ? `<div style="display:flex;gap:8px;flex-wrap:wrap">${["call", "text", "email"].map((ch) => `<button class="btn small ghost" data-now="${ch}" ${d.in_hours ? "" : "disabled title='Outside calling hours'"}>${{ call: "Call now", text: "Text now", email: "Email now" }[ch]}</button>`).join("")}</div>` : ""}
+      ${d.log.length ? `<table class="t" style="margin-top:10px">${d.log.map((l) => logRow(l)).join("")}</table>` : ""}`;
+    const save = async (body) => { try { await api(`/customers/${id}/collect`, { method: "PATCH", body }); toast("Saved"); collectCard(id); } catch (e) { toast(e.message, 6000); } };
+    box.querySelectorAll("[data-k]").forEach((el) => el.addEventListener("change", () => save({ [el.dataset.k]: el.type === "checkbox" ? el.checked : Number(el.value) })));
+    const cl = box.querySelector("[data-clear]"); if (cl) cl.addEventListener("click", (e) => { e.preventDefault(); save({ clear_stop_calls: true }); });
+    box.querySelectorAll("[data-now]").forEach((b) => b.addEventListener("click", async () => {
+      b.disabled = true;
+      try { const r = await api(`/customers/${id}/collect/now`, { method: "POST", body: { only: b.dataset.now } }); toast(r.done.join(", ")); } catch (e) { toast(e.message, 6000); }
+      setTimeout(() => collectCard(id), 1500);
+    }));
+  }
+
+  async function showCollections() {
+    $app.innerHTML = shell("invoicing", loading());
+    const d = await api("/collections");
+    const c = d.cfg;
+    const on = d.list.filter((x) => x.collect_on).length;
+    $app.innerHTML = shell("invoicing", `<a class="back" href="#/invoicing">${I.left} Invoicing</a><div class="pagehead"><h1>Payment reminders</h1></div>
+      <div class="card"><h3>${c.enabled ? `<span class="pill st-completed">On</span>` : `<span class="pill st-unsuccessful">Off</span>`} Automatic reminders</h3>
+        <p style="margin-top:0">Ticked customers get a call, a text and an email (whichever are ticked for them) with a link to see and pay what they owe, then again every so many days until it's paid.
+        Goes out <b>${esc(hoursText(c))}</b>, invoices at least <b>${c.wait_days}</b> days old.${d.in_hours ? "" : " <i>(Outside calling hours right now.)</i>"}</p>
+        ${!d.twilio ? `<p class="err">Twilio isn't connected, so only emails will go out.</p>` : !d.voice ? `<p class="err">Calls need a Twilio phone number (TWILIO_FROM); only texts and emails will go out.</p>` : `<p class="mini">Calls and texts come from ${esc(d.from)}. Press 1 rings ${esc(c.transfer)}; press 9 stops calls to that customer.</p>`}
+        ${isAdmin() ? `<button class="btn small ${c.enabled ? "ghost" : "primary"}" data-toggle>${c.enabled ? "Switch off" : "Switch on"}</button> <button class="btn small ghost" data-cfg>Hours &amp; wording</button>` : ""}</div>
+      <div class="card"><h3>Who owes<span class="count">${d.list.length}</span></h3>
+        <p class="mini" style="margin-top:0"><b>${on}</b> ticked · ${money(d.list.reduce((a, x) => a + x.owed, 0))} owed in total. Tick who should get reminders. Check old balances against QuickBooks first: some may already be paid.
+        ${d.no_customer && d.no_customer.n ? `<br>${d.no_customer.n} unpaid invoice${d.no_customer.n === 1 ? "" : "s"} (${money(d.no_customer.owed)}) have no customer on the job, so they can't be reminded until one is added.` : ""}</p>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn small ghost" data-bulk="1">Tick selected</button><button class="btn small ghost" data-bulk="0">Untick selected</button>
+          <label class="check"><input type="checkbox" data-all> Select all</label></div>
+        <div style="overflow-x:auto"><table class="t"><tr><th></th><th>Customer</th><th class="n">Owed</th><th>Oldest</th><th>On list</th><th>Every</th><th>How</th><th>Last</th></tr>
+        ${d.list.map((x) => `<tr data-id="${x.id}"><td><input type="checkbox" data-sel></td><td><a href="#/customer/${x.id}">${esc(x.name)}</a><div class="mini">${esc(x.send_call || "no phone")} · ${esc(x.send_email || "no email")}</div></td>
+          <td class="n">${money(x.owed)}<div class="mini">${x.n} inv.</div></td><td class="mini">${x.days} days</td>
+          <td><input type="checkbox" data-on ${x.collect_on ? "checked" : ""}></td>
+          <td><input class="i" type="number" min="3" max="90" data-every value="${x.collect_every}" style="width:64px"></td>
+          <td class="mini">${[x.collect_call && !x.collect_stop_calls ? "📞" : "", x.collect_text && !x.collect_stop_texts ? "💬" : "", x.collect_email ? "✉️" : ""].join(" ")}${x.collect_stop_calls ? " <span title='Pressed 9'>no calls</span>" : ""}</td>
+          <td class="mini">${x.collect_last ? esc(when(x.collect_last)) : "—"}${x.last_result ? `<div>${esc(x.last_result)}</div>` : ""}${x.collect_on ? `<div>next ${esc(nextDue(x))}</div>` : ""}</td></tr>`).join("")}</table></div></div>
+      ${d.recent.length ? `<div class="card"><h3>Recent reminders</h3><table class="t">${d.recent.map((l) => logRow(l, true)).join("")}</table></div>` : ""}`);
+    const patch = async (body) => { try { await api("/collections/bulk", { method: "PATCH", body }); toast("Saved"); } catch (e) { toast(e.message, 6000); } };
+    $app.querySelectorAll("tr[data-id]").forEach((tr) => {
+      const id = +tr.dataset.id;
+      tr.querySelector("[data-on]").addEventListener("change", (e) => patch({ ids: [id], collect_on: e.target.checked }));
+      tr.querySelector("[data-every]").addEventListener("change", (e) => patch({ ids: [id], collect_every: Number(e.target.value) }));
+    });
+    $app.querySelector("[data-all]").addEventListener("change", (e) => $app.querySelectorAll("[data-sel]").forEach((x) => { x.checked = e.target.checked; }));
+    $app.querySelectorAll("[data-bulk]").forEach((b) => b.addEventListener("click", async () => {
+      const ids = [...$app.querySelectorAll("tr[data-id]")].filter((tr) => tr.querySelector("[data-sel]").checked).map((tr) => +tr.dataset.id);
+      if (!ids.length) return toast("Select some customers first");
+      await patch({ ids, collect_on: b.dataset.bulk === "1" }); showCollections();
+    }));
+    const tg = $app.querySelector("[data-toggle]");
+    if (tg) tg.addEventListener("click", () => {
+      if (c.enabled) return api("/collections/settings", { method: "PUT", body: { enabled: false } }).then(showCollections);
+      sheet("Switch on payment reminders?", `<p>The <b>${on}</b> ticked customer${on === 1 ? "" : "s"} will start getting calls, texts and emails <b>${esc(hoursText(c))}</b>, then again on their schedule until paid.</p>
+        <p class="mini">Calls are automated (a recorded-style voice). Customers can press 9 to stop calls or reply STOP to texts. Make sure the balances are right first.</p>`,
+        { submitLabel: "Switch on", submit: async () => { await api("/collections/settings", { method: "PUT", body: { enabled: true } }); showCollections(); } });
+    });
+    const cf = $app.querySelector("[data-cfg]");
+    if (cf) cf.addEventListener("click", () => sheet("Hours & wording", `
+      <div class="grid2"><div><label class="f">Start</label><input class="i" type="time" name="start" value="${esc(c.start)}"></div><div><label class="f">Stop</label><input class="i" type="time" name="end" value="${esc(c.end)}"></div></div>
+      <label class="f">Days</label><div style="display:flex;gap:10px;flex-wrap:wrap">${DAYN.map((n, i) => `<label class="check"><input type="checkbox" name="d${i}" ${c.days.includes(i) ? "checked" : ""}> ${n}</label>`).join("")}</div>
+      <div class="grid2"><div><label class="f">Start after invoice is (days old)</label><input class="i" type="number" name="wait_days" value="${c.wait_days}"></div>
+        <div><label class="f">New customers: every (days)</label><input class="i" type="number" name="every_default" min="3" value="${c.every_default}"></div></div>
+      <div class="grid2"><div><label class="f">Skip if owed under ($)</label><input class="i" type="number" name="min_owed" value="${c.min_owed}"></div>
+        <div><label class="f">Press 1 rings</label><input class="i" type="tel" name="transfer" value="${esc(c.transfer)}"></div></div>
+      <p class="mini">You can use {name}, {amount}, {link} and {phone}.</p>
+      <label class="f">What the call says</label><textarea class="i" name="call">${esc(c.call)}</textarea>
+      <label class="f">Text</label><textarea class="i" name="text">${esc(c.text)}</textarea>
+      <label class="f">Email</label><textarea class="i" name="email" rows="4">${esc(c.email)}</textarea>`, {
+      submit: async (f) => {
+        f.days = DAYN.map((_, i) => (f["d" + i] ? i : -1)).filter((i) => i >= 0);
+        await api("/collections/settings", { method: "PUT", body: f }); showCollections();
+      },
+    }));
   }
 
   /* ---------- more ---------- */
@@ -2926,6 +3025,7 @@
       if (p === "/payments" && isAdmin()) return await showPayments(params);
       if (p === "/applicant" && isAdmin()) return showApplicant();
       if (p === "/customers") return await showCustomers();
+      if (p === "/collections" && isOffice()) return await showCollections();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);
       if (p === "/staff") return showStaff();
       if (p === "/import" && isAdmin()) return await showImport();

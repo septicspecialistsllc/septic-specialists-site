@@ -267,6 +267,19 @@ Real two-way texting from the company number. Until it's connected, the Text but
 2. `npx wrangler r2 bucket create crm-files`.
 3. Deploy, open `/crm/`, log in as an admin, More → ServiceM8 → Start import.
 
+### Payment reminders (calls, texts, emails for unpaid invoices)
+
+**Invoicing → 📞 Payment reminders** (and a card on each customer). Code: `worker/collections.js`. Table changes: `crm-db/017-collections.sql`.
+
+- Tick which customers get reminders and how often (every N days, at least 3). Each customer can be set to call / text / email.
+- While switched on, the 5-minute cron reminds ticked customers who owe money on an invoice older than the waiting period,
+  only inside the calling hours (default Mon–Fri 8:15 am–7:00 pm Jacksonville time; can't be set outside 8 am–9 pm).
+- Email and text: amount owed + a link to their statement page (`/api/crm/public/statement/<token>`) listing each unpaid invoice with View and Pay online.
+- Call (Twilio voice, from `TWILIO_FROM`): automated message with the balance; voicemail gets a short message after the beep;
+  **press 1** rings the office (setting "Press 1 rings"; must not be the Twilio number itself), **press 9** stops reminder calls for that customer.
+  Replying STOP to a text stops texts (Twilio handles it).
+- Everything is logged on the customer and in "Recent reminders". Jobs with no customer on them can't be reminded.
+
 ### Online payments (Stripe) and QuickBooks Online
 
 Set up and checked under **More → Payments & QuickBooks** (admins). Code: `worker/payments.js`. Table changes: `crm-db/012-payments.sql`.
