@@ -445,7 +445,7 @@
     const bj = { id: j.id, job_no: j.job_no, customer: j.customer, sand: d.sand, kind: cat && /pump/i.test(cat.name || "") ? "pump" : "job" };
     $app.querySelectorAll("[data-book]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: bj }, reload)));
     $app.querySelectorAll("[data-kbook]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { ...bj, kind: b.dataset.kbook } }, reload)));
-    $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => bookSheet({ visit: d.visits.find((v) => v.id === +b.dataset.visit), job: bj }, reload)));
+    $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => { const vv = d.visits.find((v) => v.id === +b.dataset.visit); bookSheet({ visit: vv, job: bj, members: groupOf(vv, d.visits) }, reload); }));
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); reload(); } catch (e) { toast(e.message); }
     }));
@@ -2288,8 +2288,9 @@
   }
 
   /* ---------- book / edit a visit ---------- */
-  function bookSheet({ job, visit, staffId, start }, done) {
+  function bookSheet({ job, visit, staffId, start, members }, done) {
     const v = visit || {};
+    const who0 = new Set((members && members.length ? members : [v.staff_id || staffId]).filter(Boolean).map(Number));
     const day = (v.start_at || start || "").slice(0, 10) || (S.sched.day || today());
     const st = (v.start_at || start || day + " 08:00").slice(11, 16) || "08:00";
     let en = (v.end_at || "").slice(11, 16);
@@ -2303,7 +2304,8 @@
       <label class="f">What for</label><div class="kindpick">${[["job", "Job visit"], ["pump", "Pump-out"], ["dump", "Dump truck"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
       <div data-loads ${kind0 === "dump" ? "" : "hidden"}><label class="f">Loads needed on this job</label><input class="i" name="loads" inputmode="decimal" value="${esc(loads0)}" placeholder="e.g. 4">
         <p class="mini">${sand && sand.quoted ? `The estimate has ${esc(sand.quoted)}. ` : ""}${sand && sand.delivered ? `${esc(sand.delivered)} delivered so far. ` : ""}Shows on the dump truck board.</p></div>
-      <label class="f">Who</label><select class="i" name="staff_id" required>${opts(staff, v.staff_id || staffId || "", "Pick someone")}</select>
+      <label class="f">Who <span class="mini" style="text-transform:none;letter-spacing:0">(tick everyone going)</span></label>
+      <div class="whopick">${staff.map((s) => `<label><input type="checkbox" name="who" value="${s.id}" ${who0.has(s.id) ? "checked" : ""}><span><i style="background:${esc(s.color || "#5A6652")}"></i>${esc(s.name)}</span></label>`).join("")}</div>
       <label class="f">Day</label><input class="i" type="date" name="day" value="${esc(day)}" required>
       <div class="grid2"><div><label class="f">Start</label><input class="i" type="time" name="start" step="900" value="${esc(st)}" required></div>
         <div><label class="f">End</label><input class="i" type="time" name="end" step="900" value="${esc(en)}" required></div></div>
@@ -2315,12 +2317,15 @@
         form.querySelectorAll("[name=kind]").forEach((r) => r.addEventListener("change", () => (lb.hidden = form.querySelector("[name=kind]:checked").value !== "dump")));
         const del = form.querySelector("[data-del]");
         if (del) del.addEventListener("click", async () => {
-          if (!confirm("Remove this booking?")) return;
-          try { await api(`/visits/${v.id}`, { method: "DELETE" }); close(); toast("Booking removed"); done(); } catch (e) { toast(e.message); }
+          const many = who0.size > 1;
+          if (!confirm(many ? "Remove this booking for everyone on it?" : "Remove this booking?")) return;
+          try { await api(`/visits/${v.id}${many ? "?all=1" : ""}`, { method: "DELETE" }); close(); toast("Booking removed"); done(); } catch (e) { toast(e.message); }
         });
       },
       submit: async (f) => {
-        const body = { staff_id: f.staff_id, start_at: `${f.day} ${f.start}`, end_at: `${f.day} ${f.end}`, note: f.note, kind: f.kind || "job" };
+        const ids = [...document.querySelectorAll(".scrim [name=who]:checked")].map((x) => +x.value);
+        if (!ids.length) throw new Error("Tick who's going.");
+        const body = { staff_ids: ids, start_at: `${f.day} ${f.start}`, end_at: `${f.day} ${f.end}`, note: f.note, kind: f.kind || "job" };
         if (f.kind === "dump" && String(f.loads || "").trim() !== "" && String(f.loads) !== String(loads0)) body.loads = f.loads;
         if (v.id) await api(`/visits/${v.id}`, { method: "PATCH", body });
         else {
@@ -2328,10 +2333,12 @@
           if (!jobId) jobId = (await api(`/jobs/no/${encodeURIComponent(String(f.job_no || "").replace(/\D/g, ""))}`)).id;
           await api(`/jobs/${jobId}/visits`, { method: "POST", body });
         }
-        toast("Booked"); done();
+        toast(ids.length > 1 ? `Booked ${ids.length} people` : "Booked"); done();
       },
     });
   }
+  // Everyone on the same booking as v (staff ids), from a list of visits.
+  const groupOf = (v, list) => (v.grp ? list.filter((x) => x.grp === v.grp).map((x) => x.staff_id) : [v.staff_id]);
 
   /* ---------- dispatch map: the day's jobs, GPS-tracked trucks and help requests ---------- */
   function loadScriptOnce(src) {
@@ -2394,7 +2401,11 @@
     const from = view === "week" ? addDays(day, -((parseDay(day).getDay() + 6) % 7)) : day;
     const to = view === "week" ? addDays(from, 6) : day;
     $app.innerHTML = shell("dispatch", loading(), { wide: true });
-    const [d, u] = await Promise.all([api(`/schedule?from=${from}&to=${to}`), api("/unscheduled")]);
+    const side = S.sched.side || "tobook", tbk = S.sched.tbk || "Work Order";
+    const [d, u, lists] = await Promise.all([api(`/schedule?from=${from}&to=${to}`), api(`/unscheduled${tbk === "Quote" ? "?status=Quote" : ""}`), side === "tobook" ? null : api("/dispatch/lists")]);
+    // Colour by job status; the person's colour shows as a stripe on the left.
+    const SC = { Quote: "#E0A100", "Work Order": "#2B6CB0", Completed: "#3F8A2E", Unsuccessful: "#8A8F86" };
+    const stCol = (st) => SC[st] || "#2B6CB0";
     const staff = S.meta.staff.filter((s) => s.active && s.on_schedule);
     const title = view === "week" ? `${dayLabel(from, { month: "short", day: "numeric" })} – ${dayLabel(to, { month: "short", day: "numeric", year: "numeric" })}` : dayLabel(day, { weekday: "long", month: "long", day: "numeric" });
     // Overlapping bookings for one person go on separate lines inside their row.
@@ -2411,7 +2422,7 @@
       const st = stack(list); const rows = st.length ? st[0].rows : 1;
       return `<div class="lane" ${attrs} style="height:${Math.max(58, rows * 50 + 8)}px">${st.map(({ v, r }) => blk(v, r)).join("")}</div>`;
     };
-    const blk = (v, r = 0) => `<a class="blk ${v.checked_out_at ? "done" : v.checked_in_at ? "in" : ""}" data-v="${v.id}" style="top:${4 + r * 50}px;height:46px;bottom:auto;left:${pct(v.start_at)}%;width:${Math.max(3, pct(v.end_at) - pct(v.start_at))}%;background:${esc(staffColor(v.staff_id))}" title="#${esc(v.job_no)} ${esc(v.customer || "")} ${hm(v.start_at)}–${hm(v.end_at)}">
+    const blk = (v, r = 0) => `<a class="blk ${v.checked_out_at ? "done" : v.checked_in_at ? "in" : ""} ${v.status === "Quote" ? "dark" : ""}" draggable="true" data-v="${v.id}" style="top:${4 + r * 50}px;height:46px;bottom:auto;left:${pct(v.start_at)}%;width:${Math.max(3, pct(v.end_at) - pct(v.start_at))}%;background:${stCol(v.status)};box-shadow:inset 6px 0 0 ${esc(staffColor(v.staff_id))},0 2px 6px -2px rgba(0,0,0,.35)" title="#${esc(v.job_no)} ${esc(v.customer || "")} ${hm(v.start_at)}–${hm(v.end_at)}">
       <b>#${esc(v.job_no)} ${esc(v.customer || "")}</b><span>${hm(v.start_at)}–${hm(v.end_at)} · ${esc((v.site_address || "").split(",")[0])}</span></a>`;
     const dayGrid = `<div class="dgrid"><div class="hours"><div></div><div class="h">${Array.from({ length: DAY_HOURS }, (_, i) => `<span>${hm(`0000-00-00 ${pad(DAY_START + i)}:00`)}</span>`).join("")}</div></div>
       ${staff.map((s) => `<div class="drow"><div class="who"><i style="background:${esc(s.color || "#5A6652")}"></i>${esc(s.name)}</div>
@@ -2419,19 +2430,46 @@
       ${d.visits.some((v) => !staff.find((s) => s.id === v.staff_id)) ? `<div class="drow"><div class="who">Other / unassigned</div>${lane(d.visits.filter((v) => !staff.find((s) => s.id === v.staff_id)))}</div>` : ""}</div>`;
     const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
     const weekGrid = `<div class="week">${days.map((dd) => `<div class="day ${dd === today() ? "today" : ""}"><h5><a href="#/dispatch?day=${dd}" data-dayview>${esc(dayLabel(dd))}</a></h5>
-      ${d.visits.filter((v) => v.start_at.slice(0, 10) === dd).map((v) => `<a class="ev" data-v="${v.id}" style="border-color:${esc(staffColor(v.staff_id))}"><b>${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || "")}<br><span class="mini">${esc(staffName(v.staff_id))}</span></a>`).join("")}</div>`).join("")}</div>`;
+      ${d.visits.filter((v) => v.start_at.slice(0, 10) === dd).map((v) => `<a class="ev" draggable="true" data-v="${v.id}" style="border-color:${stCol(v.status)};box-shadow:inset -4px 0 0 ${esc(staffColor(v.staff_id))}"><b>${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || "")}<br><span class="mini">${esc(staffName(v.staff_id))}</span></a>`).join("")}</div>`).join("")}</div>`;
     $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch board</small>${esc(title)}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
         <div class="seg"><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
         <button class="btn primary small" data-book>${I.plus} Book</button></div>
       <div class="dispatch"><div>${view === "week" ? weekGrid : dayGrid}
-        ${view === "day" ? `<p class="mini" style="margin-top:8px">Click an empty spot to book someone, or drag a job from the right onto a person's row.</p>` : ""}</div>
-        <div class="card uns"><h3>To schedule<span class="count">${u.jobs.length}</span></h3><div class="cards" style="display:grid;gap:8px;max-height:70vh;overflow:auto">
-          ${u.jobs.map((j) => `<div class="kc" draggable="true" data-job="${j.id}"><div class="t">#${esc(j.job_no)} ${esc(j.customer || "")}</div><div class="s">${esc(j.site_address || "")}</div>
-            <div class="s">${esc((j.description || "").slice(0, 80))}</div></div>`).join("") || `<div class="none">Every work order is booked.</div>`}</div></div></div>`, { wide: true });
+        <div class="legend">${[["Work Order", "Work order"], ["Quote", "Estimate"], ["Completed", "Completed"]].map(([k, l]) => `<span><i style="background:${SC[k]}"></i>${l}</span>`).join("")}<span class="mini">Stripe = who's going</span></div>
+        <p class="mini" style="margin-top:6px">${view === "day" ? "Drag a job from the right onto a person's row to book it (2 hours). Drag a booking to move it — everyone on that booking moves with it. Click an empty spot to book with details." : "Drag a booking to another day to move it. Switch to Day to drag new jobs onto someone's row."}</p></div>
+        <div class="card uns"><div class="seg sidetabs">${[["tobook", "To book"], ["booked", "Booked"], ["done", "Completed"]].map(([k, l]) => `<button type="button" data-side="${k}" class="${side === k ? "on" : ""}">${l}</button>`).join("")}</div>
+          ${side === "tobook" ? `<div class="chips" style="margin:8px 0">${[["Work Order", "Work orders"], ["Quote", "Estimates"]].map(([k, l]) => `<button type="button" class="chip ${tbk === k ? "on" : ""}" data-tbk="${k}">${l}</button>`).join("")}<span class="count">${u.jobs.length}</span></div>` : ""}
+          <div class="cards" style="display:grid;gap:8px;max-height:70vh;overflow:auto;margin-top:8px">
+          ${side === "tobook" ? u.jobs.map((j) => `<div class="kc" draggable="true" data-job="${j.id}" style="border-left:5px solid ${stCol(j.status)}"><div class="t">#${esc(j.job_no)} ${esc(j.customer || "")}</div><div class="s">${esc(j.site_address || "")}</div>
+            <div class="s">${esc((j.description || "").slice(0, 80))}</div></div>`).join("") || `<div class="none">${tbk === "Quote" ? "No estimates waiting for a visit." : "Every work order is booked."}</div>`
+          : (side === "booked" ? lists.booked : lists.completed).map((j) => `<a class="kc" href="#/job/${j.id}" style="border-left:5px solid ${stCol(j.status)}"><div class="t">#${esc(j.job_no)} ${esc(j.customer || "")}</div><div class="s">${esc(j.site_address || "")}</div>
+            <div class="s">${side === "booked" ? `<b>${esc(localWhen(j.next_visit))}</b>${j.staff ? " · " + esc(j.staff) : ""}` : `Completed ${esc(String(j.completion_date || "").slice(0, 10))}`}</div></a>`).join("") || `<div class="none">${side === "booked" ? "Nothing booked from today on." : "Nothing completed in the last 30 days."}</div>`}</div></div></div>`, { wide: true });
 
     const reload = () => showSchedule(new URLSearchParams());
+    $app.querySelectorAll("[data-side]").forEach((b) => b.addEventListener("click", () => { S.sched.side = b.dataset.side; reload(); }));
+    $app.querySelectorAll("[data-tbk]").forEach((b) => b.addEventListener("click", () => { S.sched.tbk = b.dataset.tbk; reload(); }));
+    // Drag and drop: no pop-up. New jobs book 2 hours on that person; bookings keep their length and move everyone on them.
+    let dragV = null, grabOff = 0;
+    const isoAdd = (t, mins) => { const dd = new Date(t.replace(" ", "T").slice(0, 16) + ":00Z"); dd.setUTCMinutes(dd.getUTCMinutes() + mins); return dd.toISOString().slice(0, 16).replace("T", " "); };
+    const mins = (a, b) => Math.round((new Date(b.replace(" ", "T").slice(0, 16) + ":00Z") - new Date(a.replace(" ", "T").slice(0, 16) + ":00Z")) / 60000);
+    $app.querySelectorAll(".blk[data-v], .ev[data-v]").forEach((el) => {
+      el.addEventListener("dragstart", (e) => {
+        dragV = d.visits.find((x) => x.id === +el.dataset.v);
+        const r = el.getBoundingClientRect(), lane = el.closest(".lane");
+        grabOff = lane ? ((e.clientX - r.left) / lane.getBoundingClientRect().width) * DAY_HOURS * 60 : 0;
+        e.dataTransfer.setData("text/plain", "v" + el.dataset.v); e.dataTransfer.effectAllowed = "move";
+      });
+      el.addEventListener("dragend", () => setTimeout(() => (dragV = null), 50));
+    });
+    const moveVisit = async (v, start, staffId) => {
+      const len = Math.max(15, mins(v.start_at, v.end_at));
+      const body = { start_at: start, end_at: isoAdd(start, len) };
+      if (staffId && staffId !== v.staff_id) body.staff_id = staffId;
+      try { await api(`/visits/${v.id}`, { method: "PATCH", body }); toast(`Moved #${v.job_no} to ${hm(start)}${v.grp ? " (everyone on the booking)" : ""}`); } catch (e) { toast(e.message, 6000); }
+      reload();
+    };
     $app.querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => {
       const n = +b.dataset.nav; S.sched.day = n === 0 ? today() : addDays(day, n * (view === "week" ? 7 : 1)); reload();
     }));
@@ -2444,7 +2482,7 @@
       sheet(`#${v.job_no} ${v.customer || ""}`, `<p><b>${esc(localWhen(v.start_at))}–${hm(v.end_at)}</b> · ${esc(staffName(v.staff_id))}</p>
         <p class="mini">${esc(v.site_address || "")}</p><p style="margin-top:8px;white-space:pre-wrap">${esc((v.description || "").slice(0, 400))}</p>${v.note ? `<p class="note-info">${esc(v.note)}</p>` : ""}
         <div style="display:flex;gap:8px;margin-top:14px"><a class="btn dark" href="#/job/${v.job_id}" data-close>Open job</a><button type="button" class="btn ghost" data-change>Change booking</button></div>`, {
-        onOpen: (form, close) => form.querySelector("[data-change]").addEventListener("click", () => { close(); bookSheet({ visit: v, job: { id: v.job_id, job_no: v.job_no, customer: v.customer } }, reload); }),
+        onOpen: (form, close) => form.querySelector("[data-change]").addEventListener("click", () => { close(); bookSheet({ visit: v, job: { id: v.job_id, job_no: v.job_no, customer: v.customer }, members: groupOf(v, d.visits) }, reload); }),
       });
     }));
     const slotTime = (lane, clientX) => {
@@ -2457,11 +2495,26 @@
       lane.addEventListener("click", (e) => { if (e.target !== lane) return; bookSheet({ staffId: +lane.dataset.staff, start: slotTime(lane, e.clientX) }, reload); });
       lane.addEventListener("dragover", (e) => { e.preventDefault(); lane.classList.add("drop"); });
       lane.addEventListener("dragleave", () => lane.classList.remove("drop"));
-      lane.addEventListener("drop", (e) => {
+      lane.addEventListener("drop", async (e) => {
         e.preventDefault(); lane.classList.remove("drop");
-        const jid = +e.dataTransfer.getData("text/plain"); const j = u.jobs.find((x) => x.id === jid); if (!j) return;
-        bookSheet({ job: { id: j.id, job_no: j.job_no, customer: j.customer }, staffId: +lane.dataset.staff, start: slotTime(lane, e.clientX) }, reload);
+        const data = e.dataTransfer.getData("text/plain"), sid = +lane.dataset.staff;
+        if (data.startsWith("v") && dragV) { // move a booking
+          const r = lane.getBoundingClientRect(), h = DAY_START + Math.max(0, Math.min(DAY_HOURS - 0.25, ((e.clientX - r.left) / r.width) * DAY_HOURS - grabOff / 60));
+          const q = Math.round(h * 4) / 4;
+          return moveVisit(dragV, `${day} ${pad(Math.floor(q))}:${pad(Math.round((q % 1) * 60))}`, sid);
+        }
+        const j = u.jobs.find((x) => x.id === +data); if (!j) return;
+        const start = slotTime(lane, e.clientX);
+        const kind = (catOf(j.category_id) && /pump/i.test(catOf(j.category_id).name || "")) ? "pump" : "job";
+        try { await api(`/jobs/${j.id}/visits`, { method: "POST", body: { staff_ids: [sid], start_at: start, end_at: isoAdd(start, 120), kind } }); toast(`Booked #${j.job_no} for ${staffName(sid)} at ${hm(start)}`); } catch (err) { toast(err.message, 6000); }
+        reload();
       });
+    });
+    // Week view: drop a booking on another day (same time and people).
+    $app.querySelectorAll(".week .day").forEach((col, i) => {
+      col.addEventListener("dragover", (e) => { if (dragV) { e.preventDefault(); col.classList.add("drop"); } });
+      col.addEventListener("dragleave", () => col.classList.remove("drop"));
+      col.addEventListener("drop", (e) => { e.preventDefault(); col.classList.remove("drop"); if (!dragV) return; const dd = addDays(from, i); if (dd === dragV.start_at.slice(0, 10)) return; moveVisit(dragV, `${dd} ${dragV.start_at.slice(11, 16)}`, null); });
     });
     $app.querySelectorAll(".uns .kc").forEach((k) => {
       k.addEventListener("dragstart", (e) => e.dataTransfer.setData("text/plain", k.dataset.job));

@@ -250,9 +250,10 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/materials\/(\d+)$/)) && method === "PATCH") return office() || saveMaterial(request, env, +m[1]);
     if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
     if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
+    if (path === "/dispatch/lists" && method === "GET") return office() || dispatchLists(env);
     if ((m = path.match(/^\/visits\/(\d+)$/))) {
       if (method === "PATCH") return office() || saveVisit(request, env, user, +m[1], null);
-      if (method === "DELETE") return office() || deleteVisit(env, user, +m[1]);
+      if (method === "DELETE") return office() || deleteVisit(env, user, +m[1], url);
     }
     if ((m = path.match(/^\/visits\/(\d+)\/(checkin|checkout)$/)) && method === "POST") return checkInOut(env, user, +m[1], m[2]);
 
@@ -834,7 +835,7 @@ async function linkPermit(request, env, user, jobId) {
 
 async function visitsBetween(env, from, to, staffId) {
   const rows = await env.CRM_DB.prepare(
-    `SELECT v.id, v.job_id, v.staff_id, v.start_at, v.end_at, v.note, v.checked_in_at, v.checked_out_at,
+    `SELECT v.id, v.job_id, v.staff_id, v.start_at, v.end_at, v.note, v.checked_in_at, v.checked_out_at, v.grp, v.kind,
        j.job_no, j.status, j.site_address, j.description, j.category_id, j.lat, j.lng, c.name AS customer
      FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
      WHERE v.active = 1 AND v.start_at <= ? AND v.end_at >= ? ${staffId ? "AND v.staff_id = ?" : ""}
@@ -851,12 +852,24 @@ async function schedule(env, url) {
 
 async function unscheduled(env, url) {
   const today = nyNowString().slice(0, 10);
+  const status = url.searchParams.get("status") === "Quote" ? "Quote" : "Work Order";
   const rows = await env.CRM_DB.prepare(
-    `${JOB_SELECT} WHERE j.active = 1 AND j.status = 'Work Order'
+    `${JOB_SELECT} WHERE j.active = 1 AND j.status = ?
      AND NOT EXISTS (SELECT 1 FROM crm_visits v WHERE v.job_id = j.id AND v.active = 1 AND v.start_at >= ?)
      ORDER BY j.queue_id IS NOT NULL, j.updated_at DESC LIMIT 200`
-  ).bind(today).all();
+  ).bind(status, today).all();
   return json({ jobs: rows.results });
+}
+
+// Dispatch side lists: jobs booked from today on (with their next booking), and jobs completed in the last 30 days.
+async function dispatchLists(env) {
+  const today = nyNowString().slice(0, 10), ago = new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10);
+  const booked = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, j.description, c.name AS customer, MIN(v.start_at) AS next_visit,
+      GROUP_CONCAT(DISTINCT s.name) AS staff FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id LEFT JOIN crm_staff s ON s.id = v.staff_id
+      WHERE v.active = 1 AND j.active = 1 AND v.start_at >= ? GROUP BY j.id ORDER BY next_visit LIMIT 200`).bind(today + " 00:00:00").all()).results;
+  const done = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, j.description, j.completion_date, c.name AS customer
+      FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.active = 1 AND j.status = 'Completed' AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 200`).bind(ago).all()).results;
+  return json({ booked, completed: done });
 }
 
 async function mySchedule(env, user, url) {
@@ -869,8 +882,52 @@ async function mySchedule(env, user, url) {
 }
 
 const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", dump: "Dump truck" };
+// Bookings can have several staff: one visit row each, linked by grp. Times, note and kind move together;
+// each person's row can be moved to another person on its own (dragging on the dispatch board).
 async function saveVisit(request, env, user, visitId, jobId) {
-  const b = await readJson(request);
+  const b = (await readJson(request)) || {};
+  const ids = Array.isArray(b.staff_ids) ? [...new Set(b.staff_ids.map(intOrNull).filter(Boolean))] : null;
+  const out = async (res) => ({ res, data: await res.clone().json().catch(() => ({})) });
+  if (!visitId) {
+    if (!ids || ids.length <= 1) return saveVisitCore(env, user, null, jobId, ids && ids.length ? { ...b, staff_id: ids[0] } : b);
+    const grp = randomToken().slice(0, 12), made = [], warnings = [];
+    for (const sid of ids) {
+      const { res, data } = await out(await saveVisitCore(env, user, null, jobId, { ...b, staff_id: sid }, { grp }));
+      if (!res.ok) return res;
+      made.push(data.id); warnings.push(...(data.warnings || []));
+    }
+    return json({ ok: true, id: made[0], ids: made, warnings });
+  }
+  const old = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(visitId).first();
+  if (!old) return bad("That booking is gone.", 404);
+  const members = old.grp ? (await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE grp = ? AND active = 1").bind(old.grp).all()).results : [old];
+  const shared = {}; for (const k of ["start_at", "end_at", "note", "kind", "loads"]) if (k in b) shared[k] = b[k];
+  const warnings = [];
+  // This person's row (may also change who it's for).
+  const { res, data } = await out(await saveVisitCore(env, user, old.id, null, { ...shared, ...(b.staff_id && !ids ? { staff_id: b.staff_id } : {}) }));
+  if (!res.ok) return res;
+  warnings.push(...(data.warnings || []));
+  // Everyone else on the booking gets the same time / note / kind.
+  if (Object.keys(shared).length) for (const m of members) if (m.id !== old.id) {
+    const r2 = await out(await saveVisitCore(env, user, m.id, null, shared)); warnings.push(...(r2.data.warnings || []));
+  }
+  // Add or remove people.
+  if (ids && ids.length) {
+    const cur = (await env.CRM_DB.prepare(old.grp ? "SELECT * FROM crm_visits WHERE grp = ? AND active = 1" : "SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(old.grp || old.id).all()).results;
+    let grp = old.grp;
+    const adds = ids.filter((sid) => !cur.some((m) => m.staff_id === sid));
+    if (adds.length && !grp) { grp = randomToken().slice(0, 12); await env.CRM_DB.prepare("UPDATE crm_visits SET grp = ? WHERE id = ?").bind(grp, old.id).run(); }
+    const base = cur.find((m) => m.id === old.id) || cur[0];
+    for (const sid of adds) {
+      const r3 = await out(await saveVisitCore(env, user, null, base.job_id, { staff_id: sid, start_at: base.start_at, end_at: base.end_at, note: base.note, kind: base.kind }, { grp }));
+      if (!r3.res.ok) return r3.res; warnings.push(...(r3.data.warnings || []));
+    }
+    for (const m of cur) if (!ids.includes(m.staff_id)) await removeVisitRow(env, user, m, warnings);
+  }
+  return json({ ok: true, id: old.id, warnings });
+}
+
+async function saveVisitCore(env, user, visitId, jobId, b, { grp } = {}) {
   let old = null;
   if (visitId) {
     old = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(visitId).first();
@@ -896,8 +953,8 @@ async function saveVisit(request, env, user, visitId, jobId) {
   if (visitId) {
     await env.CRM_DB.prepare("UPDATE crm_visits SET staff_id = ?, start_at = ?, end_at = ?, note = ?, kind = ? WHERE id = ?").bind(staffId, s, e, note, kind, visitId).run();
   } else {
-    const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by, kind) VALUES (?, ?, ?, ?, ?, ?, ?)")
-      .bind(jobId, staffId, s, e, note, user.name, kind).run();
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by, kind, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, staffId, s, e, note, user.name, kind, grp || null).run();
     id = r.meta.last_row_id;
     // Booking a quote turns it into a work order, like ServiceM8 does.
     if (job.status === "Quote" && b.make_work_order !== false) {
@@ -925,13 +982,19 @@ async function saveVisit(request, env, user, visitId, jobId) {
   return json({ ok: true, id, warnings });
 }
 
-async function deleteVisit(env, user, id) {
+async function removeVisitRow(env, user, v, warnings) {
+  await env.CRM_DB.prepare("UPDATE crm_visits SET active = 0 WHERE id = ?").bind(v.id).run();
+  const st = v.staff_id ? await env.CRM_DB.prepare("SELECT name FROM crm_staff WHERE id = ?").bind(v.staff_id).first() : null;
+  await systemNote(env, v.job_id, user, `Removed booking ${v.start_at.slice(0, 16)}${st ? " (" + st.name + ")" : ""}`);
+  if (v.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobactivity/${v.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+}
+async function deleteVisit(env, user, id, url) {
   const v = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(id).first();
   if (!v) return bad("That booking is gone.", 404);
-  await env.CRM_DB.prepare("UPDATE crm_visits SET active = 0 WHERE id = ?").bind(id).run();
-  await systemNote(env, v.job_id, user, `Removed booking ${v.start_at.slice(0, 16)}`);
+  const all = url && url.searchParams.get("all") === "1" && v.grp;
+  const rows = all ? (await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE grp = ? AND active = 1").bind(v.grp).all()).results : [v];
   const warnings = [];
-  if (v.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobactivity/${v.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  for (const r of rows) await removeVisitRow(env, user, r, warnings);
   return json({ ok: true, warnings });
 }
 

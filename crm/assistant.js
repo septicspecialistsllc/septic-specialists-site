@@ -85,10 +85,18 @@
       if (!go) { a.state = "cancelled"; save(msgs); render(); return; }
       a.state = "busy"; render();
       try {
-        const r = await api(a.path, { method: a.method, body: a.body });
-        a.state = "done"; a.note = (r && r.warnings && r.warnings.length ? r.warnings.join(" ") : "") + (a.method === "POST" && a.path === "/jobs" && r && r.job_no ? `Job #${r.job_no}` : "");
-        if (a.path === "/jobs" && r && r.id) a.job_id = r.id;
-      } catch (e) { a.state = "failed"; a.note = e.message; }
+        // A card can hold several steps (e.g. a whole estimate): run them in order; "{new}" is the job the first step created.
+        const steps = a.steps && a.steps.length ? a.steps : [{ method: a.method, path: a.path, body: a.body }];
+        const from = a.done_steps || 0; let newId = a.job_id || null, warn = [], r = null;
+        for (let k = from; k < steps.length; k++) {
+          const st = steps[k];
+          r = await api(st.path.replace("{new}", newId), { method: st.method, body: st.body });
+          if (st.path === "/jobs" && r && r.id) { newId = r.id; a.job_id = r.id; if (r.job_no) a.new_no = r.job_no; }
+          if (r && r.warnings) warn.push(...r.warnings);
+          a.done_steps = k + 1;
+        }
+        a.state = "done"; a.note = [a.new_no ? `Job #${a.new_no}` : "", ...new Set(warn)].filter(Boolean).join(" · ");
+      } catch (e) { a.state = "failed"; a.note = e.message + (a.done_steps ? ` (${a.done_steps} of ${(a.steps || []).length || 1} done; Try again finishes the rest)` : ""); }
       save(msgs); render();
     }
     function render() {

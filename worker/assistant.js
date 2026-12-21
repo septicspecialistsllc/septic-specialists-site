@@ -66,7 +66,8 @@ const W = (name, description, props, required) => ({ name, description: descript
 const WRITE_TOOLS = [
   W("add_note", "Add a note to a job's diary (copied to ServiceM8).", { job_no: N, text: S }, ["job_no", "text"]),
   W("update_job", "Change a job's status, description, work done, job address or PO number.", { job_no: N, status: { type: "string", enum: ["Quote", "Work Order", "Completed", "Unsuccessful"] }, description: S, work_done: S, site_address: S, po_number: S }, ["job_no"]),
-  W("create_job", "Create a new job (a Quote) for an existing customer (customer_id) or a new customer (new_customer).", { customer_id: N, new_customer: { type: "object", properties: { name: S, mobile: S, phone: S, email: S, address: S } }, site_address: S, description: S, category: { type: "string", description: "Category name, optional" } }, []),
+  W("create_job", "Create a new job (an estimate) for an existing customer (customer_id) or a new customer (new_customer). Put all its line items in items so the whole estimate is confirmed on one card.", { customer_id: N, new_customer: { type: "object", properties: { name: S, mobile: S, phone: S, email: S, address: S } }, site_address: S, description: S, category: { type: "string", description: "Category name, optional" }, items: { type: "array", items: { type: "object", properties: { name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, required: ["name", "qty", "price"] } } }, []),
+  W("add_line_items", "Add several lines to a job's estimate/invoice at once (one card for the whole set). Use this instead of add_line_item when adding more than one line.", { job_no: N, items: { type: "array", items: { type: "object", properties: { name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, required: ["name", "qty", "price"] } } }, ["job_no", "items"]),
   W("book_visit", "Book a visit on a job's schedule. kind: job (normal visit), pump (pump-out) or dump (dump truck run; loads = loads needed on the job).", { job_no: N, staff: { type: "string", description: "Staff member's name" }, date: { type: "string", description: "YYYY-MM-DD" }, start: { type: "string", description: "HH:MM 24h" }, end: { type: "string", description: "HH:MM 24h" }, kind: { type: "string", enum: ["job", "pump", "dump"] }, note: S, loads: N }, ["job_no", "staff", "date", "start", "end"]),
   W("change_visit", "Move or reassign a booked visit (crm_visits.id).", { visit_id: N, staff: S, date: S, start: S, end: S, note: S }, ["visit_id"]),
   W("cancel_visit", "Remove a booked visit (crm_visits.id) from the schedule and ServiceM8.", { visit_id: N }, ["visit_id"]),
@@ -112,7 +113,11 @@ async function proposeAction(env, name, x) {
       else if (x.new_customer && x.new_customer.name) { b.new_customer = pick(x.new_customer, ["name", "mobile", "phone", "email", "address"]); who = x.new_customer.name + " (new customer)"; }
       else if (!b.site_address) throw new Error("Give a customer or a job address.");
       if (x.category) { const c = await db.prepare("SELECT id, name FROM crm_categories WHERE active = 1 AND name LIKE ?").bind(`%${x.category}%`).first(); if (c) { b.category_id = c.id; } }
-      return { method: "POST", path: "/jobs", body: b, title: `Create a new quote${who ? " for " + who : ""}`, detail: [b.site_address && "Address: " + b.site_address, b.description && "Description: " + b.description, x.category && "Category: " + x.category].filter(Boolean).join("\n") };
+      const items = (Array.isArray(x.items) ? x.items : []).filter((i) => i && i.name && +i.qty > 0).slice(0, 60);
+      const total = items.reduce((t, i) => t + (+i.qty) * (+i.price || 0), 0);
+      return { method: "POST", path: "/jobs", body: b, title: `Create a new estimate${who ? " for " + who : ""}${items.length ? ` with ${items.length} line${items.length > 1 ? "s" : ""} (${money(total)})` : ""}`,
+        steps: items.length ? [{ method: "POST", path: "/jobs", body: b }, ...items.map((i) => ({ method: "POST", path: "/jobs/{new}/items", body: { name: i.name, qty: +i.qty, price: +i.price || 0 } }))] : undefined,
+        detail: [b.site_address && "Address: " + b.site_address, b.description && "Description: " + b.description, x.category && "Category: " + x.category, ...items.map((i) => `• ${i.qty} × ${i.name} @ ${money(i.price)} = ${money(i.qty * i.price)}`), items.length ? `Total: ${money(total)}` : ""].filter(Boolean).join("\n") };
     }
     case "book_visit": { const j = await job(x.job_no), st = await staff(x.staff);
       if (!okD(x.date) || !okT(x.start) || !okT(x.end)) throw new Error("Give the date as YYYY-MM-DD and times as HH:MM.");
@@ -134,8 +139,15 @@ async function proposeAction(env, name, x) {
       const v = await db.prepare("SELECT v.*, j.job_no, s.name AS staff FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.id = ? AND v.active = 1").bind(+x.visit_id).first();
       if (!v) throw new Error("That booking isn't on the schedule.");
       return { method: "DELETE", path: `/visits/${v.id}`, title: `Remove a booking from job #${v.job_no}`, job_id: v.job_id, detail: `${v.staff || "?"}, ${day(v.start_at.slice(0, 10))} ${hm(v.start_at.slice(11, 16))}–${hm(v.end_at.slice(11, 16))}` }; }
+    case "add_line_items": { const j = await job(x.job_no);
+      const items = (Array.isArray(x.items) ? x.items : []).filter((i) => i && i.name && +i.qty > 0).slice(0, 60);
+      if (!items.length) throw new Error("Give the lines to add.");
+      const total = items.reduce((t, i) => t + (+i.qty) * (+i.price || 0), 0);
+      return { method: "POST", path: `/jobs/${j.id}/items`, title: `Add ${items.length} line${items.length > 1 ? "s" : ""} to ${jl(j)} (${money(total)})`, job_id: j.id,
+        steps: items.map((i) => ({ method: "POST", path: `/jobs/${j.id}/items`, body: { name: i.name, qty: +i.qty, price: +i.price || 0 } })),
+        detail: items.map((i) => `• ${i.qty} × ${i.name} @ ${money(i.price)} = ${money(i.qty * i.price)}`).join("\n") + `\nTotal added: ${money(total)}` }; }
     case "add_line_item": { const j = await job(x.job_no); if (!x.name || !(+x.qty > 0)) throw new Error("Give the line's name and quantity.");
-      return { method: "POST", path: `/jobs/${j.id}/items`, body: { name: x.name, qty: +x.qty, price: +x.price || 0 }, title: `Add a line to ${jl(j)}`, job_id: j.id, detail: `${x.qty} × ${x.name} @ ${money(x.price)} = ${money(x.qty * x.price)}` }; }
+      return { line: { name: x.name, qty: +x.qty, price: +x.price || 0 }, jl: jl(j), method: "POST", path: `/jobs/${j.id}/items`, body: { name: x.name, qty: +x.qty, price: +x.price || 0 }, title: `Add a line to ${jl(j)}`, job_id: j.id, detail: `${x.qty} × ${x.name} @ ${money(x.price)} = ${money(x.qty * x.price)}` }; }
     case "update_line_item": case "remove_line_item": {
       const it = await db.prepare("SELECT i.*, j.job_no FROM crm_job_items i JOIN crm_jobs j ON j.id = i.job_id WHERE i.id = ? AND i.active = 1").bind(+x.item_id).first();
       if (!it) throw new Error("That line isn't on the job.");
@@ -166,7 +178,7 @@ Right now it is ${now} (America/New_York). "Today", "tomorrow", "this week" etc.
 What you do:
 - Answer questions about jobs, customers, the schedule, invoices and payments, quotes, permits and inspections, truck receipts and the team, using the tools. Always look the data up; never guess numbers, names or dates.
 - Draft customer texts, emails, notes and job descriptions when asked. Keep texts short and friendly and sign them "Septic Specialists". Office phone: 904-999-0087. Put each draft on its own lines after a line saying "Draft:" so it's easy to copy.
-- You can also make changes with the change tools (notes, job status and details, new jobs, bookings, quote/invoice lines, customers, sand loads, payments, texts). A change tool does NOT do it: it puts a card in front of ${user.name} with Do it / Cancel, and only their tap makes the change. So never say something is done; say "Tap Do it to confirm." Look things up first (job numbers, visit ids, item ids, customer ids, staff names, current values) so the card is right. Only propose what was asked; for several changes propose each one. Don't delete jobs, customers or payments, and don't change staff or settings — say they need to do that in the CRM.
+- You can also make changes with the change tools (notes, job status and details, new jobs, bookings, quote/invoice lines, customers, sand loads, payments, texts). A change tool does NOT do it: it puts a card in front of ${user.name} with Do it / Cancel, and only their tap makes the change. So never say something is done; say "Tap Do it to confirm." Look things up first (job numbers, visit ids, item ids, customer ids, staff names, current values) so the card is right. Only propose what was asked. When building or adding to an estimate, put all its lines in ONE call (create_job with items, or add_line_items) so it's confirmed in one tap. Don't delete jobs, customers or payments, and don't change staff or settings — say they need to do that in the CRM.
 - Earlier messages may end with "[Changes: …]" showing which cards were done or cancelled.
 
 How the data works:
@@ -204,6 +216,25 @@ async function callClaude(env, body) {
 }
 
 // One-off writing help (e.g. the message on an emailed estimate or invoice).
+// Several single-line additions to the same job become one card (one confirm for the whole estimate).
+function mergeLines(actions) {
+  const out = [], byJob = {};
+  for (const a of actions) {
+    if (!a.line) { out.push(a); continue; }
+    if (!byJob[a.job_id]) { byJob[a.job_id] = { ...a, list: [] }; out.push(byJob[a.job_id]); }
+    byJob[a.job_id].list.push(a.line);
+  }
+  return out.map((a) => {
+    if (!a.list) return a;
+    const { list, line, jl, ...rest } = a;
+    if (list.length === 1) return { ...rest };
+    const total = list.reduce((t, i) => t + i.qty * i.price, 0);
+    return { ...rest, title: `Add ${list.length} lines to ${jl} (${money(total)})`, body: undefined,
+      steps: list.map((i) => ({ method: "POST", path: a.path, body: i })),
+      detail: list.map((i) => `• ${i.qty} × ${i.name} @ ${money(i.price)} = ${money(i.qty * i.price)}`).join("\n") + `\nTotal added: ${money(total)}` };
+  });
+}
+
 export async function claudeText(env, system, prompt, maxTokens = 700) {
   if (!env.ANTHROPIC_API_KEY) throw new Error("AI writing needs the ANTHROPIC_API_KEY secret in Cloudflare.");
   const out = await callClaude(env, { max_tokens: maxTokens, system, messages: [{ role: "user", content: prompt }] });
@@ -239,7 +270,7 @@ export async function officeAssistant(request, env, user, deps) {
         continue;
       }
       const text = textNow || said.join("\n").trim();
-      return json({ reply: text || (actions.length ? "Check the change below and tap Do it to confirm." : "Sorry, I didn't get an answer. Try asking another way."), looked_at: [...new Set(used)], actions });
+      return json({ reply: text || (actions.length ? "Check the change below and tap Do it to confirm." : "Sorry, I didn't get an answer. Try asking another way."), looked_at: [...new Set(used)], actions: mergeLines(actions) });
     }
     if (textNow) said.push(textNow);
     messages.push({ role: "assistant", content: out.content });
