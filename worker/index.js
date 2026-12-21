@@ -18,6 +18,7 @@
  * Any channel without its secrets is simply skipped.
  */
 
+import { fordPull } from "./fordpro.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { handleCrm, syncChanges } from "./crm.js";
@@ -74,6 +75,8 @@ export default {
         ctx.waitUntil(runCollections(env, SITE_URL).then((r) => r.sent && console.log("collections", JSON.stringify(r))).catch((e) => console.log("collections error", String(e))));
         if (new Date().getUTCMinutes() < 5 || env.REPEAT_EVERY_RUN) ctx.waitUntil(runRepeatJobs(env, ctx).then((r) => r.made.length && console.log("repeat jobs", JSON.stringify(r))).catch((e) => console.log("repeat jobs error", String(e))));
       }
+      // Ford Pro trucks onto the GPS map (keeps trails filled in even when nobody has a map open).
+      if (env.FORDPRO_CLIENT_ID) ctx.waitUntil(fordPull(env).then((r) => r.saved && console.log("ford pro", JSON.stringify(r))).catch((e) => console.log("ford pro error", String(e))));
       const mm = new Date().getUTCMinutes(); if (mm < 15 || mm > 19) return;
     }
     if (event.cron === "15 * * * *" || event.cron === "*/5 * * * *") {

@@ -636,7 +636,7 @@
   }
   async function gpsPage() {
     $app.innerHTML = shell("map", loading());
-    const [g, { assets }] = await Promise.all([api("/gps/setup"), api("/assets")]);
+    const [g, { assets }, fp] = await Promise.all([api("/gps/setup"), api("/assets"), api("/fordpro").catch(() => null)]);
     const main = $app.querySelector("main");
     const aopts = (sel) => opts(assets.map((a) => ({ value: a.id, label: a.name + (a.unit_no ? " #" + a.unit_no : "") })), sel, "— Not linked —");
     main.innerHTML = `<a class="back" href="#/map">${I.left} Map</a><div class="pagehead"><h1>GPS trackers</h1></div>
@@ -646,6 +646,7 @@
             <div class="acts" style="min-width:220px"><select class="i" data-link="${d.id}" style="min-height:38px">${aopts(d.asset_id)}</select><button class="btn ghost small" data-del="${d.id}">Remove</button></div></div>`).join("")
             : `<p class="mini">No devices yet. Once a tracker reports to the address on the right it shows up here to link to a truck — or add it by its ID first.</p>`}
           ${g.devices.some((d) => !d.asset_id) ? `<div class="note-info">Pick a vehicle for each device so it shows on the map.</div>` : ""}</div>
+        ${fp ? fordCard(fp, assets) : ""}
       </div><div>
         <div class="card"><h3>Connect a tracker</h3>
           <p class="mini" style="margin-top:0">Point any tracker that can send to a web address (the OsmAnd / Traccar protocol) here. Each device uses its own ID (usually its IMEI).</p>
@@ -654,6 +655,7 @@
           <p class="mini"><b style="display:inline">Plug-in / hard-wired trackers</b> (OBD or 12-volt units like Teltonika, Queclink, Concox): most speak their own protocol, so they go through a free Traccar server, which forwards positions to the address above. Already paying for Samsara, Bouncie, Motive or similar? Tell Claude which one — it can pull positions from their system instead.</p>
           <p class="mini">Keep this address private: anything sent to it shows on your map.${S.me.admin ? ` <button class="btn ghost small" id="rot">Make a new address</button>` : ""}</p></div>
       </div></div>`;
+    if (fp) fordWire(main, fp);
     main.querySelector("#cp").onclick = () => { navigator.clipboard && navigator.clipboard.writeText(g.url); toast("Copied"); };
     main.querySelectorAll("[data-link]").forEach((s) => s.onchange = async () => { await api(`/gps/devices/${s.dataset.link}`, { method: "PATCH", body: { asset_id: s.value || null } }); toast("Linked"); });
     main.querySelectorAll("[data-del]").forEach((b) => b.onclick = async () => { if (!confirm("Remove this device and its history?")) return; await api(`/gps/devices/${b.dataset.del}`, { method: "DELETE" }); gpsPage(); });
@@ -661,6 +663,56 @@
     if (rot) rot.onclick = async () => { if (!confirm("Make a new address? Every tracker will have to be updated to the new one.")) return; await api("/gps/rotate", { method: "POST" }); gpsPage(); };
     main.querySelector("#addd").onclick = () => sheet("Add a GPS device", `${field("Device ID (IMEI, or the identifier in the tracker app)", inp("device_id", "", "required"))}${field("Name (optional)", inp("name", "", 'placeholder="e.g. Pump truck 2 tracker"'))}${field("Vehicle / equipment", `<select class="i" name="asset_id">${aopts("")}</select>`)}`, {
       submitLabel: "Add", submit: async (f) => { await api("/gps/devices", { method: "POST", body: f }); gpsPage(); } });
+  }
+
+  /* ---------- Ford Pro Telematics: Ford trucks on the map with no extra hardware ---------- */
+  function fordCard(fp, assets) {
+    const L = fp.last, ago = L && L.at ? fmtDT(L.at) : "";
+    const noVin = assets.filter((a) => /ford/i.test(a.make || a.name || "") && !(a.vin && a.vin.trim().length === 17));
+    const state = !fp.has_keys ? `<span class="pill" style="background:#FFF1D6;color:#8a5a00">Needs the Ford keys</span>`
+      : !fp.ready ? `<span class="pill" style="background:#FFF1D6;color:#8a5a00">Needs the Ford addresses</span>`
+      : !fp.on ? `<span class="pill">Paused</span>` : L && L.ok ? `<span class="pill" style="background:#E7F4D6;color:#2E5A12">Connected</span>` : L ? `<span class="pill" style="background:#FBE3E0;color:#B4382B">Not working</span>` : `<span class="pill">Not tried yet</span>`;
+    return `<div class="card" id="fordcard"><h3>Ford Pro trucks ${state}</h3>
+      <p class="mini" style="margin-top:0">Shows your Ford Pro Telematics trucks on this map and the CRM dispatch map, with no tracker to install. Each Ford is matched to its truck here by VIN.</p>
+      ${L ? `<div class="${L.ok ? "note-info" : "err"}" style="margin:8px 0">${L.ok ? `Last pull ${esc(ago)}: ${L.located} of ${L.vehicles} Ford${L.vehicles === 1 ? "" : "s"} reported a location.${L.unmatched && L.unmatched.length ? ` ${L.unmatched.length} VIN${L.unmatched.length > 1 ? "s aren't" : " isn't"} on a truck here yet: ${L.unmatched.map(esc).join(", ")}` : ""}` : `Last try ${esc(ago)}: ${esc(L.error)}`}</div>` : ""}
+      ${fp.devices.length ? `<div class="mini" style="margin:6px 0">${fp.devices.map((d) => `<div>${d.asset_id ? "✓" : "•"} <b>${esc(d.asset_name || d.name || d.device_id)}</b> · VIN …${esc(d.device_id.slice(-6))}${d.last_at ? " · " + esc(fmtDT(d.last_at)) : ""}${d.asset_id ? "" : " · pick its truck in Devices"}</div>`).join("")}</div>` : ""}
+      ${noVin.length ? `<p class="mini" style="color:#8a5a00">Add the 17-character VIN to ${noVin.slice(0, 6).map((a) => esc(a.name)).join(", ")}${noVin.length > 6 ? "…" : ""} so they match.</p>` : ""}
+      ${S.me.admin ? `<details ${fp.ready ? "" : "open"} style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Settings</summary>
+        <ol class="mini" style="padding-left:18px;margin:8px 0">
+          <li>Sign in at <b>developerportal.ford.com</b> with your Ford Pro login → <b>Credential Management</b> → <b>Create New Service Account</b>. Copy the Client ID and secret.</li>
+          <li>Put them in Cloudflare (Workers → septic-specialists-site → Settings → Variables and secrets) as secrets named <b>FORDPRO_CLIENT_ID</b> and <b>FORDPRO_CLIENT_SECRET</b>. ${fp.has_keys ? "<b>✓ Found.</b>" : "<b>Not found yet.</b>"}</li>
+          <li>In the portal's API docs, copy the <b>token</b> address and the <b>Vehicle Status</b> (latest location) address below, then <b>Save</b> and <b>Test</b>.</li></ol>
+        <form id="fordf">
+          <label class="f">Token address (OAuth)</label><input class="i" name="token_url" value="${esc(fp.token_url || "")}" placeholder="https://…/token">
+          <label class="f">Vehicle status address</label><input class="i" name="status_url" value="${esc(fp.status_url || "")}" placeholder="https://…">
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label class="f">Scope (only if the docs list one)</label><input class="i" name="scope" value="${esc(fp.scope || "")}"></div>
+            <div><label class="f">Request</label><select class="i" name="method"><option value="GET" ${fp.method !== "POST" ? "selected" : ""}>GET</option><option value="POST" ${fp.method === "POST" ? "selected" : ""}>POST with VINs</option></select></div></div>
+          <div id="fordbody" ${fp.method === "POST" ? "" : "hidden"}><label class="f">POST body (JSON; {{vins}} becomes your trucks' VINs)</label><textarea class="i" name="body" rows="3" placeholder='{"vins": {{vins}}}'>${esc(fp.body || "")}</textarea></div>
+          <label class="check" style="margin-top:8px"><input type="checkbox" name="on" ${fp.on ? "checked" : ""}> Pull Ford Pro locations (every 5 minutes, every minute while a map is open)</label>
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn primary small">Save</button><button type="button" class="btn ghost small" id="fordtest" ${fp.has_keys ? "" : "disabled"}>Test</button></div>
+        </form><div id="fordout"></div></details>` : ""}</div>`;
+  }
+  function fordWire(main, fp) {
+    const f = main.querySelector("#fordf"); if (!f) return;
+    f.method.onchange = () => { main.querySelector("#fordbody").hidden = f.method.value !== "POST"; };
+    f.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api("/fordpro", { method: "PUT", body: { token_url: f.token_url.value, status_url: f.status_url.value, scope: f.scope.value, method: f.method.value, body: f.body.value, on: f.on.checked } }); toast("Saved"); gpsPage(); }
+      catch (x) { toast(x.message, 6000); }
+    };
+    const t = main.querySelector("#fordtest");
+    if (t) t.onclick = async () => {
+      const out = main.querySelector("#fordout"); t.disabled = true; out.innerHTML = `<p class="mini">Asking Ford…</p>`;
+      try {
+        const r = await api("/fordpro/test", { method: "POST" });
+        out.innerHTML = r.ok ? `<div class="note-info" style="margin-top:10px">Ford answered: ${r.vehicles} vehicle${r.vehicles === 1 ? "" : "s"}, ${r.located} with a location, ${r.saved} new position${r.saved === 1 ? "" : "s"} saved.</div>
+            ${r.parsed && r.parsed.length ? `<table class="t" style="margin-top:6px"><tr><th>VIN</th><th>Name</th><th>Location</th><th>Time</th></tr>${r.parsed.map((v) => `<tr><td>…${esc(v.vin.slice(-6))}</td><td>${esc(v.name || "")}</td><td>${v.noLocation ? "none" : `${v.lat.toFixed(4)}, ${v.lng.toFixed(4)}`}</td><td class="mini">${esc(v.at || "")}</td></tr>`).join("")}</table>` : ""}
+            ${!r.vehicles ? `<p class="mini">No VINs with a location were found in Ford's answer. Send a screenshot of the sample below to have the reader adjusted.</p>` : ""}
+            <details style="margin-top:6px"><summary class="mini" style="cursor:pointer">Ford's raw answer (first 4,000 characters)</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:260px;overflow:auto;background:#F6F8F2;padding:8px;border-radius:8px">${esc(r.sample || "")}</pre></details>`
+          : `<div class="err" style="margin-top:10px">${esc(r.error || r.skipped || "Didn't work.")}</div>`;
+      } catch (x) { out.innerHTML = `<div class="err">${esc(x.message)}</div>`; }
+      t.disabled = false;
+    };
   }
 
   /* ---------- scanner ---------- */
