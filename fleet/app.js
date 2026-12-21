@@ -670,34 +670,27 @@
     const L = fp.last, ago = L && L.at ? fmtDT(L.at) : "";
     const noVin = assets.filter((a) => /ford/i.test(a.make || a.name || "") && !(a.vin && a.vin.trim().length === 17));
     const state = !fp.has_keys ? `<span class="pill" style="background:#FFF1D6;color:#8a5a00">Needs the Ford keys</span>`
-      : !fp.ready ? `<span class="pill" style="background:#FFF1D6;color:#8a5a00">Needs the Ford addresses</span>`
       : !fp.on ? `<span class="pill">Paused</span>` : L && L.ok ? `<span class="pill" style="background:#E7F4D6;color:#2E5A12">Connected</span>` : L ? `<span class="pill" style="background:#FBE3E0;color:#B4382B">Not working</span>` : `<span class="pill">Not tried yet</span>`;
     return `<div class="card" id="fordcard"><h3>Ford Pro trucks ${state}</h3>
       <p class="mini" style="margin-top:0">Shows your Ford Pro Telematics trucks on this map and the CRM dispatch map, with no tracker to install. Each Ford is matched to its truck here by VIN.</p>
-      ${L ? `<div class="${L.ok ? "note-info" : "err"}" style="margin:8px 0">${L.ok ? `Last pull ${esc(ago)}: ${L.located} of ${L.vehicles} Ford${L.vehicles === 1 ? "" : "s"} reported a location.${L.unmatched && L.unmatched.length ? ` ${L.unmatched.length} VIN${L.unmatched.length > 1 ? "s aren't" : " isn't"} on a truck here yet: ${L.unmatched.map(esc).join(", ")}` : ""}` : `Last try ${esc(ago)}: ${esc(L.error)}`}</div>` : ""}
+      ${L ? `<div class="${L.ok ? "note-info" : "err"}" style="margin:8px 0">${L.ok ? `Last pull ${esc(ago)}: ${L.located} of ${L.vehicles} Ford${L.vehicles === 1 ? "" : "s"} reported a location.${L.errors && L.errors.length ? ` ${L.errors.length} couldn't be read.` : ""}${L.unmatched && L.unmatched.length ? ` ${L.unmatched.length} VIN${L.unmatched.length > 1 ? "s aren't" : " isn't"} on a truck here yet: ${L.unmatched.map(esc).join(", ")}` : ""}` : `Last try ${esc(ago)}: ${esc(L.error)}`}</div>` : ""}
       ${fp.devices.length ? `<div class="mini" style="margin:6px 0">${fp.devices.map((d) => `<div>${d.asset_id ? "✓" : "•"} <b>${esc(d.asset_name || d.name || d.device_id)}</b> · VIN …${esc(d.device_id.slice(-6))}${d.last_at ? " · " + esc(fmtDT(d.last_at)) : ""}${d.asset_id ? "" : " · pick its truck in Devices"}</div>`).join("")}</div>` : ""}
       ${noVin.length ? `<p class="mini" style="color:#8a5a00">Add the 17-character VIN to ${noVin.slice(0, 6).map((a) => esc(a.name)).join(", ")}${noVin.length > 6 ? "…" : ""} so they match.</p>` : ""}
-      ${S.me.admin ? `<details ${fp.ready ? "" : "open"} style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Settings</summary>
+      ${S.me.admin ? `<details ${fp.has_keys ? "" : "open"} style="margin-top:8px"><summary style="cursor:pointer;font-weight:700">Setup</summary>
         <ol class="mini" style="padding-left:18px;margin:8px 0">
-          <li>Sign in at <b>developerportal.ford.com</b> with your Ford Pro login → <b>Credential Management</b> → <b>Create New Service Account</b>. Copy the Client ID and secret.</li>
-          <li>Put them in Cloudflare (Workers → septic-specialists-site → Settings → Variables and secrets) as secrets named <b>FORDPRO_CLIENT_ID</b> and <b>FORDPRO_CLIENT_SECRET</b>. ${fp.has_keys ? "<b>✓ Found.</b>" : "<b>Not found yet.</b>"}</li>
-          <li>In the portal's API docs, copy the <b>token</b> address and the <b>Vehicle Status</b> (latest location) address below, then <b>Save</b> and <b>Test</b>.</li></ol>
-        <form id="fordf">
-          <label class="f">Token address (OAuth)</label><input class="i" name="token_url" value="${esc(fp.token_url || "")}" placeholder="https://…/token">
-          <label class="f">Vehicle status address</label><input class="i" name="status_url" value="${esc(fp.status_url || "")}" placeholder="https://…">
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:10px"><div><label class="f">Scope (only if the docs list one)</label><input class="i" name="scope" value="${esc(fp.scope || "")}"></div>
-            <div><label class="f">Request</label><select class="i" name="method"><option value="GET" ${fp.method !== "POST" ? "selected" : ""}>GET</option><option value="POST" ${fp.method === "POST" ? "selected" : ""}>POST with VINs</option></select></div></div>
-          <div id="fordbody" ${fp.method === "POST" ? "" : "hidden"}><label class="f">POST body (JSON; {{vins}} becomes your trucks' VINs)</label><textarea class="i" name="body" rows="3" placeholder='{"vins": {{vins}}}'>${esc(fp.body || "")}</textarea></div>
-          <label class="check" style="margin-top:8px"><input type="checkbox" name="on" ${fp.on ? "checked" : ""}> Pull Ford Pro locations (every 5 minutes, every minute while a map is open)</label>
+          <li>Signed in to <b>developerportal.ford.com</b> as a Ford Pro <b>admin</b>: <b>Credential Management</b> → <b>Create New Service Account</b>. Copy the Client ID and secret (the secret is only shown once).</li>
+          <li>In Cloudflare (Workers → septic-specialists-site → Settings → Variables and secrets) add secrets <b>FORDPRO_CLIENT_ID</b> and <b>FORDPRO_CLIENT_SECRET</b>. ${fp.has_keys ? "<b>✓ Found.</b>" : "<b>Not found yet.</b>"}</li>
+          <li>If you use <b>Groups</b> in Ford Fleet Marketplace, add the new API user (named after the service account) to the group your trucks are in. Each truck must be on a paid Telematics product.</li>
+          <li>Press <b>Test</b>.</li></ol>
+        <form id="fordf"><label class="check"><input type="checkbox" name="on" ${fp.on ? "checked" : ""}> Pull Ford Pro locations (every 5 minutes, every minute while a map is open)</label>
           <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn primary small">Save</button><button type="button" class="btn ghost small" id="fordtest" ${fp.has_keys ? "" : "disabled"}>Test</button></div>
         </form><div id="fordout"></div></details>` : ""}</div>`;
   }
   function fordWire(main, fp) {
     const f = main.querySelector("#fordf"); if (!f) return;
-    f.method.onchange = () => { main.querySelector("#fordbody").hidden = f.method.value !== "POST"; };
     f.onsubmit = async (e) => {
       e.preventDefault();
-      try { await api("/fordpro", { method: "PUT", body: { token_url: f.token_url.value, status_url: f.status_url.value, scope: f.scope.value, method: f.method.value, body: f.body.value, on: f.on.checked } }); toast("Saved"); gpsPage(); }
+      try { await api("/fordpro", { method: "PUT", body: { on: f.on.checked } }); toast("Saved"); gpsPage(); }
       catch (x) { toast(x.message, 6000); }
     };
     const t = main.querySelector("#fordtest");
@@ -707,8 +700,7 @@
         const r = await api("/fordpro/test", { method: "POST" });
         out.innerHTML = r.ok ? `<div class="note-info" style="margin-top:10px">Ford answered: ${r.vehicles} vehicle${r.vehicles === 1 ? "" : "s"}, ${r.located} with a location, ${r.saved} new position${r.saved === 1 ? "" : "s"} saved.</div>
             ${r.parsed && r.parsed.length ? `<table class="t" style="margin-top:6px"><tr><th>VIN</th><th>Name</th><th>Location</th><th>Time</th></tr>${r.parsed.map((v) => `<tr><td>…${esc(v.vin.slice(-6))}</td><td>${esc(v.name || "")}</td><td>${v.noLocation ? "none" : `${v.lat.toFixed(4)}, ${v.lng.toFixed(4)}`}</td><td class="mini">${esc(v.at || "")}</td></tr>`).join("")}</table>` : ""}
-            ${!r.vehicles ? `<p class="mini">No VINs with a location were found in Ford's answer. Send a screenshot of the sample below to have the reader adjusted.</p>` : ""}
-            <details style="margin-top:6px"><summary class="mini" style="cursor:pointer">Ford's raw answer (first 4,000 characters)</summary><pre style="white-space:pre-wrap;font-size:11px;max-height:260px;overflow:auto;background:#F6F8F2;padding:8px;border-radius:8px">${esc(r.sample || "")}</pre></details>`
+            ${r.note ? `<p class="mini" style="color:#8a5a00">${esc(r.note)}</p>` : ""}${r.errors && r.errors.length ? `<div class="err" style="margin-top:6px">${r.errors.map(esc).join("<br>")}</div>` : ""}`
           : `<div class="err" style="margin-top:10px">${esc(r.error || r.skipped || "Didn't work.")}</div>`;
       } catch (x) { out.innerHTML = `<div class="err">${esc(x.message)}</div>`; }
       t.disabled = false;
