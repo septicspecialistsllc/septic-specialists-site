@@ -1072,17 +1072,40 @@
         <div class="nadd"><button type="button" class="btn small ghost" data-nadd="nwell">${I.plus} Neighbor well</button><button type="button" class="btn small ghost" data-nadd="nowell">${I.plus} Vacant lot – no well</button></div>
         <label class="check" style="margin-top:4px"><input type="checkbox" data-pdist ${pl.show_dists !== false ? "checked" : ""}> Show distances to the lot line and the house on the plan</label>
         <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length ? "Drag the items on the drawing to move them." : ""}</div>
-        <div data-pfit></div><div class="planprev"></div>
+        <div data-pfit></div>
+        <div class="zbar" role="toolbar" aria-label="Zoom the site plan"><button type="button" class="iconbtn" data-zout aria-label="Zoom out">−</button><span data-zlvl>100%</span><button type="button" class="iconbtn" data-zin aria-label="Zoom in">+</button>
+          <button type="button" class="btn small ghost" data-zdraw>Fit drawing</button><button type="button" class="btn small ghost" data-zfit>Whole page</button>
+          <span class="mini">Pinch or Ctrl + scroll to zoom. Drag an empty spot to move around.</span></div>
+        <div class="planprev"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
-      let sides = 4, frame = null;
+      let sides = 4, frame = null, area = null, view = null;
+      const PW = 612, PH = 792;
+      const clampView = (v) => {
+        const w = Math.min(PW, Math.max(PW / 10, v.w)), h = (w * PH) / PW;
+        if (w >= PW - 0.5) return null;
+        return { w, h, x: Math.min(Math.max(v.x, 0), PW - w), y: Math.min(Math.max(v.y, 0), PH - h) };
+      };
+      const applyView = () => {
+        const svg = q(".planprev svg"); if (!svg) return;
+        const v = view || { x: 0, y: 0, w: PW, h: PH };
+        svg.setAttribute("viewBox", `${v.x.toFixed(1)} ${v.y.toFixed(1)} ${v.w.toFixed(1)} ${v.h.toFixed(1)}`);
+        const z = q("[data-zlvl]"); if (z) z.textContent = Math.round((PW / v.w) * 100) + "%";
+        q(".planprev").classList.toggle("zoomed", !!view);
+      };
+      const zoomBy = (f, cx, cy) => {
+        const v = view || { x: 0, y: 0, w: PW, h: PH };
+        if (cx === undefined) { cx = v.x + v.w / 2; cy = v.y + v.h / 2; }
+        view = clampView({ w: v.w / f, x: cx - (cx - v.x) / f, y: cy - (cy - v.y) / f });
+        applyView();
+      };
       const ftx = (v) => (Math.round(v * 10) / 10).toString() + "'";
       const preview = () => {
         const cur = ctl.get(); const p2 = cur.plan || defaultPlan(cur.parcel);
         let L; try { L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date()); } catch (e) { q(".planprev").innerHTML = `<div class="none">Couldn't draw the site plan: ${esc(e.message)}</div>`; return; }
         sides = L.sides;
         q(".planprev").innerHTML = window.SitePlan.toSvg(L);
-        frame = L.frame;
+        frame = L.frame; area = L.area; applyView();
         planBox.querySelectorAll("[data-fdisti]").forEach((el) => {
           const f = (L.feats || []).find((x) => x.i === +el.dataset.fdisti);
           el.textContent = !f ? "" : f.off ? (f.to_septic !== null ? `${ftx(f.to_septic)} to ${f.septic_name} (typed in)` : "Place a septic tank or drain field to show the distance") : [f.to_lot !== null ? `${ftx(f.to_lot)} to lot line` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
@@ -1164,18 +1187,51 @@
         f.rot = !f.rot; ctl.set(cur.parcel, np); preview();
       }));
       const box = q(".planprev");
-      let drag = null;
+      let drag = null, pan = null;
+      const touches = new Map();
+      q("[data-zin]").addEventListener("click", () => zoomBy(1.5));
+      q("[data-zout]").addEventListener("click", () => zoomBy(1 / 1.5));
+      q("[data-zfit]").addEventListener("click", () => { view = null; applyView(); });
+      q("[data-zdraw]").addEventListener("click", () => {
+        if (!area) return;
+        const x0 = area.x0 - 4, x1 = area.x1 + 4, top = PH - (area.y1 + 20), bot = PH - (area.y0 - 4);
+        const w = Math.max(x1 - x0, ((bot - top) * PW) / PH);
+        view = clampView({ w, x: (x0 + x1) / 2 - w / 2, y: (top + bot) / 2 - (w * PH) / PW / 2 }); applyView();
+      });
+      box.addEventListener("wheel", (e) => {
+        if (!(e.ctrlKey || e.metaKey)) return;
+        e.preventDefault(); const p = svgPt(e); zoomBy(e.deltaY < 0 ? 1.2 : 1 / 1.2, p.x, p.y);
+      }, { passive: false });
       const svgPt = (e) => { const svg = box.querySelector("svg"); const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; return pt.matrixTransform(svg.getScreenCTM().inverse()); };
       box.addEventListener("pointerdown", (e) => {
-        const g = e.target.closest("[data-feat]"); if (!g || !frame) return;
+        if (e.pointerType === "touch") touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (touches.size === 2) { // two fingers: pinch to zoom (cancel any drag)
+          if (drag) { drag.g.removeAttribute("transform"); drag.g.classList.remove("dragging"); drag = null; }
+          const [a, b] = [...touches.values()]; pan = { pinch: Math.hypot(a.x - b.x, a.y - b.y) }; return;
+        }
+        const g = e.target.closest("[data-feat]");
+        if (!g && view) { e.preventDefault(); pan = { cx: e.clientX, cy: e.clientY, v0: { ...view } }; box.setPointerCapture(e.pointerId); box.classList.add("panning"); return; }
+        if (!g || !frame) return;
         e.preventDefault(); const p0 = svgPt(e); drag = { g, i: +g.dataset.feat, p0, dx: 0, dy: 0 };
         g.classList.add("dragging"); box.setPointerCapture(e.pointerId);
       });
       box.addEventListener("pointermove", (e) => {
+        if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+        if (pan && pan.pinch && touches.size === 2) {
+          const [a, b] = [...touches.values()], d = Math.hypot(a.x - b.x, a.y - b.y);
+          if (d > 0 && pan.pinch > 0) { const mid = svgPt({ clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2 }); zoomBy(d / pan.pinch, mid.x, mid.y); pan.pinch = d; }
+          return;
+        }
+        if (pan && pan.v0) {
+          const sc = pan.v0.w / box.clientWidth;
+          view = clampView({ w: pan.v0.w, x: pan.v0.x - (e.clientX - pan.cx) * sc, y: pan.v0.y - (e.clientY - pan.cy) * sc }); applyView(); return;
+        }
         if (!drag) return; const p = svgPt(e); drag.dx = p.x - drag.p0.x; drag.dy = p.y - drag.p0.y;
         drag.g.setAttribute("transform", `translate(${drag.dx.toFixed(1)} ${drag.dy.toFixed(1)})`);
       });
-      const drop = () => {
+      const drop = (e) => {
+        if (e && touches.has(e.pointerId)) touches.delete(e.pointerId);
+        if (pan) { if (!pan.pinch || touches.size < 2) { pan = null; box.classList.remove("panning"); } return; }
         if (!drag) return; const d = drag; drag = null;
         const { cur, np } = feats(), f = np.features[d.i];
         if (f && (Math.abs(d.dx) > 0.5 || Math.abs(d.dy) > 0.5)) { f.x = Math.round((f.x + d.dx / frame.k) * 2) / 2; f.y = Math.round((f.y - d.dy / frame.k) * 2) / 2; ctl.set(cur.parcel, np); }
