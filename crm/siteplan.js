@@ -4,8 +4,8 @@
 (function () {
   "use strict";
   const PAGE_W = 612, PAGE_H = 792;
-  const DRAW = { x0: 36, x1: 576, y0: 284, y1: 740 }; // drawing area above the title block
-  const SCALES = [10, 20, 30, 40, 50, 60, 80, 100, 150, 200, 300, 400, 500, 1000, 2000];
+  const DRAW = { x0: 36, x1: 576, y0: 284, y1: 744 }; // drawing area above the title block (y0 moves down to fit the title block)
+  const SCALES = [10, 15, 20, 25, 30, 40, 50, 60, 80, 100, 120, 150, 200, 250, 300, 400, 500, 1000, 2000];
 
   // Things that can be placed on the plan and dragged around (sizes in feet; well is round).
   const FEATURES = {
@@ -134,6 +134,35 @@
       if (right !== null) dims.push({ a: [cx + w / 2, mid], b: [cx + w / 2 + right, mid], label: ft(right) });
       house.size = [w, dpt];
     }
+    // The title block (written top-down from y; returns where it ended). Run once with no-op pens to measure it.
+    const titleBlock = (y, text, line, scaleFt) => {
+      const p = data.parcel, L0 = D.x0 + 10;
+      text([L0, y], "SITE PLAN", 15, { bold: true, anchor: "start" });
+      text([D.x1 - 10, y], `SCALE: 1" = ${scaleFt}'`, 9, { bold: true, anchor: "end" });
+      // Scale bar
+      const sbFt = scaleFt * 2, sbx = D.x1 - 10 - 144, sby = y - 16;
+      line([sbx, sby], [sbx + 144, sby], 1); [0, 0.5, 1].forEach((t) => { line([sbx + 144 * t, sby - 3], [sbx + 144 * t, sby + 3], 1); text([sbx + 144 * t, sby - 11], `${Math.round(sbFt * t)}'`, 7); });
+      y -= 22;
+      const rows = [
+        ["Property address", p.site_address || ""], ["Owner of record", p.owner || ""], ["Owner mailing address", p.owner_address || ""],
+        ["Parcel ID", [p.parcel_id, p.county ? p.county + " County" : ""].filter(Boolean).join("   ")],
+        ["Section / Township / Range", [p.section, p.township, p.range].filter(Boolean).join(" / ")],
+        ["Lot area", p.lot_sqft ? `${Number(p.lot_sqft).toLocaleString("en-US")} sq ft (${(p.lot_sqft / 43560).toFixed(2)} acres)` : `${Math.round(Math.abs(area(lot))).toLocaleString("en-US")} sq ft (from GIS outline)`],
+      ];
+      for (const [k2, v] of rows) { text([L0, y], k2 + ":", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], v, 8, { anchor: "start" }); y -= 12; }
+      const legal = wrap(p.legal || "", 8, D.x1 - L0 - 150);
+      text([L0, y], "Legal description:", 8, { bold: true, anchor: "start" });
+      (legal.length ? legal.slice(0, 3) : ["—"]).forEach((l, i) => text([L0 + 138, y - i * 11], l, 8, { anchor: "start" })); y -= Math.max(1, Math.min(3, legal.length)) * 11 + 4;
+      const dir = plan.app && plan.app.directions ? wrap(plan.app.directions, 7, D.x1 - L0 - 150).slice(0, 3) : [];
+      if (dir.length) { text([L0, y], "Directions:", 8, { bold: true, anchor: "start" }); dir.forEach((l, i) => text([L0 + 138, y - i * 9.5], l, 7, { anchor: "start" })); y -= dir.length * 9.5 + 3; }
+      if (agent) { text([L0, y], "Prepared by:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], [agent.name, agent.phone, agent.email].filter(Boolean).join("  ·  "), 8, { anchor: "start" }); y -= 12; }
+      text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
+      wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, D.x1 - L0 - 10)
+        .forEach((l) => { text([L0, y], l, 6.5, { anchor: "start" }); y -= 8.5; });
+      return y;
+    };
+    const D = { ...DRAW };
+    { const noop = () => {}; const used = 1000 - titleBlock(1000, noop, noop, 10); D.y0 = Math.min(DRAW.y0, 36 + 4 + used + 26); }
     // Fit to a standard engineer's scale.
     // A neighbor's well sits outside the lot: start it just off the left side, and keep it in the drawing.
     const lx = lot.map((p) => p[0]), ly = lot.map((p) => p[1]);
@@ -147,10 +176,10 @@
     const all = lot.concat(house || [], ...blds, (plan.features || []).filter((f) => FEATURES[f.type] && FEATURES[f.type].outside).map((f) => [f.x, f.y]));
     const xs = all.map((p) => p[0]), ys = all.map((p) => p[1]);
     const minX = Math.min(...xs), maxX = Math.max(...xs), minY = Math.min(...ys, -24), maxY = Math.max(...ys);
-    const availW = DRAW.x1 - DRAW.x0 - 70, availH = DRAW.y1 - DRAW.y0 - 90;
+    const availW = D.x1 - D.x0 - 48, availH = D.y1 - D.y0 - 70;
     const scaleFt = SCALES.find((s) => ((maxX - minX) * 72) / s <= availW && ((maxY - minY) * 72) / s <= availH) || 5000;
     const k = 72 / scaleFt;
-    const ox = (DRAW.x0 + DRAW.x1) / 2 - ((minX + maxX) / 2) * k, oy = DRAW.y0 + 58 + (availH - (maxY - minY) * k) / 2 - minY * k;
+    const ox = (D.x0 + D.x1) / 2 - ((minX + maxX) / 2) * k, oy = D.y0 + 46 + (availH - (maxY - minY) * k) / 2 - minY * k;
     const pg = ([x, y]) => [ox + x * k, oy + y * k];
     // Where a placed item goes when it's first ticked: spread around the middle of the lot.
     const cx0 = (Math.min(...lot.map((p) => p[0])) + Math.max(...lot.map((p) => p[0]))) / 2, cy0 = (Math.min(...lot.map((p) => p[1])) + Math.max(...lot.map((p) => p[1]))) / 2;
@@ -303,40 +332,17 @@
       feats.push({ i, vec, type: f.type, x: f.x, y: f.y, in_lot: inLot, outside_ok: !!def.outside, off: !!f.off, to_lot: f.off ? null : toLot ? Math.round(toLot.d * 10) / 10 : null, to_house: toHouse ? Math.round(toHouse.d * 10) / 10 : null, to_septic: toSeptic ? Math.round(toSeptic.d * 10) / 10 : null, septic_name: toSeptic ? toSeptic.name : null, house_kind: house ? "proposed" : blds.length ? "existing" : null });
     });
     // North arrow (turned with the drawing).
-    const na = th + Math.PI / 2, nc = [DRAW.x1 - 26, DRAW.y1 - 34];
+    const na = th + Math.PI / 2, nc = [D.x1 - 26, D.y1 - 34];
     const tip = [nc[0] + Math.cos(na) * 20, nc[1] + Math.sin(na) * 20], tail = [nc[0] - Math.cos(na) * 20, nc[1] - Math.sin(na) * 20];
     const l1 = [tip[0] - Math.cos(na - 0.45) * 10, tip[1] - Math.sin(na - 0.45) * 10], l2 = [tip[0] - Math.cos(na + 0.45) * 10, tip[1] - Math.sin(na + 0.45) * 10];
     line(tail, tip, 1.2); line(tip, l1, 1.2); line(tip, l2, 1.2);
     text([tip[0] + Math.cos(na) * 9, tip[1] + Math.sin(na) * 9], "N", 11, { bold: true });
     // Frame.
-    [[DRAW.x0, 36, DRAW.x1, 36], [DRAW.x1, 36, DRAW.x1, DRAW.y1 + 16], [DRAW.x1, DRAW.y1 + 16, DRAW.x0, DRAW.y1 + 16], [DRAW.x0, DRAW.y1 + 16, DRAW.x0, 36], [DRAW.x0, DRAW.y0 - 8, DRAW.x1, DRAW.y0 - 8]]
+    [[D.x0, 36, D.x1, 36], [D.x1, 36, D.x1, D.y1 + 16], [D.x1, D.y1 + 16, D.x0, D.y1 + 16], [D.x0, D.y1 + 16, D.x0, 36], [D.x0, D.y0 - 8, D.x1, D.y0 - 8]]
       .forEach(([a, b, c, d]) => line([a, b], [c, d], 1));
-    // Title block.
-    const p = data.parcel, L0 = DRAW.x0 + 10;
-    let y = DRAW.y0 - 26;
-    text([L0, y], "SITE PLAN", 15, { bold: true, anchor: "start" });
-    text([DRAW.x1 - 10, y], `SCALE: 1" = ${scaleFt}'`, 9, { bold: true, anchor: "end" });
-    // Scale bar
-    const sbFt = scaleFt * 2, sbx = DRAW.x1 - 10 - 144, sby = y - 16;
-    line([sbx, sby], [sbx + 144, sby], 1); [0, 0.5, 1].forEach((t) => { line([sbx + 144 * t, sby - 3], [sbx + 144 * t, sby + 3], 1); text([sbx + 144 * t, sby - 11], `${Math.round(sbFt * t)}'`, 7); });
-    y -= 22;
-    const rows = [
-      ["Property address", p.site_address || ""], ["Owner of record", p.owner || ""], ["Owner mailing address", p.owner_address || ""],
-      ["Parcel ID", [p.parcel_id, p.county ? p.county + " County" : ""].filter(Boolean).join("   ")],
-      ["Section / Township / Range", [p.section, p.township, p.range].filter(Boolean).join(" / ")],
-      ["Lot area", p.lot_sqft ? `${Number(p.lot_sqft).toLocaleString("en-US")} sq ft (${(p.lot_sqft / 43560).toFixed(2)} acres)` : `${Math.round(Math.abs(area(lot))).toLocaleString("en-US")} sq ft (from GIS outline)`],
-    ];
-    for (const [k2, v] of rows) { text([L0, y], k2 + ":", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], v, 8, { anchor: "start" }); y -= 12; }
-    const legal = wrap(p.legal || "", 8, DRAW.x1 - L0 - 150);
-    text([L0, y], "Legal description:", 8, { bold: true, anchor: "start" });
-    (legal.length ? legal.slice(0, 3) : ["—"]).forEach((l, i) => text([L0 + 138, y - i * 11], l, 8, { anchor: "start" })); y -= Math.max(1, Math.min(3, legal.length)) * 11 + 4;
-    const dir = plan.app && plan.app.directions ? wrap(plan.app.directions, 7, DRAW.x1 - L0 - 150).slice(0, 3) : [];
-    if (dir.length) { text([L0, y], "Directions:", 8, { bold: true, anchor: "start" }); dir.forEach((l, i) => text([L0 + 138, y - i * 9.5], l, 7, { anchor: "start" })); y -= dir.length * 9.5 + 3; }
-    if (agent) { text([L0, y], "Prepared by:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], [agent.name, agent.phone, agent.email].filter(Boolean).join("  ·  "), 8, { anchor: "start" }); y -= 12; }
-    text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
-    wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, DRAW.x1 - L0 - 10)
-      .forEach((l) => { text([L0, y], l, 6.5, { anchor: "start" }); y -= 8.5; });
-    return { pieces: out, feats, frame: { k, ox, oy }, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
+    // Title block, sitting right above the bottom of the frame.
+    titleBlock(D.y0 - 26, text, line, scaleFt);
+    return { pieces: out, feats, frame: { k, ox, oy }, area: { ...D }, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
   }
 
   const escX = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
