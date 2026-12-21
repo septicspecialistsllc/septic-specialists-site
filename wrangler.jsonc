@@ -10,8 +10,8 @@
   },
   "observability": { "enabled": true },
   // Appointment reminders: 6pm and 6:30am Jacksonville time (both EST and EDT hours listed; the code checks the local hour).
-  // Plus hourly at :15, the CRM pulls in ServiceM8 changes while both run side by side.
-  "triggers": { "crons": ["0 22,23 * * *", "30 10,11 * * *", "15 * * * *"] },
+  // Plus every 5 minutes: CRM task/reminder alerts and repeating jobs; at :15 each hour the CRM also pulls in ServiceM8 changes.
+  "triggers": { "crons": ["0 22,23 * * *", "30 10,11 * * *", "*/5 * * * *"] },
   // Permit Progress app (/permits): permit records. Schema in permits-db/schema.sql.
   "d1_databases": [
     { "binding": "DB", "database_name": "septic-permits", "database_id": "07e7799a-0078-45ba-b9ff-543798b4c7d9" },

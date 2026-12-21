@@ -44,6 +44,7 @@
   const tel = (p) => p ? `<a href="tel:${esc(String(p).replace(/[^\d+]/g, ""))}">${esc(p)}</a>` : "";
 
   const I = {
+    check: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12.5 3 3 5-6"/></svg>',
     bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
     jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
@@ -121,9 +122,9 @@
   function shell(active, inner, { wide } = {}) {
     const office = isOffice();
     const nav = office
-      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/more", "more", "More", I.more]]
-      : [["#/", "home", "My jobs", I.jobs], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]];
-    const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
+      ? [["#/", "home", "Home", I.home], ["#/jobs", "jobs", "Jobs", I.jobs], ["#/dispatch", "dispatch", "Dispatch board", I.cal], ["#/invoicing", "invoicing", "Invoicing", I.money], ["#/texts", "texts", "Texts", I.sms], ["#/customers", "customers", "Customers", I.people], ["#/tasks", "tasks", "Tasks", I.check], ["#/more", "more", "More", I.more]]
+      : [["#/", "home", "My jobs", I.jobs], ["#/tasks", "tasks", "Tasks", I.check], ["#/progress", "progress", "My progress", I.chart], ["#/more", "more", "More", I.more]];
+    const tabs = office ? nav.filter((n) => n[1] !== "customers" && n[1] !== "texts" && n[1] !== "tasks").map((n) => (n[1] === "dispatch" ? [n[0], n[1], "Dispatch", n[3]] : n)) : nav;
     return `<header class="top"><a href="/portal/" title="Portal" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
       <a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a>
@@ -392,7 +393,9 @@
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
         <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
+          ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
           ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
+        <div class="card fold" data-jtasks data-fold="tasks" data-fold-default="open"><h3>Tasks<span class="count" data-tcount></span>${edit ? `<button class="btn small ghost act" data-tadd>${I.plus} Task</button>` : ""}</h3><div data-tlist><div class="mini">Loading…</div></div></div>
         <div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
           <form class="chatin" data-chatform><div class="chatto"><label class="mini" for="chatto">To</label><select class="i" id="chatto" data-chatto></select><input class="i hidden" data-chatother type="tel" placeholder="(904) 555-1234"></div>
             <div class="chatrow"><textarea class="i" data-chatmsg rows="1" maxlength="1600" placeholder="Type a text…" aria-label="Text message"></textarea><button class="btn primary" type="submit">Send</button></div>
@@ -421,6 +424,9 @@
     setupFolds($app);
     const reload = () => showJob(id);
     setupChat(j, d);
+    loadJobTasks(j);
+    { const ta = $app.querySelector("[data-tadd]"); if (ta) ta.addEventListener("click", () => taskSheet(null, { jobId: j.id, jobNo: j.job_no }, () => loadJobTasks(j))); }
+    { const rb = $app.querySelector("[data-repeat]"); if (rb) rb.addEventListener("click", () => repeatSheet(j, d, reload)); }
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
     const stSel = document.getElementById("status");
     if (stSel) stSel.addEventListener("change", () => { if (stSel.value !== j.status) patch({ status: stSel.value }, `Now ${stl(stSel.value)}`); });
@@ -579,6 +585,130 @@
       },
     });
   }
+  /* ---------- tasks & reminders ---------- */
+  const REP_UNITS = [["day", "days"], ["week", "weeks"], ["month", "months"], ["year", "years"]];
+  const repText = (r) => (r ? `every ${r.every === 1 ? "" : r.every + " "}${r.every === 1 ? r.unit : r.unit + "s"}` : "");
+  const repeatFields = (r, label = "Repeats") => `<label class="f">${label}</label><div class="reprow"><select class="i" name="rep_on"><option value="">Doesn't repeat</option><option value="1" ${r ? "selected" : ""}>Every…</option></select>
+      <span data-repwhat ${r ? "" : "hidden"}><input class="i" name="rep_every" type="number" min="1" max="120" value="${r ? r.every : 1}" style="width:80px"> <select class="i" name="rep_unit" style="width:auto">${REP_UNITS.map(([u, l]) => `<option value="${u}" ${r && r.unit === u ? "selected" : ""}>${l}</option>`).join("")}</select></span></div>`;
+  const wireRepeat = (form) => { const on = form.querySelector("[name=rep_on]"); if (on) on.addEventListener("change", () => (form.querySelector("[data-repwhat]").hidden = !on.value)); };
+  const readRepeat = (f) => (f.rep_on ? { every: +f.rep_every || 1, unit: f.rep_unit } : null);
+  const dueLabel = (t) => { if (!t.due_at) return "No due date"; const [d, tm] = t.due_at.split(" "); return dayLabel(d, { weekday: "short", month: "short", day: "numeric" }) + (tm ? " " + hm("0000-00-00 " + tm) : ""); };
+
+  function taskSheet(t, { jobNo, jobId } = {}, done) {
+    t = t || {};
+    const staff = S.meta.staff.filter((s) => s.active);
+    const [d0, t0] = (t.due_at || "").split(" ");
+    sheet(t.id ? (t.kind === "reminder" ? "Edit reminder" : "Edit task") : "New task or reminder", `
+      <div class="kindpick">${[["task", "Task"], ["reminder", "Reminder"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${(t.kind || "task") === k ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <label class="f">What</label><input class="i" name="title" value="${esc(t.title || "")}" maxlength="200" required placeholder="e.g. Call to schedule the 2nd inspection">
+      <label class="f">Notes</label><textarea class="i" name="notes" rows="2">${esc(t.notes || "")}</textarea>
+      <div class="grid2"><div><label class="f">Due</label><input class="i" type="date" name="due_d" value="${esc(d0 || "")}"></div><div><label class="f">Time</label><input class="i" type="time" name="due_t" step="900" value="${esc(t0 || "")}"></div></div>
+      <label class="f">For</label><select class="i" name="staff_id">${opts(staff, t.staff_id || S.meta.my_staff_id || "", "Me (whoever made it)")}</select>
+      ${jobId ? "" : `<label class="f">Job number (optional)</label><input class="i" name="job_no" inputmode="numeric" value="${esc(t.job_no || jobNo || "")}" placeholder="e.g. 1433">`}
+      ${repeatFields(t.repeat)}
+      <p class="mini" style="margin-top:8px">When it's due they get it in the bell, by text and by email. A repeating task moves to its next date when it's ticked off; a repeating reminder moves on as soon as it goes off.</p>`, {
+      submitLabel: t.id ? "Save" : "Add",
+      extraFoot: t.id ? `<button type="button" class="btn danger" data-del>${I.trash}</button>` : "",
+      onOpen: (form, close) => {
+        wireRepeat(form);
+        const del = form.querySelector("[data-del]");
+        if (del) del.addEventListener("click", async () => { if (!confirm("Delete this?")) return; try { await api(`/tasks/${t.id}`, { method: "DELETE" }); close(); done(); } catch (e) { toast(e.message); } });
+      },
+      submit: async (f) => {
+        const body = { kind: f.kind || "task", title: f.title, notes: f.notes, due_at: f.due_d ? (f.due_t ? `${f.due_d} ${f.due_t}` : f.due_d) : "", staff_id: f.staff_id || null, repeat: readRepeat(f) };
+        if (jobId) body.job_id = jobId; else body.job_no = f.job_no || "";
+        await api(t.id ? `/tasks/${t.id}` : "/tasks", { method: t.id ? "PATCH" : "POST", body });
+        toast(t.id ? "Saved" : body.kind === "reminder" ? "Reminder set" : "Task added"); done();
+      },
+    });
+  }
+  const taskRow = (t, { showJob = true } = {}) => `<div class="trow2 ${t.overdue ? "over" : ""} ${t.done_at ? "done" : ""}">
+      <label class="tick"><input type="checkbox" data-tdone="${t.id}" ${t.done_at ? "checked" : ""} aria-label="Done"></label>
+      <button type="button" class="tbody" data-tedit="${t.id}"><b>${t.kind === "reminder" ? "⏰ " : ""}${esc(t.title)}</b>
+        <small>${esc(dueLabel(t))}${t.overdue ? " · <span class='late'>overdue</span>" : ""}${t.repeat ? " · ↻ " + esc(repText(t.repeat)) : ""}${t.staff ? " · " + esc(t.staff) : ""}${showJob && t.job_no ? ` · #${esc(t.job_no)} ${esc(t.customer || "")}` : ""}</small></button>
+      ${showJob && t.job_id ? `<a class="btn small ghost" href="#/job/${t.job_id}">Job</a>` : ""}</div>`;
+  function wireTaskRows(root, list, reload, ctx) {
+    root.querySelectorAll("[data-tdone]").forEach((c) => c.addEventListener("change", async () => {
+      try { const r = await api(`/tasks/${c.dataset.tdone}`, { method: "PATCH", body: { done: c.checked } }); if (r.next) toast(`Done. Next one due ${r.next}`); reload(); } catch (e) { toast(e.message); c.checked = !c.checked; }
+    }));
+    root.querySelectorAll("[data-tedit]").forEach((b) => b.addEventListener("click", () => { if (!isOffice()) return; taskSheet(list.find((x) => x.id === +b.dataset.tedit), ctx || {}, reload); }));
+  }
+  async function showTasks(params) {
+    const scope = params.get("scope") || "mine", done = params.get("done") === "1";
+    $app.innerHTML = shell("tasks", loading());
+    const r = await api(`/tasks?scope=${scope}${done ? "&done=1" : ""}`);
+    const reload = () => showTasks(params);
+    const tabs = [["mine", "Mine"], ...(isOffice() ? [["all", "Everyone's"]] : [])];
+    $app.innerHTML = shell("tasks", `<div class="pagehead"><h1>Tasks & reminders</h1><div class="grow"></div>${isOffice() ? `<button class="btn primary" data-tnew>${I.plus} New</button>` : ""}</div>
+      <div class="chips" style="margin-bottom:12px">${tabs.map(([k, l]) => `<a class="chip ${scope === k && !done ? "on" : ""}" href="#/tasks?scope=${k}">${l}</a>`).join("")}<a class="chip ${done ? "on" : ""}" href="#/tasks?scope=${scope}&done=1">Done</a></div>
+      <div class="card">${r.tasks.length ? r.tasks.map((t) => taskRow(t)).join("") : `<div class="none">${done ? "Nothing ticked off yet." : "Nothing to do. 🎉"}</div>`}</div>`);
+    wireTaskRows($app, r.tasks, reload);
+    const nb = $app.querySelector("[data-tnew]"); if (nb) nb.addEventListener("click", () => taskSheet(null, {}, reload));
+  }
+  async function loadJobTasks(j) {
+    const box = $app.querySelector("[data-jtasks]"); if (!box) return;
+    try {
+      const r = await api(`/tasks?job_id=${j.id}`);
+      box.querySelector("[data-tcount]").textContent = r.tasks.length || "";
+      box.querySelector("[data-tlist]").innerHTML = r.tasks.length ? r.tasks.map((t) => taskRow(t, { showJob: false })).join("") : `<div class="none">No open tasks on this job.</div>`;
+      wireTaskRows(box, r.tasks, () => loadJobTasks(j), { jobId: j.id, jobNo: j.job_no });
+    } catch (e) { box.querySelector("[data-tlist]").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+  }
+
+  /* ---------- repeating jobs ---------- */
+  function repeatSheet(j, d, done) {
+    const cur = j.repeat ? (typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat) : null;
+    const lastV = [...d.visits].sort((a, b) => b.start_at.localeCompare(a.start_at))[0];
+    const ids = new Set((cur && cur.staff_ids && cur.staff_ids.length ? cur.staff_ids : lastV ? (lastV.grp ? d.visits.filter((x) => x.grp === lastV.grp).map((x) => x.staff_id) : [lastV.staff_id]) : []).map(Number));
+    const st = (cur && cur.start) || (lastV ? lastV.start_at.slice(11, 16) : "08:00"), en = (cur && cur.end) || (lastV ? lastV.end_at.slice(11, 16) : "10:00");
+    const staff = S.meta.staff.filter((s) => s.active && s.on_schedule);
+    const kind0 = (cur && cur.kind) || (lastV && lastV.kind) || "job";
+    sheet(`Repeat job #${j.job_no}`, `
+      <label class="f" style="margin-top:0">Repeat every</label><div class="reprow"><input class="i" name="every" type="number" min="1" max="120" value="${cur ? cur.every : 1}" style="width:80px"> <select class="i" name="unit" style="width:auto">${REP_UNITS.map(([u, l]) => `<option value="${u}" ${(cur ? cur.unit : "year") === u ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+      <label class="f">Next one on</label><input class="i" type="date" name="next" value="${esc(j.repeat_next || "")}" required>
+      <label class="f">Make it this many days ahead</label><input class="i" type="number" name="lead_days" min="0" max="365" value="${cur ? cur.lead_days : 14}">
+      <label class="f">Book it for <span class="mini" style="text-transform:none;letter-spacing:0">(same people and time each time)</span></label>
+      <div class="whopick">${staff.map((s) => `<label><input type="checkbox" name="rwho" value="${s.id}" ${ids.has(s.id) ? "checked" : ""}><span><i style="background:${esc(s.color || "#5A6652")}"></i>${esc(s.name)}</span></label>`).join("")}</div>
+      <div class="grid2"><div><label class="f">Start</label><input class="i" type="time" name="start" step="900" value="${esc(st)}"></div><div><label class="f">End</label><input class="i" type="time" name="end" step="900" value="${esc(en)}"></div></div>
+      <label class="f">What for</label><div class="kindpick">${[["job", "Job visit"], ["pump", "Pump-out"], ["dump", "Dump truck"]].map(([k, l]) => `<label><input type="radio" name="kind" value="${k}" ${k === kind0 ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <p class="mini" style="margin-top:8px">Each time, a new work order is made with this job's customer, address, description and line items, and booked on the next date with the people ticked above.</p>`, {
+      submitLabel: "Save",
+      extraFoot: cur ? `<button type="button" class="btn ghost" data-stop>Stop repeating</button>` : "",
+      onOpen: (form, close) => { const s2 = form.querySelector("[data-stop]"); if (s2) s2.addEventListener("click", async () => { try { await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { off: true } }); close(); toast("Stopped repeating"); done(); } catch (e) { toast(e.message); } }); },
+      submit: async (f) => {
+        const staff_ids = [...document.querySelectorAll(".scrim [name=rwho]:checked")].map((x) => +x.value);
+        await api(`/jobs/${j.id}/repeat`, { method: "PUT", body: { every: +f.every, unit: f.unit, next: f.next, lead_days: +f.lead_days, staff_ids, start: f.start, end: f.end, kind: f.kind || "job" } });
+        toast("Repeat saved"); done();
+      },
+    });
+  }
+
+  /* ---------- text the estimate / invoice ---------- */
+  function textDocSheet(j, d, type, done) {
+    const word = type === "quote" ? "estimate" : "invoice";
+    const people = d.contacts.filter((c) => c.mobile || c.phone).map((c) => ({ value: e164(c.mobile || c.phone), label: `${[c.first, c.last].filter(Boolean).join(" ") || "Contact"} · ${c.mobile || c.phone}` }));
+    if (d.customer && (d.customer.mobile || d.customer.phone) && !people.some((p) => p.value === e164(d.customer.mobile || d.customer.phone))) people.push({ value: e164(d.customer.mobile || d.customer.phone), label: `${d.customer.name} · ${d.customer.mobile || d.customer.phone}` });
+    sheet(`Text ${word} #${j.job_no}`, `
+      <label class="f" style="margin-top:0">To</label>${people.length ? `<select class="i" data-pick>${opts(people, people[0].value)}<option value="">Another number…</option></select>` : ""}
+      <input class="i ${people.length ? "hidden" : ""}" name="to" type="tel" value="${esc(people.length ? people[0].value : "")}" placeholder="(904) 555-1234" style="margin-top:6px">
+      <div class="msghead"><label class="f">Message</label><button type="button" class="btn small ghost" data-ai>✨ Write it for me</button></div>
+      <textarea class="i" name="message" rows="4" maxlength="1200" placeholder="Leave blank for a standard message"></textarea>
+      <p class="mini">The link to the ${word} is added at the end${type === "quote" ? ". They can review it and approve it with their signature on their phone" : S.meta.stripe_enabled ? ". They can view it and pay online" : ""}.
+        ${S.meta.sms_enabled ? `Sent from the company number ${esc(S.meta.sms_from || "")}.` : "Texting isn't connected, so this opens your phone's Messages app."}</p>`, {
+      submitLabel: "Send text",
+      onOpen: (form) => {
+        const pk = form.querySelector("[data-pick]"); if (pk) pk.addEventListener("change", () => { const to = form.querySelector("[name=to]"); to.value = pk.value; to.classList.toggle("hidden", !!pk.value); if (!pk.value) to.focus(); });
+        const ai = form.querySelector("[data-ai]"), ta = form.querySelector("[name=message]");
+        ai.addEventListener("click", async () => { ai.disabled = true; ai.textContent = "Writing…"; try { ta.value = (await api(`/jobs/${j.id}/send/draft`, { method: "POST", body: { type, channel: "sms" } })).message || ""; ai.textContent = "✨ Rewrite"; } catch (e) { toast(e.message, 6000); ai.textContent = "✨ Write it for me"; } ai.disabled = false; });
+      },
+      submit: async (f) => {
+        const r = await api(`/jobs/${j.id}/send-text`, { method: "POST", body: { type, to: f.to, message: f.message, via_phone: !S.meta.sms_enabled } });
+        if (r.via === "phone") location.href = `sms:${e164(f.to)}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(r.body)}`;
+        toast(`${type === "quote" ? "Estimate" : "Invoice"} texted`); done();
+      },
+    });
+  }
+
   /* ---------- two-way text chat on the job card ---------- */
   let chatTimer = null;
   function setupChat(j, d) {
@@ -1479,6 +1609,8 @@
       <div class="invbtns">
         <button class="btn small ghost" data-send="quote">Email estimate</button>
         <button class="btn small primary" data-send="invoice">Email invoice</button>
+        <button class="btn small ghost" data-textdoc="quote">Text estimate</button>
+        <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>
         ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>Card / bank payment</button>` : ""}
         <button class="btn small ghost" data-pay-add>Record payment</button>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
@@ -1556,6 +1688,7 @@
       <label class="f">Method</label><select class="i" name="method">${opts(S.meta.pay_methods, "Check")}</select>
       <label class="f">Note</label><input class="i" name="note" placeholder="Check #, last 4 of card, etc.">`, {
       submitLabel: "Save payment", submit: async (f) => { const r = await api(`/jobs/${j.id}/payments`, { method: "POST", body: f }); toast(r.totals.balance <= 0.005 ? "Paid in full" : `Saved · ${money(r.totals.balance)} still owed`); reload(); } }));
+    card.querySelectorAll("[data-textdoc]").forEach((btn) => btn.addEventListener("click", () => textDocSheet(j, d, btn.dataset.textdoc, reload)));
     card.querySelectorAll("[data-send]").forEach((btn) => btn.addEventListener("click", () => {
       const type = btn.dataset.send, word = type === "quote" ? "estimate" : "invoice";
       const billing = d.contacts.find((c) => c.type === "BILLING") || d.contacts[0] || {};
@@ -2652,6 +2785,7 @@
         ${isOffice() ? `<a class="row" href="#/team"><span>Team<br><small>Work by day, week and month: installs, service calls, pump-outs, loads and revenue per person</small></span>›</a>` : `<a class="row" href="#/progress"><span>My progress<br><small>Your installs, service calls, pump-outs and loads by day, week and month</small></span>›</a>`}
         ${isOffice() ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
+        <a class="row" href="#/tasks"><span>Tasks & reminders<br><small>To-dos, reminders, repeating</small></span>›</a>
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
@@ -2768,6 +2902,7 @@
       if (!isOffice()) { location.hash = "#/"; return; }
       if (p === "/jobs") return await showJobs(params);
       if (p === "/dispatch" || p === "/schedule") return await showSchedule(params);
+      if (p === "/tasks") return await showTasks(params);
       if (p === "/invoicing") return await showInvoicing(params);
       if (p === "/materials") return await showMaterials();
       if (p === "/wording") return showWording();
@@ -2803,7 +2938,7 @@
     } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
   /* ---------- notifications bell ---------- */
-  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit" };
+  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit", task: "check", reminder: "bell" };
   const nAgo = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"), m = Math.round((Date.now() - d) / 60000); if (isNaN(m)) return ""; if (m < 60) return `${Math.max(1, m)} min ago`; if (m < 1440) return `${Math.round(m / 60)} hr ago`; return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
   function paintBell() {
     const n = (S.notif && S.notif.count) || 0;

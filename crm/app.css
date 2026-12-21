@@ -529,3 +529,10 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 /* Schedule folded: still shows the first 4 bookings */
 .card.fold.shut.peek>.visits{display:block!important}.card.fold.shut.peek>.visits .visit:nth-child(n+5){display:none}.card.fold.shut.peek>.peekmore{display:block!important;margin-top:6px}
 .card.fold:not(.shut)>.peekmore{display:none}.card.fold.shut.peek{padding-bottom:12px}
+
+.reprow{display:flex;gap:8px;align-items:center;flex-wrap:wrap}.reprow .i{width:auto}
+.repline{margin-top:10px;font-size:.86rem;color:#4a5243;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.trow2{display:flex;align-items:center;gap:10px;padding:8px 2px;border-bottom:1px solid #f0f3ec}.trow2:last-child{border-bottom:0}
+.trow2 .tick input{width:20px;height:20px;cursor:pointer}.trow2 .tbody{flex:1;min-width:0;text-align:left;background:none;border:0;padding:2px;cursor:pointer;display:flex;flex-direction:column;gap:2px;color:inherit;font:inherit}
+.trow2 .tbody small{color:#6b7363}.trow2.over .tbody b{color:#B4382B}.trow2 .late{color:#B4382B;font-weight:700}.trow2.done .tbody b{text-decoration:line-through;color:#8a9084}
+.notifp .nic.k-task,.notifp .nic.k-reminder{background:#fde8e6;color:#B4382B}

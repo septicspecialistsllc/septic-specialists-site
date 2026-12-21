@@ -21,6 +21,7 @@
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { handleCrm, syncChanges } from "./crm.js";
+import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
 import { qboSyncPending } from "./payments.js";
 import { handleStaff, gate as staffGate } from "./staff.js";
 import { handleFleet } from "./fleet.js";
@@ -63,7 +64,16 @@ export default {
   // and runReminders only acts when it's actually 6pm or 6am in Jacksonville.
   async scheduled(event, env, ctx) {
     // Hourly: pull anything changed in ServiceM8 into the CRM (only while running side by side).
-    if (event.cron === "15 * * * *") {
+    // Every 5 minutes: tasks and reminders that have come due, and repeating jobs that are within their lead time.
+    // The ServiceM8 / QuickBooks catch-up below still runs once an hour (at :15).
+    if (event.cron === "*/5 * * * *") {
+      if (env.CRM_DB) {
+        ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
+        if (new Date().getUTCMinutes() < 5 || env.REPEAT_EVERY_RUN) ctx.waitUntil(runRepeatJobs(env, ctx).then((r) => r.made.length && console.log("repeat jobs", JSON.stringify(r))).catch((e) => console.log("repeat jobs error", String(e))));
+      }
+      const mm = new Date().getUTCMinutes(); if (mm < 15 || mm > 19) return;
+    }
+    if (event.cron === "15 * * * *" || event.cron === "*/5 * * * *") {
       ctx.waitUntil(syncChanges(env).then((r) => console.log("crm sync", JSON.stringify(r))).catch((e) => console.log("crm sync error", String(e))));
       // QuickBooks catch-up: anything invoiced/paid that didn't make it over (only when "send automatically" is on).
       if (env.CRM_DB) ctx.waitUntil(qboSyncPending(env).then((r) => console.log("qbo sync", JSON.stringify(r))).catch((e) => console.log("qbo sync error", String(e))));

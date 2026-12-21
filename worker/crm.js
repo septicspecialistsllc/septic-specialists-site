@@ -27,6 +27,7 @@ import {
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
+import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 import {
@@ -66,7 +67,7 @@ const sm8Date = (s) => (!s || String(s).startsWith("0000") ? null : String(s));
 const fullName = (c) => [c.first, c.last].filter(Boolean).join(" ").trim();
 
 // ServiceM8 times are Jacksonville local; the CRM's own timestamps are UTC. Convert local → UTC "YYYY-MM-DD HH:MM:SS".
-function nyToUtc(s) {
+export function nyToUtc(s) {
   if (!s || String(s).startsWith("0000")) return null;
   const guess = Date.parse(String(s).slice(0, 19).replace(" ", "T") + "Z");
   if (isNaN(guess)) return null;
@@ -181,6 +182,7 @@ export async function handleCrm(request, env, ctx) {
     const admin = () => (isAdmin(user) ? null : bad("Only an admin can do that.", 403));
     let m;
 
+    { const tr = await handleTasks(request, env, user, path, method, url, ctx); if (tr) return tr; }
     if (path === "/meta" && method === "GET") return meta(env, user);
     if (path === "/home" && method === "GET") return home(env, user);
     if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats });
@@ -235,6 +237,7 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url, ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/send\/draft$/)) && method === "POST") return office() || draftDocMessage(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/send-text$/)) && method === "POST") return office() || textDoc(request, env, user, +m[1], url, ctx);
     if (path === "/doc-preview" && method === "POST") return office() || docPreview(request, env, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/doc\.pdf$/)) && method === "GET") return office() || jobDocPdf(env, +m[1], url);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
@@ -288,7 +291,7 @@ export async function handleCrm(request, env, ctx) {
 
 /* ------------------------------------------------------------------ meta & home */
 
-async function myStaff(env, user) {
+export async function myStaff(env, user) {
   return env.CRM_DB.prepare(
     "SELECT * FROM crm_staff WHERE active = 1 AND (user_id = ? OR (email IS NOT NULL AND lower(email) = lower(?)) OR lower(name) = lower(?)) ORDER BY user_id = ? DESC LIMIT 1"
   ).bind(user.id, user.email, user.name, user.id).first();
@@ -455,7 +458,7 @@ async function nextJobNo(env) {
   return Math.max((r && r.n) || 0, floor) + 1;
 }
 
-async function canSeeJob(env, user, jobId) {
+export async function canSeeJob(env, user, jobId) {
   if (isOffice(user)) return true;
   const me = await myStaff(env, user);
   if (!me) return false;
@@ -624,7 +627,7 @@ async function updateJob(request, env, user, id) {
   return json({ ok: true, warnings });
 }
 
-async function createJob(request, env, user) {
+export async function createJob(request, env, user) {
   const b = await readJson(request);
   let customerId = intOrNull(b.customer_id);
   const warnings = [];
@@ -684,7 +687,7 @@ async function createJob(request, env, user) {
   return json({ ok: true, id, job_no: jobNo, warnings: [...new Set(warnings)] });
 }
 
-async function saveJobContact(request, env, jobId, contactId) {
+export async function saveJobContact(request, env, jobId, contactId) {
   const b = await readJson(request);
   let first = clean(b.first, 80), last = clean(b.last, 80);
   if (!first && !last && b.name) { const parts = clean(b.name, 160).split(/\s+/); first = parts.shift() || ""; last = parts.join(" "); }
@@ -889,7 +892,7 @@ async function mySchedule(env, user, url) {
 const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", dump: "Dump truck" };
 // Bookings can have several staff: one visit row each, linked by grp. Times, note and kind move together;
 // each person's row can be moved to another person on its own (dragging on the dispatch board).
-async function saveVisit(request, env, user, visitId, jobId) {
+export async function saveVisit(request, env, user, visitId, jobId) {
   const b = (await readJson(request)) || {};
   const ids = Array.isArray(b.staff_ids) ? [...new Set(b.staff_ids.map(intOrNull).filter(Boolean))] : null;
   const out = async (res) => ({ res, data: await res.clone().json().catch(() => ({})) });
@@ -1483,7 +1486,7 @@ async function itemSm8Body(env, job, v) {
   };
 }
 
-async function saveItem(request, env, user, itemId, jobId, ctx) {
+export async function saveItem(request, env, user, itemId, jobId, ctx) {
   const b = await readJson(request);
   let old = null;
   if (itemId) {
@@ -1773,6 +1776,7 @@ async function notifications(env, user) {
     items.push({ kind: "inspection", at: m.created_at, title: `Inspection message from ${m.user_name || "inspector"}`, body: short(`${m.address || ""}: ${m.body || ""}`), href: `/permits/#/p/${m.permit_id}?chat=${m.inspection_id}` });
   if (isAdmin(user)) for (const g of await q(env.CRM_DB, `SELECT id, user_name, area, body, created_at FROM crm_suggestions WHERE created_at >= ? ORDER BY created_at DESC LIMIT 10`, since))
     items.push({ kind: "suggestion", at: g.created_at, title: `Suggestion from ${g.user_name || "someone"}`, body: short(g.body), href: "/portal/#suggestions" });
+  try { items.push(...(await dueTaskNotifications(env, user))); } catch (e) { console.log("task notifs", String(e)); }
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const list = items.slice(0, 40).map((n) => ({ ...n, new: String(n.at) > seen }));
   return json({ items: list, count: list.filter((n) => n.new).length });
@@ -2052,6 +2056,45 @@ async function sendDoc(request, env, user, jobId, url, ctx) {
 }
 
 
+// Text the estimate or invoice: a short message plus the link (where an estimate can be approved and signed).
+async function textDoc(request, env, user, jobId, url, ctx) {
+  const b = (await readJson(request)) || {};
+  const type = b.type === "quote" ? "quote" : "invoice";
+  const d = await docData(env, jobId);
+  if (!d) return bad("Job not found.", 404);
+  const to = e164(b.to);
+  if (!to || to.length < 11) return bad("Pick who to text.");
+  if (type === "invoice" && d.totals.total <= 0) return bad("Add line items (or a total) before sending the invoice.");
+  const token = await ensureToken(env, d.job);
+  const link = `${url.origin}/api/crm/public/doc/${token}?type=${type}`;
+  const first = d.billing.first || (d.customer && d.customer.name ? d.customer.name.split(" ")[0] : "");
+  const payOnline = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5;
+  const msg = clean(b.message, 1200) || (type === "quote"
+    ? `Hi${first ? " " + first : ""}, here's your estimate from Septic Specialists for ${money(d.totals.total)}. You can review it and approve it with your signature here:`
+    : `Hi${first ? " " + first : ""}, here's your invoice from Septic Specialists for ${money(Math.max(0, d.totals.balance || d.totals.total))}.${payOnline ? " You can view and pay it online here:" : " You can view it here:"}`);
+  const body = `${msg}\n${link}`;
+  const today = nyNowString().slice(0, 10);
+  const mark = async () => {
+    if (type === "invoice") await env.CRM_DB.prepare("UPDATE crm_jobs SET invoice_sent = 1, invoice_date = ifnull(invoice_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
+    else await env.CRM_DB.prepare("UPDATE crm_jobs SET quote_sent = 1, quote_date = ifnull(quote_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
+    if (type === "invoice") qboAfterInvoiceSent(env, ctx, jobId);
+  };
+  const title = `${type === "quote" ? "Estimate" : "Invoice"} #${d.job.job_no}`;
+  if (b.via_phone || !twilioOn(env)) {
+    await logMessage(env, jobId, { channel: "sms", to, body, sent_by: user.name, via: "phone" });
+    await sm8DiaryNote(env, jobId, `${title} texted from ${user.name}'s phone (CRM) to ${to}`);
+    await mark();
+    return json({ ok: true, via: "phone", body });
+  }
+  const r = await twilioSend(env, to, body, url.origin);
+  if (!r.ok) return bad(r.error, 502);
+  await env.CRM_DB.prepare(`INSERT INTO crm_messages (job_id, channel, direction, to_addr, from_addr, body, sent_by, via, ext_id, status, sent_at)
+    VALUES (?, 'sms', 'out', ?, ?, ?, ?, 'twilio', ?, ?, ?)`).bind(jobId, to, env.TWILIO_FROM || null, body, user.name, r.sid, r.status || "queued", utcNow()).run();
+  await mark();
+  await sm8DiaryNote(env, jobId, `${title} texted from the CRM by ${user.name} to ${to} (${money(d.totals.total)})`);
+  return json({ ok: true, via: "twilio" });
+}
+
 // AI-written message for an emailed estimate or invoice (the office can edit it before sending).
 async function draftDocMessage(request, env, user, jobId) {
   const b = (await readJson(request)) || {};
@@ -2068,6 +2111,12 @@ async function draftDocMessage(request, env, user, jobId) {
     type === "quote" ? "They can review the estimate and approve it online with their signature from the link (mention this once)." : "",
     b.notes ? `Extra notes from the office to work in: ${clean(b.notes, 600)}` : "",
   ].filter(Boolean).join("\n");
+  if (b.channel === "sms") {
+    try {
+      const t = await claudeText(env, `You write short, friendly, professional text messages for Septic Specialists LLC, a family-owned septic company in Jacksonville and St. Augustine, FL. Write ONE text of at most 280 characters, plain text, no emojis, no link (a link is added after it automatically). Start with "Hi ${first || "there"},". Say what the ${type === "quote" ? "estimate" : "invoice"} is for in a few words and the next step (${type === "quote" ? "review and approve it online with their signature" : stripeOn(env) && d.totals.balance >= 0.5 ? "view and pay it online" : "view it"}). End right before the link (e.g. ending with "here:"). Never invent prices, dates or promises.`, facts, 200);
+      return json({ message: t.replace(/https?:\/\/\S+/g, "").trim() });
+    } catch (e) { return bad(e.message, 502); }
+  }
   try {
     const text = await claudeText(env,
       `You write short, warm, professional customer emails for Septic Specialists LLC, a family-owned septic company (installs, repairs, pumping, inspections) in Jacksonville and St. Augustine, FL. Office phone ${COMPANY.phone}.
