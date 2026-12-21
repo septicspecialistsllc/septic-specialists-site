@@ -26,7 +26,7 @@ import {
 } from "./permits.js";
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
-import { officeAssistant } from "./assistant.js";
+import { officeAssistant, claudeText } from "./assistant.js";
 import {
   stripeOn, publicPay, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
   qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
@@ -130,6 +130,7 @@ export async function handleCrm(request, env, ctx) {
     // Customer-facing quote / invoice link (no login; the token is random per job).
     let pm;
     if ((pm = path.match(/^\/public\/doc\/([0-9a-f]{64})$/)) && method === "GET") return publicDoc(env, pm[1], url);
+    if ((pm = path.match(/^\/public\/doc\/([0-9a-f]{64})\/approve$/)) && method === "POST") return approveEstimate(request, env, pm[1], url, ctx);
     if (path === "/public/twilio/sms" && method === "POST") return twilioInbound(request, env, ctx);
     if (path === "/public/twilio/status" && method === "POST") return twilioStatus(request, env);
     // Online payments (Stripe) and the QuickBooks sign-in return (checked by its one-time state value).
@@ -224,6 +225,7 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/qbo/sync" && method === "POST") return admin() || json(await qboSyncPending(env, { manual: true }));
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url, ctx);
+    if ((m = path.match(/^\/jobs\/(\d+)\/send\/draft$/)) && method === "POST") return office() || draftDocMessage(request, env, user, +m[1]);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
     if (path === "/property/directions" && method === "GET") return office() || directionsTo(env, url);
     if (path === "/signature" && method === "GET") return office() || getSignature(env);
@@ -1322,7 +1324,7 @@ export async function syncChanges(env) {
 
 const DEFAULT_TERMS = {
   invoice: "Payment is due on receipt. Checks payable to Septic Specialists LLC. Thank you for your business!",
-  quote: "This quote is good for 30 days. To accept, reply to this email or call us at (904) 980-0493.",
+  quote: "This estimate is good for 30 days. To accept, approve and sign it online below, reply to this email or call us at (904) 980-0493.",
 };
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
@@ -1568,10 +1570,10 @@ export async function docData(env, jobId) {
   return { ...d, customer, billing, terms };
 }
 
-function docHtml(d, type, origin, { forCustomer, payUrl, justPaid } = {}) {
+function docHtml(d, type, origin, { forCustomer, payUrl, justPaid, sig, token } = {}) {
   const j = d.job, t = d.totals;
   const isQuote = type === "quote";
-  const title = isQuote ? "Quote" : "Invoice";
+  const title = isQuote ? "Estimate" : "Invoice";
   const billName = (d.customer && d.customer.name) || [d.billing.first, d.billing.last].filter(Boolean).join(" ") || "";
   const billAddr = j.billing_address || (d.customer && (d.customer.billing_address || d.customer.address)) || j.site_address || "";
   const dateStr = isQuote ? (j.quote_date || j.job_date || nyNowString().slice(0, 10)) : (j.invoice_date || j.completion_date || nyNowString().slice(0, 10));
@@ -1598,6 +1600,14 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 .bar button,.bar a{background:#1F3D0C;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;text-decoration:none;font-size:14px}
 .bar a.pay{background:#8DC63F;color:#1F3D0C}.paybox{margin-top:22px;text-align:center}.paybox a{display:inline-block;background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:14px 26px;border-radius:12px;text-decoration:none}
 .paybox .sm{margin-top:8px}.thanks{max-width:820px;margin:14px auto 0;background:#E7F4D6;border:1px solid #8DC63F;color:#1F3D0C;border-radius:10px;padding:12px 16px;font-weight:600}
+.appr{margin-top:22px;border:2px solid #8DC63F;border-radius:12px;padding:16px 18px;background:#FBFDF7}.appr .l{color:#5A6652;font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:6px}
+.appr.done{border-color:#2E5A12}.appr .sig{max-width:320px;max-height:110px;margin-top:8px;border-bottom:1px solid #1B2416}
+.appr input#ap-name{width:100%;max-width:420px;font-size:16px;padding:10px 12px;border:1px solid #C7D3BA;border-radius:8px;margin:4px 0 12px}
+.padwrap{position:relative;max-width:520px}.padwrap canvas{width:100%;height:150px;border:1.5px dashed #8DC63F;border-radius:10px;background:#fff;touch-action:none;display:block}
+.padwrap #ap-clear{position:absolute;top:8px;right:8px;background:#fff;border:1px solid #C7D3BA;border-radius:8px;padding:4px 10px;cursor:pointer}.padwrap .sm{position:absolute;left:12px;bottom:8px;pointer-events:none}
+.appr .ck{display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:14px}.appr .ck input{margin-top:3px;width:18px;height:18px}
+#ap-go{background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:13px 24px;border:0;border-radius:12px;cursor:pointer}#ap-go:disabled{opacity:.6}.appr .err{color:#B4382B;font-weight:600;margin-top:8px}
+@media print{.appr:not(.done){display:none}}
 .paidstamp{display:inline-block;border:3px solid #2E5A12;color:#2E5A12;font-weight:800;padding:4px 12px;border-radius:8px;transform:rotate(-4deg);margin-left:12px;font-size:16px;vertical-align:middle}
 @media print{body{background:#fff}.page{box-shadow:none;margin:0;padding:0;max-width:none}.bar,.paybox,.thanks{display:none}}
 @media (max-width:600px){.page{padding:22px 18px;margin:0;border-radius:0}.meta{grid-template-columns:1fr 1fr}.tot{width:100%}.top img{height:52px}}
@@ -1616,7 +1626,45 @@ ${isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQu
 <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
 ${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div></div>` : ""}
 <div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
+${isQuote ? approvalHtml(d, { forCustomer, sig, token }) : ""}
 </div></body></html>`;
+}
+
+// Estimate approval: the signed block, or (for the customer) the sign-and-approve form.
+function approvalHtml(d, { forCustomer, sig, token }) {
+  const j = d.job, t = d.totals;
+  if (j.approved_at) {
+    const changed = j.approved_total !== null && j.approved_total !== undefined && Math.abs(j.approved_total - t.total) > 0.005;
+    return `<div class="appr done"><div class="l">Approved</div><b>${esc(j.approved_name)}</b> approved and signed this estimate on ${esc(new Date(String(j.approved_at).replace(" ", "T") + "Z").toLocaleString("en-US", { timeZone: TZ, month: "long", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}${j.approved_total !== null ? ` (total ${money(j.approved_total)})` : ""}.
+      ${sig ? `<div><img class="sig" src="${sig}" alt="Signature of ${esc(j.approved_name)}"></div>` : ""}${changed ? `<div class="sm">The estimate has changed since it was approved (now ${money(t.total)}).</div>` : ""}</div>`;
+  }
+  if (!forCustomer) return `<div class="appr"><div class="l">Approval</div>Not approved yet. The customer can approve and sign from the emailed link.</div>`;
+  if (j.status === "Unsuccessful") return "";
+  return `<div class="appr" id="approve"><div class="l">Approve this estimate</div>
+<p>To go ahead with the work, type your name, sign below and tap <b>Approve estimate</b>.</p>
+<label>Full name<br><input id="ap-name" autocomplete="name" maxlength="120"></label>
+<div class="padwrap"><canvas id="ap-pad" aria-label="Sign here with your finger or mouse"></canvas><button type="button" id="ap-clear">Clear</button><span class="sm">Sign here</span></div>
+<label class="ck"><input type="checkbox" id="ap-ok"> I approve this estimate (${money(t.total)}) and the terms above, and authorize Septic Specialists to do the work.</label>
+<button type="button" id="ap-go">Approve estimate</button><div id="ap-err" class="err" role="alert"></div></div>
+<script>(function(){var c=document.getElementById("ap-pad"),x=c.getContext("2d"),drawn=false,last=null;
+var w0=0;function pen(){x.lineWidth=2.4;x.lineCap="round";x.lineJoin="round";x.strokeStyle="#111";}
+function size(){var r=c.getBoundingClientRect(),k=window.devicePixelRatio||1;if(Math.round(r.width)===w0)return;w0=Math.round(r.width);
+var keep=drawn?c.toDataURL():null;c.width=r.width*k;c.height=r.height*k;x.setTransform(k,0,0,k,0,0);pen();
+if(keep){var im=new Image();im.onload=function(){x.drawImage(im,0,0,r.width,r.height);};im.src=keep;}}
+size();window.addEventListener("resize",size);
+function pos(e){var r=c.getBoundingClientRect();return[e.clientX-r.left,e.clientY-r.top];}
+c.addEventListener("pointerdown",function(e){e.preventDefault();c.setPointerCapture(e.pointerId);last=pos(e);drawn=true;});
+c.addEventListener("pointermove",function(e){if(!last)return;var p=pos(e);x.beginPath();x.moveTo(last[0],last[1]);x.lineTo(p[0],p[1]);x.stroke();last=p;});
+c.addEventListener("pointerup",function(){last=null;});c.addEventListener("pointercancel",function(){last=null;});
+document.getElementById("ap-clear").onclick=function(){x.clearRect(0,0,c.width,c.height);drawn=false;};
+document.getElementById("ap-go").onclick=function(){var err=document.getElementById("ap-err"),b=this;err.textContent="";
+var name=document.getElementById("ap-name").value.trim();
+if(name.length<2){err.textContent="Type your full name.";return;}if(!drawn){err.textContent="Please sign in the box.";return;}
+if(!document.getElementById("ap-ok").checked){err.textContent="Tick the box to approve.";return;}
+b.disabled=true;b.textContent="Sending…";
+fetch(location.pathname+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:name,agree:true,signature:c.toDataURL("image/png")})})
+.then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||"Something went wrong.");location.reload();});})
+.catch(function(e){err.textContent=e.message;b.disabled=false;b.textContent="Approve estimate";});};})();</script>`;
 }
 
 async function ensureToken(env, job) {
@@ -1630,16 +1678,16 @@ async function jobDoc(env, jobId, url) {
   const d = await docData(env, jobId);
   if (!d) return bad("Job not found.", 404);
   const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
-  return new Response(docHtml(d, type, url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+  return new Response(docHtml(d, type, url.origin, { sig: await approvalSig(env, d.job) }), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
 }
 
 async function publicDoc(env, token, url) {
   const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
-  if (!j) return new Response("This link has expired. Please call (904) 980-0493.", { status: 404, headers: { "Content-Type": "text/plain" } });
+  if (!j) return new Response("This link has expired. Please call " + COMPANY.phone + ".", { status: 404, headers: { "Content-Type": "text/plain" } });
   const d = await docData(env, j.id);
   const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
   const payUrl = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}` : null;
-  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, justPaid: url.searchParams.get("paid") === "1" }), {
+  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, justPaid: url.searchParams.get("paid") === "1", sig: await approvalSig(env, d.job), token }), {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" },
   });
 }
@@ -1655,17 +1703,34 @@ async function sendDoc(request, env, user, jobId, url, ctx) {
   const token = await ensureToken(env, d.job);
   const link = `${url.origin}/api/crm/public/doc/${token}?type=${type}`;
   const name = [d.billing.first].filter(Boolean).join(" ") || (d.customer && d.customer.name ? d.customer.name.split(" ")[0] : "");
-  const title = type === "quote" ? `Quote #${d.job.job_no}` : `Invoice #${d.job.job_no}`;
+  const title = type === "quote" ? `Estimate #${d.job.job_no}` : `Invoice #${d.job.job_no}`;
   const rows = [["Job", `#${d.job.job_no}`], ["Address", d.job.site_address || ""], ["Total", money(d.totals.total)],
     ...(type === "invoice" && d.totals.paid ? [["Paid", money(d.totals.paid)], ["Balance due", money(Math.max(0, d.totals.balance))]] : [])];
   const msg = clean(b.message, 3000) || (type === "quote"
-    ? `Thanks for choosing Septic Specialists. Here's your quote for the work we discussed.`
+    ? `Thanks for choosing Septic Specialists. Here's your estimate for the work we discussed. You can review it and approve it online with your signature.`
     : `Thank you for your business. Here's your invoice for the work we completed.`);
   const payOnline = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5;
   const paras = [`Hi${name ? " " + name : ""},`, msg, ...(payOnline ? ["You can pay online by card or bank transfer from the invoice page."] : [])];
-  const btn = { href: link, label: type === "quote" ? "View your quote" : payOnline ? "View & pay your invoice" : "View your invoice" };
+  const btn = { href: link, label: type === "quote" ? (d.job.approved_at ? "View your estimate" : "Review & approve your estimate") : payOnline ? "View & pay your invoice" : "View your invoice" };
+  // Photos and documents picked from the job (or just uploaded to it) go along as attachments.
+  const ids = (Array.isArray(b.attach_ids) ? b.attach_ids : []).map((x) => intOrNull(x)).filter(Boolean).slice(0, 15);
+  const attachments = [], names = [];
+  if (ids.length) {
+    if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
+    let total = 0;
+    const rows2 = (await env.CRM_DB.prepare(`SELECT * FROM crm_files WHERE job_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(jobId, ...ids).all()).results;
+    for (const f of rows2) {
+      let buf;
+      if (f.r2_key) { const o = await env.CRM_FILES.get(f.r2_key); if (o) buf = await o.arrayBuffer(); }
+      else if (f.sm8_uuid && env.SERVICEM8_API_KEY) { try { buf = await (await sm8(env, "GET", `Attachment/${f.sm8_uuid}.file`)).arrayBuffer(); } catch {} }
+      if (!buf) return bad(`Couldn't load ${f.name} to attach it.`, 404);
+      total += buf.byteLength;
+      if (total > 30 * 1024 * 1024) return bad("The attachments are over 30 MB together. Pick fewer or smaller files.");
+      attachments.push({ filename: f.name, content: b64(buf) }); names.push(f.name);
+    }
+  }
   const r = await sendMail(env, {
-    to, cc: b.copy_me && validEmail(user.email) ? [user.email] : undefined, replyTo: COMPANY.email,
+    to, cc: b.copy_me && validEmail(user.email) ? [user.email] : undefined, replyTo: COMPANY.email, attachments,
     subject: `${title} from Septic Specialists`, html: mailHtml(title, rows, paras, btn), text: mailText(title, rows, paras, btn),
   });
   if (!r.ok) return bad("The email didn't go out: " + r.error, 502);
@@ -1673,10 +1738,92 @@ async function sendDoc(request, env, user, jobId, url, ctx) {
   if (type === "invoice") await env.CRM_DB.prepare("UPDATE crm_jobs SET invoice_sent = 1, invoice_date = ifnull(invoice_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
   else await env.CRM_DB.prepare("UPDATE crm_jobs SET quote_sent = 1, quote_date = ifnull(quote_date, ?), updated_at = datetime('now') WHERE id = ?").bind(today, jobId).run();
   await logMessage(env, jobId, { channel: "email", to: to.join(", "), from: COMPANY.email, subject: `${title} from Septic Specialists`,
-    body: `${paras.join("\n\n")}\n\n${btn.label}: ${link}`, sent_by: user.name, via: "crm" });
-  await sm8DiaryNote(env, jobId, `${title} emailed from the CRM by ${user.name} to ${to.join(", ")} (${money(d.totals.total)})`);
+    body: `${paras.join("\n\n")}\n\n${btn.label}: ${link}${names.length ? `\n\nAttached: ${names.join(", ")}` : ""}`, sent_by: user.name, via: "crm" });
+  await sm8DiaryNote(env, jobId, `${title} emailed from the CRM by ${user.name} to ${to.join(", ")} (${money(d.totals.total)})${names.length ? ` with ${names.length} attachment${names.length > 1 ? "s" : ""}` : ""}`);
   if (type === "invoice") qboAfterInvoiceSent(env, ctx, jobId);
   return json({ ok: true, link });
+}
+
+
+// AI-written message for an emailed estimate or invoice (the office can edit it before sending).
+async function draftDocMessage(request, env, user, jobId) {
+  const b = (await readJson(request)) || {};
+  const type = b.type === "quote" ? "quote" : "invoice";
+  const d = await docData(env, jobId);
+  if (!d) return bad("Job not found.", 404);
+  const first = d.billing.first || (d.customer && d.customer.name ? d.customer.name.split(" ")[0] : "");
+  const facts = [
+    `Document: ${type === "quote" ? "Estimate" : "Invoice"} #${d.job.job_no}`, `Customer: ${(d.customer && d.customer.name) || [d.billing.first, d.billing.last].filter(Boolean).join(" ") || "unknown"}`,
+    `Job address: ${d.job.site_address || ""}`, d.job.description ? `Job description: ${d.job.description}` : "", d.job.work_done && type === "invoice" ? `Work done: ${d.job.work_done}` : "",
+    `Line items:\n${d.items.map((i) => `- ${+Number(i.qty).toFixed(2)} x ${i.name} @ ${money(i.price)}`).join("\n") || "- (none)"}`,
+    `Total: ${money(d.totals.total)}`, type === "invoice" && d.totals.paid ? `Paid so far: ${money(d.totals.paid)}; balance due: ${money(Math.max(0, d.totals.balance))}` : "",
+    type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? "They can pay online by card or bank transfer from the invoice page (mention this once)." : "",
+    type === "quote" ? "They can review the estimate and approve it online with their signature from the link (mention this once)." : "",
+    b.notes ? `Extra notes from the office to work in: ${clean(b.notes, 600)}` : "",
+  ].filter(Boolean).join("\n");
+  try {
+    const text = await claudeText(env,
+      `You write short, warm, professional customer emails for Septic Specialists LLC, a family-owned septic company (installs, repairs, pumping, inspections) in Jacksonville and St. Augustine, FL. Office phone ${COMPANY.phone}.
+Write ONLY the body paragraphs: no greeting line (the email already starts "Hi ${first || "there"},"), no sign-off or signature, no subject line. 2 to 3 short paragraphs, plain text, no markdown, no bullet lists. Briefly say what the ${type === "quote" ? "estimate" : "invoice"} covers in plain words (don't list every line or repeat every price; the total is shown separately), the clear next step, and that they can reply or call with questions. Be accurate to the facts given; never invent dates, prices, warranties or promises.`,
+      facts, 500);
+    return json({ message: text.replace(/^(hi|hello|dear)[^\n]*\n+/i, "").replace(/\n+(thanks|thank you|best|sincerely|regards)[^\n]*\n*[^\n]*$/i, "").trim() });
+  } catch (e) { return bad(e.message, 502); }
+}
+
+// The customer approves an estimate and signs it from the emailed link.
+async function approveEstimate(request, env, token, url, ctx) {
+  const j = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
+  if (!j) return bad("This link has expired. Please call " + COMPANY.phone + ".", 404);
+  if (j.approved_at) return bad("This estimate was already approved.", 409);
+  if (j.status === "Unsuccessful") return bad("This estimate is no longer open. Please call " + COMPANY.phone + ".", 409);
+  const b = (await readJson(request)) || {};
+  const name = clean(b.name, 120);
+  if (!name || name.length < 2) return bad("Type your full name.");
+  if (!b.agree) return bad("Tick the box to approve the estimate.");
+  const m = String(b.signature || "").match(/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/);
+  if (!m || m[1].length < 800) return bad("Please sign in the box.");
+  if (m[1].length > 600000) return bad("That signature is too large. Clear it and sign again.");
+  const d = await docData(env, j.id);
+  const bytes = Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0));
+  const now = utcNow(), ip = request.headers.get("CF-Connecting-IP") || "";
+  let key = null;
+  if (env.CRM_FILES) {
+    key = `job-${j.id}/estimate-approval-${Date.now()}.png`;
+    await env.CRM_FILES.put(key, bytes, { httpMetadata: { contentType: "image/png" } });
+    await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(j.id, safeName(`Estimate ${j.job_no} signature - ${name}.png`), key, "image/png", bytes.length, `${name} (customer, online)`).run();
+  }
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET approved_at = ?, approved_name = ?, approved_sig_key = ?, approved_ip = ?, approved_total = ?, updated_at = datetime('now') WHERE id = ?")
+    .bind(now, name, key, ip, d.totals.total, j.id).run();
+  const bot = { name: `${name} (customer)` };
+  let moved = false;
+  if (j.status === "Quote") {
+    await env.CRM_DB.prepare("UPDATE crm_jobs SET status = 'Work Order', work_order_date = ifnull(work_order_date, ?) WHERE id = ?").bind(nyNowString().slice(0, 10), j.id).run();
+    if (j.sm8_uuid) ctx.waitUntil(pushSM8(env, "POST", `job/${j.sm8_uuid}.json`, { status: "Work Order" }).catch(() => {}));
+    moved = true;
+  }
+  const text = `Estimate approved online and signed by ${name} (${money(d.totals.total)}).${moved ? " Job moved to Work Order." : ""}`;
+  await systemNote(env, j.id, bot, text);
+  ctx.waitUntil(sm8DiaryNote(env, j.id, text).catch(() => {}));
+  // Let the office know, and send the customer a confirmation.
+  const office = (await getSetting(env, "sms_notify_email")) || env.LEAD_EMAIL_TO || COMPANY.email;
+  const link = `${url.origin}/api/crm/public/doc/${token}?type=quote`;
+  const rows = [["Job", `#${j.job_no}`], ["Address", j.site_address || ""], ["Approved by", name], ["Total", money(d.totals.total)]];
+  ctx.waitUntil(sendMail(env, { to: String(office).split(/[,;\s]+/).filter(validEmail), subject: `Estimate #${j.job_no} approved by ${name}`,
+    html: mailHtml(`Estimate #${j.job_no} approved`, rows, [`${name} approved and signed the estimate online.${moved ? " The job is now a Work Order and ready to schedule." : ""}`], { href: `${url.origin}/crm/#/job/${j.id}`, label: "Open the job" }),
+    text: mailText(`Estimate #${j.job_no} approved`, rows, [`${name} approved and signed the estimate online.`], { href: `${url.origin}/crm/#/job/${j.id}`, label: "Open the job" }) }).catch(() => {}));
+  const cust = d.billing.email || (d.customer && d.customer.email);
+  if (cust && validEmail(cust)) {
+    const paras = [`Hi ${name.split(" ")[0]},`, `Thank you for approving your estimate. We've received your signed approval and our office will be in touch to schedule the work. If you have any questions, just reply to this email or call ${COMPANY.phone}.`];
+    ctx.waitUntil(sendMail(env, { to: [cust], replyTo: COMPANY.email, subject: `Estimate #${j.job_no} approved — thank you`, html: mailHtml(`Estimate #${j.job_no} approved`, rows, paras, { href: link, label: "View your signed estimate" }), text: mailText(`Estimate #${j.job_no} approved`, rows, paras, { href: link, label: "View your signed estimate" }) }).catch(() => {}));
+  }
+  return json({ ok: true });
+}
+
+async function approvalSig(env, job) {
+  if (!job.approved_sig_key || !env.CRM_FILES) return null;
+  const o = await env.CRM_FILES.get(job.approved_sig_key); if (!o) return null;
+  return "data:image/png;base64," + b64(await o.arrayBuffer());
 }
 
 /* ------------------------------------------------------------------ diary, texts & emails */

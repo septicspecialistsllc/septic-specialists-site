@@ -147,7 +147,7 @@ async function sendMail(env, { to, cc, subject, html, text, replyTo, attachments
   if (replyTo) body.reply_to = replyTo;
   if (attachments && attachments.length) body.attachments = attachments;
   try {
-    const res = await fetch("https://api.resend.com/emails", {
+    const res = await fetch(env.RESEND_URL || "https://api.resend.com/emails", {
       method: "POST",
       headers: { Authorization: `Bearer ${env.RESEND_API_KEY}`, "Content-Type": "application/json" },
       body: JSON.stringify(body),

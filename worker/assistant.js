@@ -203,6 +203,13 @@ async function callClaude(env, body) {
   throw new Error(/credit|billing/i.test(last || "") ? "The Anthropic account is out of credit. Add credit in the Anthropic console." : "The assistant couldn't reach Claude just now. Try again in a minute.");
 }
 
+// One-off writing help (e.g. the message on an emailed estimate or invoice).
+export async function claudeText(env, system, prompt, maxTokens = 700) {
+  if (!env.ANTHROPIC_API_KEY) throw new Error("AI writing needs the ANTHROPIC_API_KEY secret in Cloudflare.");
+  const out = await callClaude(env, { max_tokens: maxTokens, system, messages: [{ role: "user", content: prompt }] });
+  return (out.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
+}
+
 export async function officeAssistant(request, env, user, deps) {
   if (!env.ANTHROPIC_API_KEY) return bad("The assistant needs the ANTHROPIC_API_KEY secret in Cloudflare.", 503);
   const b = (await readJson(request)) || {};
