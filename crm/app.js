@@ -191,6 +191,7 @@
         <a class="kpi ${inv.ready ? "warn" : ""}" href="#/invoicing?view=ready"><b>${inv.ready}</b><span>Ready to invoice</span></a>
         <a class="kpi" href="#/invoicing?view=unpaid"><b>${money(inv.owed).replace(/\.00$/, "")}</b><span>Owed (${inv.unpaid} unpaid)</span></a>
       </div>
+      <div id="assistant"></div>
       <div class="cols"><div>
         <div class="card"><h3>Today's schedule <span class="count">${d.today_visits.length}</span><a class="btn small ghost act" href="#/dispatch">Dispatch board</a></h3>
           ${d.today_visits.length ? d.today_visits.slice(0, 12).map((v) => `<a class="visit" href="#/job/${v.job_id}" style="text-decoration:none;color:inherit">
@@ -214,6 +215,7 @@
       </div></div>
       <button class="btn primary fab" data-new>${I.plus} New job</button>`);
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
+    if (window.Assistant) Assistant.mount(document.getElementById("assistant"), { api });
   }
 
   /* ---------- my jobs (installers / techs) ---------- */

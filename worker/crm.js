@@ -26,6 +26,7 @@ import {
 } from "./permits.js";
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
+import { officeAssistant } from "./assistant.js";
 
 const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
@@ -171,6 +172,7 @@ export async function handleCrm(request, env, ctx) {
 
     if (path === "/meta" && method === "GET") return meta(env, user);
     if (path === "/home" && method === "GET") return home(env, user);
+    if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats });
     if (path === "/my" && method === "GET") return mySchedule(env, user, url);
 
     if (path === "/jobs" && method === "GET") return office() || listJobs(env, url);
