@@ -44,6 +44,7 @@
   const tel = (p) => p ? `<a href="tel:${esc(String(p).replace(/[^\d+]/g, ""))}">${esc(p)}</a>` : "";
 
   const I = {
+    bell: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M6 8a6 6 0 1 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.94 1.94 0 0 0 3.4 0"/></svg>',
     home: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>',
     jobs: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2M3 13h18"/></svg>',
     board: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/></svg>',
@@ -126,7 +127,7 @@
     return `<header class="top"><a href="/portal/" title="All apps" aria-label="All apps" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>CRM</small></div>
       <nav>${nav.map(([h, k, l]) => `<a href="${h}" class="${active === k ? "on" : ""}">${l}${k === "texts" && S.meta && S.meta.unread_texts ? ` <span class="nbadge">${S.meta.unread_texts}</span>` : ""}</a>`).join("")}</nav>
       <div class="apps"><a href="/portal/">All apps</a><a href="/permits/">Permits</a><a href="/inventory/">Inventory</a></div>
-      <div class="spacer"></div><div class="who">${esc(S.me.name)}</div></header>
+      <div class="spacer"></div>${office ? `<div class="bellwrap"><button type="button" class="bell" data-bell aria-label="Notifications" aria-expanded="false">${I.bell}<span class="bcount" ${S.notif && S.notif.count ? "" : "hidden"}>${S.notif && S.notif.count > 99 ? "99+" : (S.notif && S.notif.count) || ""}</span></button><div class="notifp" hidden></div></div>` : ""}<div class="who">${esc(S.me.name)}</div></header>
       <main class="${wide ? "wide" : ""}">${inner}</main>
       <nav class="tabs">${tabs.map(([h, k, l, ic]) => `<a href="${h}" class="${active === k ? "on" : ""}">${ic}${l}</a>`).join("")}</nav>`;
   }
@@ -389,6 +390,10 @@
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
         <div class="card"><h3>Schedule<span class="count">${d.visits.length}</span>${edit ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3>${visitsHtml}
           ${edit ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
+        <div class="card chat" data-chat><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
+          <form class="chatin" data-chatform><div class="chatto"><label class="mini" for="chatto">To</label><select class="i" id="chatto" data-chatto></select><input class="i hidden" data-chatother type="tel" placeholder="(904) 555-1234"></div>
+            <div class="chatrow"><textarea class="i" data-chatmsg rows="1" maxlength="1600" placeholder="Type a text…" aria-label="Text message"></textarea><button class="btn primary" type="submit">Send</button></div>
+            <div class="mini" data-chatnote></div></form></div>
         <div class="card diary fold" data-fold="diary"><h3>Diary<span class="count">${d.diary.length}</span></h3>
           <div class="composer">
             <div class="ctabs"><button class="on" data-ct="note">${I.edit} Note</button><label>${I.cam} Photo / file<input type="file" id="files" multiple accept="image/*,application/pdf,.doc,.docx,.xls,.xlsx" hidden></label>
@@ -412,6 +417,7 @@
 
     setupFolds($app);
     const reload = () => showJob(id);
+    setupChat(j, d);
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
     const stSel = document.getElementById("status");
     if (stSel) stSel.addEventListener("change", () => { if (stSel.value !== j.status) patch({ status: stSel.value }, `Now ${stl(stSel.value)}`); });
@@ -570,6 +576,52 @@
       },
     });
   }
+  /* ---------- two-way text chat on the job card ---------- */
+  let chatTimer = null;
+  function setupChat(j, d) {
+    const box = $app.querySelector("[data-chat]"); if (!box) return;
+    const log = box.querySelector("[data-chatlog]"), form = box.querySelector("[data-chatform]"), sel = box.querySelector("[data-chatto]"), other = box.querySelector("[data-chatother]"), ta = box.querySelector("[data-chatmsg]"), note = box.querySelector("[data-chatnote]");
+    const people = d.contacts.filter((c) => c.mobile || c.phone).map((c) => ({ value: e164(c.mobile || c.phone), label: `${[c.first, c.last].filter(Boolean).join(" ") || "Contact"} · ${c.mobile || c.phone}` }));
+    if (d.customer && (d.customer.mobile || d.customer.phone) && !people.some((p) => p.value === e164(d.customer.mobile || d.customer.phone))) people.push({ value: e164(d.customer.mobile || d.customer.phone), label: `${d.customer.name} · ${d.customer.mobile || d.customer.phone}` });
+    sel.innerHTML = opts(people, people[0] ? people[0].value : "") + `<option value="">Another number…</option>`;
+    other.classList.toggle("hidden", !!people.length);
+    sel.addEventListener("change", () => { other.classList.toggle("hidden", !!sel.value); if (!sel.value) other.focus(); });
+    let last = "";
+    const when = (t) => new Date(String(t).replace(" ", "T") + "Z").toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+    const draw = (r) => {
+      const key = r.messages.map((m) => m.id + (m.status || "")).join(",");
+      if (key === last) return; last = key;
+      box.querySelector("[data-chatn]").textContent = r.messages.length || "";
+      // Reply to whoever texted last.
+      const lastIn = [...r.messages].reverse().find((m) => m.direction === "in");
+      if (lastIn && !ta.value && [...sel.options].some((o) => o.value === e164(lastIn.from_addr))) sel.value = e164(lastIn.from_addr);
+      log.innerHTML = r.messages.length ? r.messages.map((m) => `<div class="cm ${m.direction === "in" ? "in" : "out"}"><div class="cb">${esc(m.body || "")}${m.attachments && m.attachments.length ? `<div class="mini">📷 ${m.attachments.length} photo${m.attachments.length > 1 ? "s" : ""} (in the diary)</div>` : ""}</div>
+          <small>${m.direction === "in" ? esc(m.from_addr || "Customer") : esc(m.sent_by || "Office") + (m.via === "phone" ? " (from phone)" : "")} · ${esc(when(m.sent_at))}${m.direction !== "in" && m.status && m.status !== "sent" ? " · " + esc(m.status) : ""}</small></div>`).join("")
+        : `<div class="mini">No texts on this job yet. Send one below; replies show up here.</div>`;
+      log.scrollTop = log.scrollHeight;
+      note.textContent = r.twilio ? `Sent from the company number ${S.meta.sms_from || ""}. Replies come back here.` : "Texting isn't connected, so this opens your phone's Messages app and saves a copy here. Replies go to your phone.";
+    };
+    const load = async () => { try { draw(await api(`/jobs/${j.id}/texts`)); } catch (e) {} };
+    clearInterval(chatTimer);
+    chatTimer = setInterval(() => { if (!document.body.contains(box)) return clearInterval(chatTimer); if (!document.hidden) load(); }, 15000);
+    ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 140) + "px"; });
+    ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); form.requestSubmit(); } });
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const to = e164(sel.value || other.value), body = ta.value.trim();
+      if (!to || to.length < 11) return toast("Pick who to text or type a number.");
+      if (!body) return;
+      const btn = form.querySelector("button"); btn.disabled = true;
+      try {
+        if (S.meta.sms_enabled) await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body } });
+        else { location.href = `sms:${to}${/iPhone|iPad|Mac/.test(navigator.userAgent) ? "&" : "?"}body=${encodeURIComponent(body)}`; await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body, via_phone: true } }); }
+        ta.value = ""; ta.style.height = ""; await load();
+      } catch (err) { toast(err.message, 6000); }
+      btn.disabled = false; ta.focus();
+    });
+    load();
+  }
+
   function smsSheet(j, d, done) {
     const people = d.contacts.filter((c) => c.mobile || c.phone).map((c) => ({ value: e164(c.mobile || c.phone), label: `${[c.first, c.last].filter(Boolean).join(" ") || "Contact"} · ${c.mobile || c.phone} (${c.type.toLowerCase()})` }));
     const phone = matchMedia("(pointer:coarse)").matches;
@@ -2253,11 +2305,24 @@
         <dl class="kv"><dt>A message comes in</dt><dd><code>${esc(base)}/api/crm/public/twilio/sms</code> (HTTP POST)</dd>
         <dt>Status callback</dt><dd><code>${esc(base)}/api/crm/public/twilio/status</code> (sent automatically with each text)</dd></dl>
         <p class="mini" style="margin-top:8px">If you use a Messaging Service, put the incoming URL on the Messaging Service's "Integration" page instead.</p></div>
+      ${on && isAdmin() ? `<div class="card" data-hook><h3>Customer replies</h3><div data-hookst class="mini">Checking Twilio…</div></div>` : ""}
       <div class="card"><h3>Cloudflare secrets</h3><p>Add these in Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste them in chat.</p>
         <dl class="kv"><dt>TWILIO_ACCOUNT_SID</dt><dd>Twilio Console home page (starts with AC)</dd><dt>TWILIO_AUTH_TOKEN</dt><dd>Next to the Account SID</dd>
         <dt>TWILIO_FROM</dt><dd>Your Twilio number, like +19045551234</dd><dt>TWILIO_MESSAGING_SERVICE_SID</dt><dd>Optional: the Messaging Service your A2P campaign is attached to (starts with MG). Used instead of TWILIO_FROM when set.</dd></dl></div>
       <form class="card" id="nf"><h3>Reply alerts</h3><label class="f" style="margin-top:0">Email this address when a customer texts in</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="i" name="sms_notify_email" type="email" value="${esc(S.meta.sms_notify_email || "")}" style="max-width:320px"><button class="btn ghost">Save</button></div></form>`);
+    const hook = $app.querySelector("[data-hook]");
+    const showHook = (r) => {
+      const st = hook.querySelector("[data-hookst]");
+      st.innerHTML = r.ok
+        ? `<p><span class="pill st-completed">Working</span> Replies to ${esc(r.number)} come into the CRM${r.fixed ? " (just fixed)" : ""}.</p>${r.service ? `<p class="mini">Messaging Service "${esc(r.service.name)}" passes replies to the number's setting.</p>` : ""}`
+        : `<p><span class="pill st-unsuccessful">Not reaching the CRM</span> Replies to ${esc(r.number)} are going to: <code>${esc(r.number_sms_url || "(nothing set)")}</code>${r.service && !r.service.defers_to_number ? `<br>and the Messaging Service "${esc(r.service.name)}" handles incoming texts itself${r.service.inbound_url ? ` (<code>${esc(r.service.inbound_url)}</code>)` : ""}.` : ""}</p>
+           <p class="mini">Fixing it points incoming texts to <code>${esc(r.want)}</code>${r.service ? ` and sets the Messaging Service to pass them to the number` : ""}. Texts you send aren't affected.</p>
+           <button type="button" class="btn primary" data-hookfix>Fix it in Twilio</button>`;
+      const fx = st.querySelector("[data-hookfix]");
+      if (fx) fx.addEventListener("click", async () => { fx.disabled = true; fx.textContent = "Fixing…"; try { showHook(await api("/texts/webhook", { method: "POST" })); toast("Fixed. Text the company number from your phone to test it."); } catch (e) { toast(e.message, 8000); fx.disabled = false; fx.textContent = "Fix it in Twilio"; } });
+    };
+    if (hook) api("/texts/webhook").then(showHook).catch((e) => { hook.querySelector("[data-hookst]").innerHTML = `<div class="err">${esc(e.message)}</div>`; });
     const tt = document.getElementById("tt");
     if (tt) tt.addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/texts/test", { method: "POST", body: Object.fromEntries(new FormData(tt)) }); toast("Test text sent. Reply to it to check replies come back."); } catch (err) { toast(err.message, 6000); } });
     document.getElementById("nf").addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); } });
@@ -2730,8 +2795,43 @@
       if (!["admin", "staff", "crew"].includes(S.me.role)) { $app.innerHTML = `<div class="auth"><div class="card"><h1>No CRM access</h1><p class="c">Your login is for Permit Progress only.</p><p style="text-align:center"><a href="/permits/">Open Permit Progress</a></p></div></div>`; return; }
       await loadMeta();
       route();
+      pollNotif();
     } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
+  /* ---------- notifications bell ---------- */
+  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit" };
+  const nAgo = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"), m = Math.round((Date.now() - d) / 60000); if (isNaN(m)) return ""; if (m < 60) return `${Math.max(1, m)} min ago`; if (m < 1440) return `${Math.round(m / 60)} hr ago`; return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
+  function paintBell() {
+    const n = (S.notif && S.notif.count) || 0;
+    document.querySelectorAll(".bell .bcount").forEach((b) => { b.hidden = !n; b.textContent = n > 99 ? "99+" : String(n); });
+    document.querySelectorAll(".bell").forEach((b) => b.setAttribute("aria-label", n ? `Notifications, ${n} new` : "Notifications"));
+  }
+  let notifAt = 0;
+  async function pollNotif(soft) {
+    if (!S.me || !isOffice() || document.hidden) return;
+    if (soft && Date.now() - notifAt < 15000) return;
+    notifAt = Date.now();
+    try { S.notif = await api("/notifications"); paintBell(); } catch (e) {}
+  }
+  setInterval(pollNotif, 60000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) pollNotif(); });
+  document.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-bell]"), panel = document.querySelector(".notifp");
+    if (!b) { if (panel && !panel.hidden && !e.target.closest(".notifp")) { panel.hidden = true; document.querySelector("[data-bell]").setAttribute("aria-expanded", "false"); } return; }
+    if (!panel) return;
+    if (!panel.hidden) { panel.hidden = true; b.setAttribute("aria-expanded", "false"); return; }
+    panel.hidden = false; b.setAttribute("aria-expanded", "true");
+    panel.innerHTML = `<div class="mini" style="padding:12px">Loading…</div>`;
+    try { S.notif = await api("/notifications"); } catch (err) { panel.innerHTML = `<div class="err" style="margin:10px">${esc(err.message)}</div>`; return; }
+    const items = S.notif.items || [];
+    panel.innerHTML = `<div class="nhead"><b>Notifications</b><span class="mini">last 14 days</span></div>` + (items.length ? items.map((n) => `<a class="nitem ${n.new ? "new" : ""}" href="${esc(n.href)}">
+        <span class="nic k-${esc(n.kind)}">${I[NICON[n.kind]] || ""}</span><span class="nb"><b>${esc(n.title)}</b>${n.body ? `<span>${esc(n.body)}</span>` : ""}<small>${esc(nAgo(n.at))}</small></span></a>`).join("")
+      : `<div class="mini" style="padding:14px">Nothing new. Texts, emails, approvals, online payments and permit inspection updates show up here.</div>`);
+    panel.querySelectorAll(".nitem").forEach((a) => a.addEventListener("click", () => { panel.hidden = true; }));
+    if (S.notif.count) { try { await api("/notifications/seen", { method: "POST" }); } catch (err) {} S.notif.count = 0; paintBell(); }
+  });
+
+  window.addEventListener("hashchange", () => setTimeout(() => pollNotif(true), 400));
   window.addEventListener("hashchange", route);
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/crm/sw.js").catch(() => {});
   boot();

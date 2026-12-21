@@ -206,6 +206,7 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/notes$/)) && method === "POST") return addNote(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/email$/)) && method === "POST") return office() || sendJobEmail(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/sms$/)) && method === "POST") return logJobSms(request, env, user, +m[1], url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/texts$/)) && method === "GET") return jobTexts(env, user, +m[1]);
     if (path === "/texts" && method === "GET") return office() || listTexts(env, url);
     if ((m = path.match(/^\/texts\/(\d+)$/)) && method === "PATCH") return office() || moveText(request, env, user, +m[1]);
     if (path === "/texts/test" && method === "POST") return admin() || testText(request, env, user, url);
@@ -251,6 +252,10 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
     if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
     if (path === "/dispatch/lists" && method === "GET") return office() || dispatchLists(env);
+    if (path === "/notifications" && method === "GET") return office() || notifications(env, user);
+    if (path === "/notifications/seen" && method === "POST") return office() || (await setSetting(env, `notif_seen:${user.id}`, utcNow()), json({ ok: true }));
+    if (path === "/texts/webhook" && method === "GET") return admin() || twilioWebhook(env, url, false);
+    if (path === "/texts/webhook" && method === "POST") return admin() || twilioWebhook(env, url, true);
     if ((m = path.match(/^\/visits\/(\d+)$/))) {
       if (method === "PATCH") return office() || saveVisit(request, env, user, +m[1], null);
       if (method === "DELETE") return office() || deleteVisit(env, user, +m[1], url);
@@ -1731,6 +1736,77 @@ async function docPreview(request, env, url) {
   d.layout = parseLayout(b.layout);
   if (typeof b.terms === "string") d.terms = { ...d.terms, [type]: b.terms };
   return new Response(docHtml(d, type, url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+// The job's text conversation (oldest first) for the chat window; opening it marks replies read.
+async function jobTexts(env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const rows = (await env.CRM_DB.prepare("SELECT id, direction, to_addr, from_addr, body, sent_by, via, status, attachments, sent_at FROM crm_messages WHERE job_id = ? AND channel = 'sms' ORDER BY sent_at DESC LIMIT 200").bind(jobId).all()).results.reverse();
+  if (isOffice(user)) await env.CRM_DB.prepare("UPDATE crm_messages SET unread = 0 WHERE job_id = ? AND channel = 'sms' AND unread = 1").bind(jobId).run().catch(() => {});
+  return json({ messages: rows.map((m) => ({ ...m, attachments: m.attachments ? JSON.parse(m.attachments) : [] })), twilio: twilioOn(env) });
+}
+
+/* ---------- notifications (the bell): new texts and emails, approvals, online payments, permit inspections, suggestions ---------- */
+async function notifications(env, user) {
+  // First time: only the last day counts as new.
+  const seen = (await getSetting(env, `notif_seen:${user.id}`)) || new Date(Date.now() - 864e5).toISOString().slice(0, 19).replace("T", " ");
+  const since = new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 19).replace("T", " ");
+  const q = (db, sql, ...b) => db.prepare(sql).bind(...b).all().then((r) => r.results).catch(() => []);
+  const short = (t, n = 140) => { t = String(t || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
+  const items = [];
+  for (const m of await q(env.CRM_DB, `SELECT m.id, m.job_id, m.channel, m.from_addr, m.subject, m.body, m.sent_at, m.unread, j.job_no, c.name AS customer FROM crm_messages m
+      LEFT JOIN crm_jobs j ON j.id = m.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE m.direction = 'in' AND m.sent_at >= ? ORDER BY m.sent_at DESC LIMIT 40`, since)) {
+    const sms = m.channel === "sms";
+    items.push({ kind: sms ? "text" : "email", at: m.sent_at, title: `${sms ? "Text" : "Email"} from ${m.customer || m.from_addr || "unknown"}${m.job_no ? ` · #${m.job_no}` : ""}`,
+      body: short(sms ? m.body : (m.subject ? m.subject + " — " : "") + (m.body || "")), href: m.job_id ? `#/job/${m.job_id}` : "#/texts?view=unmatched", unread_msg: !!m.unread });
+  }
+  for (const j of await q(env.CRM_DB, `SELECT j.id, j.job_no, j.approved_at, j.approved_name, j.approved_total FROM crm_jobs j WHERE j.approved_at >= ? ORDER BY j.approved_at DESC LIMIT 20`, since))
+    items.push({ kind: "approved", at: j.approved_at, title: `Estimate #${j.job_no} approved`, body: `${j.approved_name} signed it online${j.approved_total ? ` (${money(j.approved_total)})` : ""}.`, href: `#/job/${j.id}` });
+  for (const p of await q(env.CRM_DB, `SELECT p.amount, p.created_at, p.job_id, j.job_no, c.name AS customer FROM crm_payments p JOIN crm_jobs j ON j.id = p.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+      WHERE p.active = 1 AND p.stripe_id IS NOT NULL AND p.created_at >= ? ORDER BY p.created_at DESC LIMIT 20`, since))
+    items.push({ kind: "paid", at: p.created_at, title: `Paid online · #${p.job_no}`, body: `${p.customer || "Customer"} paid ${money(p.amount)}.`, href: `#/job/${p.job_id}` });
+  for (const i of await q(env.DB, `SELECT i.id, i.permit_id, i.kind, i.status, i.scheduled_date, i.result_notes, i.updated_at, p.address FROM inspections i JOIN permits p ON p.id = i.permit_id
+      WHERE i.updated_at >= ? AND i.updated_at > i.created_at ORDER BY i.updated_at DESC LIMIT 20`, since))
+    items.push({ kind: "inspection", at: i.updated_at, title: `${i.kind} inspection: ${i.status}`, body: short(`${i.address || ""}${i.scheduled_date ? " · " + i.scheduled_date : ""}${i.result_notes ? " · " + i.result_notes : ""}`), href: `/permits/#/p/${i.permit_id}` });
+  for (const m of await q(env.DB, `SELECT m.inspection_id, m.permit_id, m.user_name, m.role, m.body, m.created_at, p.address FROM inspection_messages m JOIN permits p ON p.id = m.permit_id
+      WHERE m.created_at >= ? AND (m.user_id IS NULL OR m.user_id <> ?) ORDER BY m.created_at DESC LIMIT 20`, since, user.id))
+    items.push({ kind: "inspection", at: m.created_at, title: `Inspection message from ${m.user_name || "inspector"}`, body: short(`${m.address || ""}: ${m.body || ""}`), href: `/permits/#/p/${m.permit_id}?chat=${m.inspection_id}` });
+  if (isAdmin(user)) for (const g of await q(env.CRM_DB, `SELECT id, user_name, area, body, created_at FROM crm_suggestions WHERE created_at >= ? ORDER BY created_at DESC LIMIT 10`, since))
+    items.push({ kind: "suggestion", at: g.created_at, title: `Suggestion from ${g.user_name || "someone"}`, body: short(g.body), href: "/portal/#suggestions" });
+  items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  const list = items.slice(0, 40).map((n) => ({ ...n, new: String(n.at) > seen }));
+  return json({ items: list, count: list.filter((n) => n.new).length });
+}
+
+/* ---------- Twilio: make sure customer replies come to the CRM ---------- */
+async function twilioWebhook(env, url, fix) {
+  if (!env.TWILIO_ACCOUNT_SID || !env.TWILIO_AUTH_TOKEN || !env.TWILIO_FROM) return bad("Twilio isn't set up (TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN and TWILIO_FROM).", 503);
+  const auth = { Authorization: "Basic " + btoa(`${env.TWILIO_ACCOUNT_SID}:${env.TWILIO_AUTH_TOKEN}`) };
+  const base = env.TWILIO_API_BASE || "https://api.twilio.com", mbase = env.TWILIO_MSG_BASE || "https://messaging.twilio.com";
+  const want = `${url.origin}/api/crm/public/twilio/sms`;
+  const tj = async (res) => { const d = await res.json().catch(() => ({})); if (!res.ok) throw new Error(`Twilio ${res.status}: ${d.message || "error"}`); return d; };
+  try {
+    const nums = await tj(await fetch(`${base}/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(env.TWILIO_FROM)}`, { headers: auth }));
+    const n = (nums.incoming_phone_numbers || [])[0];
+    if (!n) return bad(`Twilio doesn't list ${env.TWILIO_FROM} on this account.`, 404);
+    // A2P numbers sit in a Messaging Service; its "incoming messages" setting can override the number's own webhook.
+    let svc = null;
+    try {
+      const svcs = await tj(await fetch(`${mbase}/v1/Services?PageSize=50`, { headers: auth }));
+      for (const sv of svcs.services || []) {
+        const pn = await tj(await fetch(`${mbase}/v1/Services/${sv.sid}/PhoneNumbers?PageSize=200`, { headers: auth }));
+        if ((pn.phone_numbers || []).some((p) => p.sid === n.sid || p.phone_number === n.phone_number)) { svc = sv; break; }
+      }
+    } catch (e) { console.log("twilio services", String(e)); }
+    const svcOk = !svc || svc.use_inbound_webhook_on_number || svc.inbound_request_url === want;
+    const state = { number: n.phone_number, number_sms_url: n.sms_url || "", want, number_ok: n.sms_url === want,
+      service: svc ? { name: svc.friendly_name, sid: svc.sid, inbound_url: svc.inbound_request_url || "", defers_to_number: !!svc.use_inbound_webhook_on_number } : null };
+    state.ok = state.number_ok && svcOk;
+    if (!fix || state.ok) return json(state);
+    await tj(await fetch(`${base}/2010-04-01/Accounts/${env.TWILIO_ACCOUNT_SID}/IncomingPhoneNumbers/${n.sid}.json`, { method: "POST", headers: { ...auth, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ SmsUrl: want, SmsMethod: "POST" }) }));
+    if (svc && !svcOk) await tj(await fetch(`${mbase}/v1/Services/${svc.sid}`, { method: "POST", headers: { ...auth, "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ UseInboundWebhookOnNumber: "true" }) }));
+    return json({ ...state, fixed: true, ok: true, number_sms_url: want, number_ok: true, service: svc ? { ...state.service, defers_to_number: true } : null });
+  } catch (e) { return bad(String(e.message || e), 502); }
 }
 
 /* ---------- office assistant: saved conversations (each login sees only its own) ---------- */
