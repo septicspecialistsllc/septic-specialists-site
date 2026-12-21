@@ -14,7 +14,7 @@ export const PERMS = [
   { key: "texts", label: "Text and email customers", note: "Texts from the job, the texts inbox and job emails" },
   { key: "team", label: "Team reports", note: "Everyone's work and activity, with revenue" },
   { key: "settings", label: "CRM settings", note: "Materials price list, forms, estimate layout, suppliers, staff colours" },
-  { key: "assistant", label: "Office AI assistant", note: "Ask questions and make changes with the assistant on the dashboard" },
+  { key: "assistant", label: "Office AI assistant and agents", note: "The assistant on the dashboard, and the Agents page" },
 ];
 export const PERM_KEYS = PERMS.map((p) => p.key);
 
@@ -50,7 +50,7 @@ export function permOverrides(role, wanted) {
 // Which switch an office-only CRM route needs (path is under /api/crm). null = not an office route.
 export function crmPermFor(path, method) {
   const P = (re, m) => re.test(path) && (!m || m === method);
-  if (P(/^\/assistant(\/|$)/)) return "assistant";
+  if (P(/^\/(assistant|agents)(\/|$)/)) return "assistant";
   if (P(/^\/jobs$/, "GET") || P(/^\/jobs\/next-no$/, "GET")) return "jobs_all";
   if (P(/^\/jobs$/, "POST") || P(/^\/jobs\/\d+$/, "PATCH")) return "jobs_edit";
   if (P(/^\/jobs\/\d+\/(contacts|permit)$/, "POST") || P(/^\/contacts\/\d+$/, "PATCH") || P(/^\/jobs\/\d+\/parcel$/, "PUT")) return "jobs_edit";

@@ -43,15 +43,19 @@
   }
   const ago = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"); return isNaN(d) ? "" : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 
-  function mount(el, { api }) {
+  // agent: { key, name, asks } makes this a chat with one of the office agents. Those chats stay in this tab only.
+  function mount(el, { api, agent }) {
     if (!el) return;
-    api0 = api;
+    if (!agent) api0 = api;
+    const AK = agent && "crmAgentChat:" + agent.key;
+    const store = (m) => { if (!agent) return save(m); try { sessionStorage.setItem(AK, JSON.stringify(m.slice(-30))); } catch (e) {} };
     let msgs = load(), busy = false;
-    el.innerHTML = `<div class="card asst"><h3>Office assistant<span class="act" style="display:flex;gap:6px"><button type="button" class="btn small ghost" data-hist aria-expanded="false">Past chats</button><button type="button" class="btn small ghost" data-clear hidden>New chat</button></span></h3>
+    if (agent) { try { msgs = JSON.parse(sessionStorage.getItem(AK) || "[]"); } catch (e) { msgs = []; } }
+    el.innerHTML = `<div class="card asst"><h3>${agent ? `Ask ${esc(agent.name)}` : "Office assistant"}<span class="act" style="display:flex;gap:6px"><button type="button" class="btn small ghost" data-hist ${agent ? "hidden" : ""} aria-expanded="false">Past chats</button><button type="button" class="btn small ghost" data-clear hidden>New chat</button></span></h3>
       <div class="asst-hist" hidden></div>
       <div class="asst-log" aria-live="polite"></div>
       <div class="asst-chips"></div>
-      <form class="asst-in"><textarea class="i" rows="1" placeholder="Ask about jobs, the schedule, invoices, permits… or ask for a draft text" aria-label="Ask the office assistant"></textarea>
+      <form class="asst-in"><textarea class="i" rows="1" placeholder="${agent ? "Ask a question or give it something to do" : "Ask about jobs, the schedule, invoices, permits… or ask for a draft text"}" aria-label="Ask ${agent ? esc(agent.name) : "the office assistant"}"></textarea>
         <button class="btn primary" type="submit">Ask</button></form>
       <p class="mini asst-foot">Looks things up in the CRM and Permit Progress, and can make changes for you: each change shows here first and only happens when you tap Do it.</p></div>`;
     const hist = el.querySelector(".asst-hist"), hb = el.querySelector("[data-hist]");
@@ -84,7 +88,7 @@
     }
     async function act(i, k, go) {
       const a = msgs[i].actions[k];
-      if (!go) { a.state = "cancelled"; save(msgs); render(); return; }
+      if (!go) { a.state = "cancelled"; store(msgs); render(); return; }
       a.state = "busy"; render();
       try {
         // A card can hold several steps (e.g. a whole estimate): run them in order; "{new}" is the job the first step created.
@@ -99,7 +103,7 @@
         }
         a.state = "done"; a.note = [a.new_no ? `Job #${a.new_no}` : "", ...new Set(warn)].filter(Boolean).join(" · ");
       } catch (e) { a.state = "failed"; a.note = e.message + (a.done_steps ? ` (${a.done_steps} of ${(a.steps || []).length || 1} done; Try again finishes the rest)` : ""); }
-      save(msgs); render();
+      store(msgs); render();
     }
     function render() {
       log.innerHTML = msgs.map((m, i) => m.role === "user"
@@ -107,7 +111,7 @@
         : `<div class="am a"><div class="bub">${md(m.content)}${(m.actions || []).map((a, k) => card(a, i, k)).join("")}${m.looked_at && m.looked_at.length ? `<small class="lk">Looked at: ${esc(m.looked_at.join(", "))}</small>` : ""}
             <button type="button" class="btn small ghost cp" data-copy="${i}">Copy${/Draft:/i.test(m.content) ? " draft" : ""}</button></div></div>`).join("")
         + (busy ? `<div class="am a"><div class="bub typing"><span></span><span></span><span></span></div></div>` : "");
-      chips.innerHTML = msgs.length ? "" : SUGGEST.map((s) => `<button type="button" class="chip">${esc(s)}</button>`).join("");
+      chips.innerHTML = msgs.length ? "" : (agent ? agent.asks : SUGGEST).map((s) => `<button type="button" class="chip">${esc(s)}</button>`).join("");
       clr.hidden = !msgs.length;
       log.hidden = !msgs.length && !busy;
       log.querySelectorAll("[data-copy]").forEach((b) => b.addEventListener("click", async () => {
@@ -122,17 +126,17 @@
       msgs.push({ role: "user", content: q }); busy = true; ta.value = ""; render();
       try {
         const hist = msgs.map(({ role, content, actions }) => ({ role, content: content + (actions && actions.length ? `\n[Changes: ${actions.map((a) => `${a.title} — ${a.state === "done" ? "done" : a.state === "cancelled" ? "cancelled" : a.state === "failed" ? "failed: " + (a.note || "") : "not confirmed yet"}`).join("; ")}]` : "") }));
-        const r = await api("/assistant", { method: "POST", body: { messages: hist } });
+        const r = await api("/assistant", { method: "POST", body: { messages: hist, ...(agent ? { agent: agent.key } : {}) } });
         msgs.push({ role: "assistant", content: r.reply, looked_at: r.looked_at, actions: (r.actions || []).map((a) => ({ ...a, state: "ready" })) });
       } catch (e) {
         msgs.push({ role: "assistant", content: "Sorry, something went wrong: " + (e.message || "try again.") });
       }
-      busy = false; save(msgs); render(); ta.focus();
+      busy = false; store(msgs); render(); ta.focus();
     }
     form.addEventListener("submit", (e) => { e.preventDefault(); ask(ta.value); });
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(ta.value); } });
     ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; });
-    clr.addEventListener("click", () => { msgs = []; chatId = null; try { sessionStorage.removeItem(KEY + "Id"); sessionStorage.setItem(KEY, "[]"); } catch (e) {} closeHist(); render(); ta.focus(); });
+    clr.addEventListener("click", () => { msgs = []; if (agent) { store(msgs); render(); ta.focus(); return; } chatId = null; try { sessionStorage.removeItem(KEY + "Id"); sessionStorage.setItem(KEY, "[]"); } catch (e) {} closeHist(); render(); ta.focus(); });
     render();
   }
   window.Assistant = { mount };

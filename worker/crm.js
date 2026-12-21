@@ -28,6 +28,7 @@ import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
+import { handleAgents, agentNotifications } from "./agents.js";
 import { permsFor, crmPermFor, jobOfPath, PERMS } from "./perms.js";
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
@@ -211,6 +212,7 @@ export async function handleCrm(request, env, ctx) {
     let m;
 
     { const tr = await handleTasks(request, env, user, path, method, url, ctx); if (tr) return tr; }
+    { const ar = path.startsWith("/agents") && (office() || (await handleAgents(request, env, user, path, method, { boardData }, ctx))); if (ar) return ar; }
     if (path === "/meta" && method === "GET") return meta(env, user);
     if (path === "/home" && method === "GET") return home(env, user);
     if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats, propertyLookup });
@@ -1910,6 +1912,7 @@ async function notifications(env, user) {
     items.push({ kind: "inspection", at: m.created_at, title: `Inspection message from ${m.user_name || "inspector"}`, body: short(`${m.address || ""}: ${m.body || ""}`), href: `/permits/#/p/${m.permit_id}?chat=${m.inspection_id}` });
   if (isAdmin(user)) for (const g of await q(env.CRM_DB, `SELECT id, user_name, area, body, created_at FROM crm_suggestions WHERE created_at >= ? ORDER BY created_at DESC LIMIT 10`, since))
     items.push({ kind: "suggestion", at: g.created_at, title: `Suggestion from ${g.user_name || "someone"}`, body: short(g.body), href: "/portal/#suggestions" });
+  if (can(user, "assistant")) items.push(...(await agentNotifications(env, since)));
   try { items.push(...(await dueTaskNotifications(env, user))); } catch (e) { console.log("task notifs", String(e)); }
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const list = items.slice(0, 40).map((n) => ({ ...n, new: String(n.at) > seen }));
@@ -3528,7 +3531,7 @@ async function addExtraSandLine(env, user, jobId, rec) {
 }
 
 /* ---- truck board: scheduled pit runs & pump-outs, and what's been done ---- */
-async function boardData(env) {
+export async function boardData(env) {
   const today = nyNowString().slice(0, 10), weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const up = `v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00'`;
   const nextVisit = `(SELECT MIN(start_at) FROM crm_visits v WHERE ${up})`;

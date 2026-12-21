@@ -2,6 +2,7 @@
 // looks properties up (Florida parcel records / county appraiser, and the web: Zillow, appraiser sites,
 // GIS maps) and drafts texts and emails. Changes only happen through confirm cards.
 import { json, bad, readJson } from "./permits.js";
+import { agentPersona, proposeForAgent } from "./agents.js";
 
 const MODELS = ["claude-sonnet-5-5", "claude-sonnet-4-5"];
 const API = "https://api.anthropic.com/v1/messages";
@@ -23,7 +24,7 @@ const BLOCKED_SQL = /\b(password|pass_hash|token|doc_token|session|reset_tokens|
 const WRITE_SQL = /\b(insert|update|delete|drop|alter|create|replace|attach|detach|pragma|vacuum|reindex|begin|commit|rollback|savepoint)\b/i;
 
 const schemaCache = {};
-async function schemaText(db, key) {
+export async function schemaText(db, key) {
   if (schemaCache[key] && schemaCache[key].at > Date.now() - 10 * 60e3) return schemaCache[key].text;
   const rows = (await db.prepare("SELECT name, sql FROM sqlite_master WHERE type IN ('table', 'view') AND sql IS NOT NULL ORDER BY name").all()).results;
   const out = [];
@@ -41,7 +42,7 @@ async function schemaText(db, key) {
   return schemaCache[key].text;
 }
 
-async function runSelect(db, key, sql) {
+export async function runSelect(db, key, sql) {
   let q = String(sql || "").trim().replace(/;+\s*$/, "");
   if (!/^(select|with)\b/i.test(q)) return { error: "Only SELECT queries are allowed." };
   if (q.includes(";")) return { error: "One query at a time, no semicolons." };
@@ -72,7 +73,7 @@ const TOOLS = [
 /* ---------- changes: proposed here, done only when the person taps "Do it" on the card ---------- */
 const S = { type: "string" }, N = { type: "number" };
 const W = (name, description, props, required) => ({ name, description: description + " Nothing changes until the person taps Do it on the card.", input_schema: { type: "object", properties: props, required } });
-const WRITE_TOOLS = [
+export const WRITE_TOOLS = [
   W("add_note", "Add a note to a job's diary (copied to ServiceM8).", { job_no: N, text: S }, ["job_no", "text"]),
   W("update_job", "Change a job's status, description, work done, job address or PO number.", { job_no: N, status: { type: "string", enum: ["Quote", "Work Order", "Completed", "Unsuccessful"] }, description: S, work_done: S, site_address: S, po_number: S }, ["job_no"]),
   W("create_job", "Create a new job (an estimate) for an existing customer (customer_id) or a new customer (new_customer). Put all its line items in items so the whole estimate is confirmed on one card.", { customer_id: N, new_customer: { type: "object", properties: { name: S, mobile: S, phone: S, email: S, address: S } }, site_address: S, description: S, category: { type: "string", description: "Category name, optional" }, items: { type: "array", items: { type: "object", properties: { name: S, qty: N, price: { type: "number", description: "Unit price in dollars" } }, required: ["name", "qty", "price"] } } }, []),
@@ -93,7 +94,7 @@ const hm = (t) => { const [h, m] = String(t).split(":").map(Number); return `${h
 const day = (d) => new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" });
 const okD = (d) => /^\d{4}-\d{2}-\d{2}$/.test(d || ""), okT = (t) => /^\d{1,2}:\d{2}$/.test(t || "");
 
-async function proposeAction(env, name, x) {
+export async function proposeAction(env, name, x) {
   const db = env.CRM_DB;
   const job = async (no) => {
     const j = await db.prepare("SELECT j.id, j.job_no, j.status, j.description, j.site_address, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.job_no = ? AND j.active = 1").bind(+no).first();
@@ -216,7 +217,7 @@ Permit Progress database tables:
 ${permitSchema}`;
 }
 
-async function callClaude(env, body) {
+export async function callClaude(env, body) {
   let last;
   for (const model of [env.ASSISTANT_MODEL, ...MODELS].filter(Boolean)) {
     const res = await fetch(env.ANTHROPIC_URL || API, {
@@ -269,14 +270,18 @@ export async function officeAssistant(request, env, user, deps) {
   while (history.length && history[0].role !== "user") history.shift();
 
   const now = new Date().toLocaleString("en-US", { timeZone: "America/New_York", weekday: "long", year: "numeric", month: "long", day: "numeric", hour: "numeric", minute: "2-digit" });
-  const system = systemPrompt(user, await schemaText(env.CRM_DB, "crm"), await schemaText(env.DB, "permits"), now);
+  // Chatting with one of the office agents (worker/agents.js) instead of the general assistant.
+  const persona = b.agent ? await agentPersona(env, String(b.agent)) : null;
+  if (b.agent && !persona) return bad("There's no such agent.", 404);
+  const system = systemPrompt(user, await schemaText(env.CRM_DB, "crm"), await schemaText(env.DB, "permits"), now) + (persona ? persona.text : "");
+  const changeTools = persona ? [...WRITE_TOOLS, ...persona.tools] : WRITE_TOOLS;
   const messages = [...history];
   const used = [], actions = [];
   const said = []; // text Claude wrote alongside its lookups, kept in case the last turn comes back empty
   let nudged = false, web = env.ASSISTANT_WEB !== "0", webNote = "";
   for (let round = 0; round < MAX_ROUNDS; round++) {
     let out;
-    try { out = await callClaude(env, { max_tokens: 6000, system, tools: [...TOOLS, ...WRITE_TOOLS, ...(web ? WEB_TOOLS : [])], messages }); }
+    try { out = await callClaude(env, { max_tokens: 6000, system, tools: [...TOOLS, ...changeTools, ...(web ? WEB_TOOLS : [])], messages }); }
     catch (e) {
       // Web search has to be turned on for the Anthropic organization; carry on without it rather than fail.
       if (web && e.webTools) { web = false; webNote = "\n\n_(Web lookups are off for this Anthropic account: turn web search back on in the Claude Console under Settings → Capabilities.)_"; round--; continue; }
@@ -328,8 +333,8 @@ export async function officeAssistant(request, env, user, deps) {
           r = { ...rest, map_point: point ? { lng: point[0], lat: point[1] } : null, lot_acres: p.lot_sqft ? Math.round((p.lot_sqft / 43560) * 100) / 100 : null,
             buildings: Array.isArray(buildings) ? buildings.length : null };
         }
-        else if (WRITE_TOOLS.some((t) => t.name === c.name)) {
-          try { const a = await proposeAction(env, c.name, c.input || {}); a.id = "a" + (actions.length + 1); actions.push(a); r = { queued: true, card: a.id, shows: a.title + (a.detail ? " — " + a.detail : ""), note: "Waiting for the person to tap Do it. Not done yet." }; }
+        else if (changeTools.some((t) => t.name === c.name)) {
+          try { const a = await (persona ? proposeForAgent : proposeAction)(env, c.name, c.input || {}); if (persona && a.sends && a.body && a.body.body) a.detail += "\n" + a.body.body; a.id = "a" + (actions.length + 1); actions.push(a); r = { queued: true, card: a.id, shows: a.title + (a.detail ? " — " + a.detail : ""), note: "Waiting for the person to tap Do it. Not done yet." }; }
           catch (e) { r = { error: e.message }; }
         } else r = { error: "Unknown tool." };
       } catch (e) { r = { error: String(e.message || e).slice(0, 300) }; }

@@ -220,6 +220,7 @@
         <a class="kpi ${inv.ready ? "warn" : ""}" href="#/invoicing?view=ready"><b>${inv.ready}</b><span>Ready to invoice</span></a>
         <a class="kpi" href="#/invoicing?view=unpaid"><b>${money(inv.owed).replace(/\.00$/, "")}</b><span>Owed (${inv.unpaid} unpaid)</span></a>
       </div>
+      <div id="agentstrip"></div>
       <div id="assistant"></div>
       <div class="cols"><div>
         <div class="card"><h3>Today's schedule <span class="count">${d.today_visits.length}</span><a class="btn small ghost act" href="#/dispatch">Dispatch board</a></h3>
@@ -245,6 +246,7 @@
       <button class="btn primary fab" data-new>${I.plus} New job</button>`);
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
     if (window.Assistant) Assistant.mount(document.getElementById("assistant"), { api });
+    if (window.Agents && can("assistant")) Agents.homeCard(document.getElementById("agentstrip"), api);
   }
 
   /* ---------- my jobs (installers / techs) ---------- */
@@ -3016,6 +3018,7 @@
   function showMore() {
     $app.innerHTML = shell("more", `<div class="pagehead"><h1>More</h1></div>
       <div class="card more">
+        ${isOffice() && can("assistant") ? `<a class="row" href="#/agents"><span>Agents<br><small>Collections, bookkeeper, operations, CSR, office admin and accountant</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
         ${isOffice() && can("texts") ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
@@ -3152,6 +3155,8 @@
       if ((m = p.match(/^\/form\/(\d+)$/)) && can("settings")) return await showFormSetup(+m[1]);
       if (p === "/collections" && can("payments")) return await showCollections();
       if (!isOffice()) { location.hash = "#/"; return; }
+      if (p === "/agents" && can("assistant")) { $app.innerHTML = shell("more", loading()); return await Agents.showList({ app: $app, shell, api, toast }); }
+      if ((m = p.match(/^\/agents\/([a-z]+)$/)) && can("assistant")) { $app.innerHTML = shell("more", loading()); return await Agents.showOne(m[1], { app: $app, shell, api, toast, sheet, staff: S.meta.staff.filter((s) => s.active) }); }
       if (p === "/jobs") return await showJobs(params);
       if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/payments" && isAdmin()) return await showPayments(params);
@@ -3177,7 +3182,7 @@
     } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
   /* ---------- notifications bell ---------- */
-  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit", task: "check", reminder: "bell" };
+  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit", task: "check", reminder: "bell", agent: "chart" };
   const nAgo = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"), m = Math.round((Date.now() - d) / 60000); if (isNaN(m)) return ""; if (m < 60) return `${Math.max(1, m)} min ago`; if (m < 1440) return `${Math.round(m / 60)} hr ago`; return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
   function paintBell() {
     const n = (S.notif && S.notif.count) || 0;
