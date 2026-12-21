@@ -212,7 +212,7 @@ export async function handleCrm(request, env, ctx) {
     { const tr = await handleTasks(request, env, user, path, method, url, ctx); if (tr) return tr; }
     if (path === "/meta" && method === "GET") return meta(env, user);
     if (path === "/home" && method === "GET") return home(env, user);
-    if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats });
+    if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats, propertyLookup });
     if (path === "/assistant/chats" && method === "GET") return office() || listChats(env, user);
     if (path === "/assistant/chats" && method === "POST") return office() || saveChat(request, env, user);
     if ((m = path.match(/^\/assistant\/chats\/(\d+)$/))) {
