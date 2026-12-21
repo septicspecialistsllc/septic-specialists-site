@@ -1362,14 +1362,24 @@
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
-        ${b.payments.map((p) => `<tr data-pay="${p.id}" class="click"><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.note ? " · " + esc(p.note) : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
+        ${b.payments.map((p) => `<tr data-pay="${p.id}" class="click"><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
       <div class="invbtns">
         <button class="btn small ghost" data-send="quote">Email quote</button>
         <button class="btn small primary" data-send="invoice">Email invoice</button>
+        ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>Card / bank payment</button>` : ""}
         <button class="btn small ghost" data-pay-add>Record payment</button>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
-      </div></div>`;
+      </div>${qboOn() && j.status !== "Quote" ? qboLine(b.qbo, t) : ""}</div>`;
+  }
+  const qboOn = () => !!(S.meta.qbo && S.meta.qbo.connected);
+  function qboLine(q, t) {
+    q = q || {};
+    const st = q.error ? `<span style="color:#B4382B">⚠ ${esc(q.error)}</span>`
+      : q.invoice_id ? (q.stale ? `In QuickBooks, but the total changed since` : `✓ In QuickBooks${q.synced_at ? ` · ${esc(when(q.synced_at))}` : ""}`)
+      : `Not in QuickBooks yet${S.meta.qbo.auto ? " (goes over when the invoice is emailed)" : ""}`;
+    return `<div class="mini" style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>QuickBooks:</b> <span>${st}</span>
+      ${t.total > 0 ? `<button class="btn small ghost" data-qbo>${q.invoice_id && !q.stale && !q.error ? "Send again" : "Send to QuickBooks"}</button>` : ""}</div>`;
   }
   function itemSheet(j, item, done) {
     const it = item || { qty: 1 };
@@ -1418,6 +1428,15 @@
       sheet("Remove payment?", `<p>${money(p.amount)} · ${esc(p.method || "")} · ${esc(p.paid_at)}${p.recorded_by ? ` · recorded by ${esc(p.recorded_by)}` : ""}</p>`, {
         submitLabel: "Remove payment", danger: true, submit: async () => { await api(`/payments/${p.id}`, { method: "DELETE" }); reload(); } });
     }));
+    const pl = card.querySelector("[data-paylink]");
+    if (pl) pl.addEventListener("click", () => payLinkSheet(j, d));
+    const qb = card.querySelector("[data-qbo]");
+    if (qb) qb.addEventListener("click", async () => {
+      qb.disabled = true; qb.textContent = "Sending…";
+      try { const r = await api(`/jobs/${j.id}/qbo`, { method: "POST" }); toast(`Sent to QuickBooks${r.payments ? ` with ${r.payments} payment${r.payments === 1 ? "" : "s"}` : ""}`); }
+      catch (e) { toast(e.message, 7000); }
+      reload();
+    });
     card.querySelector("[data-pay-add]").addEventListener("click", () => sheet("Record payment", `
       <div class="grid2"><div><label class="f">Amount</label><input class="i" name="amount" inputmode="decimal" value="${b.totals.balance > 0 ? b.totals.balance.toFixed(2) : ""}" required></div>
         <div><label class="f">Date</label><input class="i" type="date" name="paid_at" value="${esc(today())}"></div></div>
@@ -1436,6 +1455,110 @@
           <a href="/api/crm/jobs/${j.id}/doc?type=${type}" target="_blank" rel="noopener">Preview</a></p>`, {
         submitLabel: "Send", submit: async (f) => { await api(`/jobs/${j.id}/send`, { method: "POST", body: { type, to: f.to, message: f.message, copy_me: !!f.copy_me } }); toast(`${type === "quote" ? "Quote" : "Invoice"} sent`); reload(); } });
     }));
+  }
+
+  /* ---------- take a card / bank payment (Stripe) ---------- */
+  async function payLinkSheet(j, d) {
+    let r;
+    try { r = await api(`/jobs/${j.id}/paylink`, { method: "POST" }); } catch (e) { toast(e.message, 6000); return; }
+    const phones = (d.contacts || []).filter((c) => c.mobile || c.phone).map((c) => ({ value: c.mobile || c.phone, label: `${[c.first, c.last].filter(Boolean).join(" ") || c.type} · ${c.mobile || c.phone}` }));
+    const msg = `Hi, this is Septic Specialists. Here's a secure link to pay ${money(r.balance)} for job #${j.job_no} by card or bank transfer: ${r.url}`;
+    sheet(`Payment for job #${j.job_no}`, `
+      <p style="margin-top:0">Balance: <b>${money(r.balance)}</b>. The link always charges what's still owed when it's opened, and the payment is recorded on the job by itself${qboOn() && S.meta.qbo.auto ? " and sent to QuickBooks" : ""}.</p>
+      <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener" style="display:block;text-align:center;margin:12px 0">Take the payment now</a>
+      <p class="mini" style="margin-top:-4px">Opens the secure Stripe page: type in the card the customer gives you, or hand them the phone.</p>
+      <label class="f">Or send the customer this link</label>
+      <div style="display:flex;gap:8px"><input class="i" readonly value="${esc(r.url)}" data-url><button type="button" class="btn ghost" data-copy>Copy</button></div>
+      ${phones.length ? `<label class="f">Text it to</label><select class="i" data-to>${opts(phones, phones[0].value)}</select>
+        <textarea class="i" data-msg style="margin-top:6px">${esc(msg)}</textarea>
+        <button type="button" class="btn ghost" data-text style="margin-top:8px">${S.meta.sms_enabled ? "Send text" : "Open in Messages"}</button>` : ""}
+      <p class="mini">Emailing the invoice also gives them a "Pay online" button.</p>`, {
+      onOpen: (form, close) => {
+        form.querySelector("[data-copy]").addEventListener("click", async () => {
+          const inp = form.querySelector("[data-url]");
+          try { await navigator.clipboard.writeText(inp.value); } catch { inp.select(); document.execCommand("copy"); }
+          toast("Link copied");
+        });
+        const tb = form.querySelector("[data-text]");
+        if (tb) tb.addEventListener("click", async () => {
+          const to = form.querySelector("[data-to]").value, body = form.querySelector("[data-msg]").value;
+          try {
+            if (S.meta.sms_enabled) { await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body } }); toast("Text sent"); }
+            else { await api(`/jobs/${j.id}/sms`, { method: "POST", body: { to, body, via_phone: true } }); location.href = `sms:${to.replace(/[^\d+]/g, "")}?&body=${encodeURIComponent(body)}`; }
+            close();
+          } catch (e) { toast(e.message, 6000); }
+        });
+      },
+    });
+  }
+
+  /* ---------- More → Payments & QuickBooks (admin) ---------- */
+  async function showPayments(params) {
+    $app.innerHTML = shell("more", loading());
+    const d = await api("/payments/setup");
+    const s = d.stripe, q = d.qbo, cfg = q.cfg || {};
+    const flag = params.get("qbo");
+    const on = (x) => `<span class="pill st-completed">${x}</span>`, off = (x) => `<span class="pill st-unsuccessful">${x}</span>`;
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Payments &amp; QuickBooks</h1></div>
+      ${flag === "connected" ? `<div class="card" style="border-color:var(--lime)"><b>QuickBooks is connected.</b> Pick the product/service below, then turn on "Send automatically".</div>` : ""}
+      ${flag === "error" ? `<div class="err">QuickBooks didn't connect: ${esc(params.get("msg") || "unknown error")}</div>` : ""}
+      <div class="card"><h3>Online payments (Stripe)</h3>
+        <p>${s.on ? on(s.test ? "Connected · TEST mode" : "Connected") : off("Not connected")} ${s.on && !s.webhook ? off("Webhook secret missing – payments won't be recorded") : ""}</p>
+        <p class="mini">Customers get a <b>Pay online</b> button on emailed invoices, and the office can take a card or text a pay link from any job (<b>Card / bank payment</b>). Payments are recorded on the job automatically.</p>
+        ${s.on && s.webhook ? "" : `<ol class="mini" style="padding-left:18px;line-height:1.6">
+          <li>Stripe → Developers → API keys → copy the <b>Secret key</b> (sk_live_…) into the Cloudflare secret <code>STRIPE_SECRET_KEY</code>.</li>
+          <li>Stripe → Developers → Webhooks → Add endpoint: <code>${esc(s.webhook_url)}</code>, events <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code>, <code>charge.refunded</code>.</li>
+          <li>Copy that endpoint's <b>Signing secret</b> (whsec_…) into the Cloudflare secret <code>STRIPE_WEBHOOK_SECRET</code>.</li>
+          <li>For bank (ACH) payments: Stripe → Settings → Payment methods → turn on <b>ACH Direct Debit</b>.</li></ol>`}
+        <p class="mini">Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste keys in chat.</p></div>
+      <div class="card"><h3>QuickBooks Online</h3>
+        ${!q.keys ? `<p>${off("Not set up")}</p><ol class="mini" style="padding-left:18px;line-height:1.6">
+            <li>Sign in at <b>developer.intuit.com</b> with the QuickBooks admin login → Dashboard → <b>Create an app</b> → QuickBooks Online and Payments → scope <b>Accounting</b>.</li>
+            <li>In the app's <b>Production</b> settings → Redirect URIs, add <code>${esc(q.redirect_uri)}</code>. (Intuit asks a few compliance questions before production keys show.)</li>
+            <li>Copy the Production <b>Client ID</b> and <b>Client Secret</b> into the Cloudflare secrets <code>QBO_CLIENT_ID</code> and <code>QBO_CLIENT_SECRET</code>, then come back here.</li></ol>`
+        : !q.connected ? `<p>${off("Not connected")}${q.sandbox ? " (sandbox)" : ""}</p><a class="btn primary" href="/api/crm/qbo/connect">Connect to QuickBooks</a>
+            <p class="mini">Redirect URI in the Intuit app must be <code>${esc(q.redirect_uri)}</code>.</p>`
+        : `<p>${on("Connected")} <b>${esc(q.company || "")}</b>${q.sandbox ? " (sandbox)" : ""} <span class="mini">· by ${esc(q.connected_by || "")} ${esc(when(q.connected_at || ""))}</span></p>
+          <form id="qcfg">
+            <label class="f">Product/service for invoice lines</label>
+            <div style="display:flex;gap:8px;flex-wrap:wrap"><select class="i" name="item_id" style="max-width:360px" data-items><option value="${esc(cfg.item_id || "")}">${esc(cfg.item_name || "Loading…")}</option></select></div>
+            <p class="mini">Lines whose name matches a QuickBooks product/service exactly use that one; everything else uses this. The line's description, qty and price come across as-is.</p>
+            <label class="f">Send invoices dated on or after</label><input class="i" type="date" name="start" value="${esc(cfg.start || "")}" style="max-width:200px">
+            <p class="mini">Older invoices and their payments stay out, so nothing already in QuickBooks gets doubled.</p>
+            <label class="check"><input type="checkbox" name="auto" ${cfg.auto ? "checked" : ""}> Send automatically: an invoice goes over when it's emailed, payments when they're recorded (including online ones), and changes follow</label>
+            <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn primary">Save</button>
+              <button type="button" class="btn ghost" data-sync>Send what's waiting now (${q.waiting_invoices} invoice${q.waiting_invoices === 1 ? "" : "s"}, ${q.waiting_payments} payment${q.waiting_payments === 1 ? "" : "s"})</button>
+              <button type="button" class="btn ghost danger" data-disc>Disconnect</button></div>
+          </form>
+          <p class="mini" style="margin-top:10px">⚠ If ServiceM8's own QuickBooks add-on is also on, every invoice and payment would land in QuickBooks twice. Turn that off in ServiceM8 (Settings → Add-ons) before turning on "Send automatically" here.</p>
+          <p class="mini">Payments go to <b>Undeposited Funds</b>, same as Receive payment in QuickBooks. Stripe pays out in batches minus its fee; match those with Bank deposit and record the fee there.</p>`}
+      </div>
+      ${d.log.length ? `<div class="card"><h3>QuickBooks activity${q.errors ? ` <span class="pill st-unsuccessful">${q.errors} need attention</span>` : ""}</h3>
+        <table class="t">${d.log.map((l) => `<tr><td class="mini" style="white-space:nowrap">${esc(when(l.at))}</td><td>${l.job_no ? `<a href="#/job/${l.job_id}">#${esc(l.job_no)}</a>` : ""}</td>
+          <td class="mini" style="${l.ok ? "" : "color:#B4382B"}">${l.ok ? "" : "⚠ "}${esc(l.message)}</td></tr>`).join("")}</table></div>` : ""}`);
+    const f = document.getElementById("qcfg");
+    if (!f) return;
+    api("/qbo/items").then((r) => {
+      const sel = f.querySelector("[data-items]");
+      sel.innerHTML = opts(r.items.map((i) => ({ value: i.id, label: `${i.name} (${i.type})` })), cfg.item_id || "", "Pick one…");
+    }).catch((e) => { f.querySelector("[data-items]").innerHTML = `<option value="">${esc(e.message)}</option>`; });
+    f.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const sel = f.querySelector("[data-items]");
+      const fd = Object.fromEntries(new FormData(f));
+      try {
+        await api("/qbo/settings", { method: "PUT", body: { item_id: fd.item_id || null, item_name: sel.selectedOptions[0] ? sel.selectedOptions[0].textContent.replace(/ \(\w+\)$/, "") : "", start: fd.start, auto: !!fd.auto } });
+        await loadMeta(); toast("Saved");
+      } catch (err) { toast(err.message, 6000); }
+    });
+    f.querySelector("[data-sync]").addEventListener("click", async (e) => {
+      e.target.disabled = true; e.target.textContent = "Sending…";
+      try { const r = await api("/qbo/sync", { method: "POST" }); toast(r.skipped ? "Set a start date first." : `Sent ${r.invoices} invoice(s) and ${r.payments} payment(s)${r.failed ? ` · ${r.failed} failed (see below)` : ""}`, 6000); }
+      catch (err) { toast(err.message, 6000); }
+      showPayments(new URLSearchParams());
+    });
+    f.querySelector("[data-disc]").addEventListener("click", () => sheet("Disconnect QuickBooks?", `<p>Nothing more goes to QuickBooks until you connect again. What's already there stays.</p>`, {
+      submitLabel: "Disconnect", danger: true, submit: async () => { await api("/qbo/disconnect", { method: "POST" }); await loadMeta(); showPayments(new URLSearchParams()); } }));
   }
 
   /* ---------- invoicing ---------- */
@@ -2271,6 +2394,7 @@
         ${isOffice() ? `<a class="row" href="#/suppliers"><span>Suppliers<br><small>Sand pits and dump stations for truck receipts · materials and trucks</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for quotes and invoices</small></span>›</a>` : ""}
+        ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/wording"><span>Quote & invoice wording<br><small>The note printed at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         <a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>
@@ -2396,6 +2520,7 @@
       if (p === "/suppliers" && isOffice()) return await showSuppliers();
       if ((m = p.match(/^\/form\/(\d+)$/))) return await showFormSetup(+m[1]);
       if (p === "/texting" && isAdmin()) return showTexting();
+      if (p === "/payments" && isAdmin()) return await showPayments(params);
       if (p === "/applicant" && isAdmin()) return showApplicant();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);

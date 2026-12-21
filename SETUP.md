@@ -267,8 +267,33 @@ Real two-way texting from the company number. Until it's connected, the Text but
 2. `npx wrangler r2 bucket create crm-files`.
 3. Deploy, open `/crm/`, log in as an admin, More → ServiceM8 → Start import.
 
+### Online payments (Stripe) and QuickBooks Online
+
+Set up and checked under **More → Payments & QuickBooks** (admins). Code: `worker/payments.js`. Table changes: `crm-db/012-payments.sql`.
+
+- **Customers pay online**: an emailed invoice's button becomes "View & pay your invoice", and the invoice page shows **Pay $… online**
+  (Stripe Checkout: card, plus bank/ACH if it's turned on in Stripe). It always charges what's still owed.
+- **Office**: on a job, **Card / bank payment** → *Take the payment now* (type in the card) or copy / text the pay link.
+- When Stripe confirms the payment (`/api/crm/public/stripe/webhook`), it's recorded on the job (method Card or ACH, card brand and last 4 in the note),
+  added to the diary, sent to ServiceM8 while side by side, emailed to the office (`PAYMENTS_NOTIFY_TO`, else `LEAD_EMAIL_TO`), and sent to QuickBooks.
+  Stripe emails the customer a receipt. Bank payments are recorded when they clear (about 4 business days); a failed one is noted on the job.
+  Refunds are done in Stripe; the job gets a note to adjust the payment.
+- Cloudflare secrets: `STRIPE_SECRET_KEY` (sk_live_…), `STRIPE_WEBHOOK_SECRET` (whsec_… from the webhook endpoint
+  `https://septicspecialistsllc.com/api/crm/public/stripe/webhook` with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+  `checkout.session.async_payment_failed`, `charge.refunded`).
+
+**QuickBooks Online**
+- Make an app at developer.intuit.com (Accounting scope), add the redirect URI `https://septicspecialistsllc.com/api/crm/public/qbo/callback`,
+  put its Production keys in the secrets `QBO_CLIENT_ID` and `QBO_CLIENT_SECRET` (`QBO_SANDBOX=1` to try a sandbox company), then **Connect to QuickBooks**.
+- Pick the product/service for invoice lines (lines named exactly like a QuickBooks product/service use that one), a start date, and **Send automatically**.
+- Then: an invoice goes to QuickBooks when it's emailed (customer found by name or created; invoice # = job #), is updated when its lines change,
+  and every payment recorded in the CRM (online, check, cash…) becomes a QuickBooks payment against it, in Undeposited Funds. Removing a payment removes it there.
+  Anything missed is retried hourly; **Send what's waiting now** does it on demand, and each job shows its QuickBooks status with a **Send to QuickBooks** button.
+- Sales tax: the CRM's tax amount is sent as the invoice tax. If QuickBooks' automatic sales tax won't accept that, QuickBooks works it out and the job is flagged if the totals differ.
+- **Turn off ServiceM8's own QuickBooks add-on before turning on "Send automatically"**, or invoices and payments land in QuickBooks twice.
+
 ### Still to come
-Online card payments, the field forms (ATU report, closeout, install checklist), text/email templates and automatic
+The field forms (ATU report, closeout, install checklist), text/email templates and automatic
 follow-ups, then the Google Play / App Store builds.
 
 ## Starting a permit from a job (county records + site plan)

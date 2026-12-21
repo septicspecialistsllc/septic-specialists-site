@@ -6,6 +6,7 @@
  *   /api/permits/*  – Permit Progress app (worker/permits.js; app files in /permits)
  *   /api/inventory/* – Inventory app (worker/inventory.js; app files in /inventory)
  *   /api/crm/*      – CRM that replaces ServiceM8 (worker/crm.js; app files in /crm)
+ *                     online payments (Stripe) + QuickBooks Online sync live in worker/payments.js
  *   everything else – the static website files
  *
  * Secrets (Cloudflare dashboard → Workers → septic-specialists-site → Settings → Variables and Secrets):
@@ -20,6 +21,7 @@
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { handleCrm, syncChanges } from "./crm.js";
+import { qboSyncPending } from "./payments.js";
 import { handleStaff, gate as staffGate } from "./staff.js";
 import { handleFleet } from "./fleet.js";
 
@@ -63,6 +65,8 @@ export default {
     // Hourly: pull anything changed in ServiceM8 into the CRM (only while running side by side).
     if (event.cron === "15 * * * *") {
       ctx.waitUntil(syncChanges(env).then((r) => console.log("crm sync", JSON.stringify(r))).catch((e) => console.log("crm sync error", String(e))));
+      // QuickBooks catch-up: anything invoiced/paid that didn't make it over (only when "send automatically" is on).
+      if (env.CRM_DB) ctx.waitUntil(qboSyncPending(env).then((r) => console.log("qbo sync", JSON.stringify(r))).catch((e) => console.log("qbo sync error", String(e))));
       return;
     }
     const { h } = nyNow();

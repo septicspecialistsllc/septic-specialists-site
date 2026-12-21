@@ -27,12 +27,16 @@ import {
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant } from "./assistant.js";
+import {
+  stripeOn, publicPay, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
+  qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
+} from "./payments.js";
 
 const TZ = "America/New_York";
 const STATUSES = ["Quote", "Work Order", "Completed", "Unsuccessful"];
 const MAX_FILE = 50 * 1024 * 1024;
 const PAY_METHODS = ["Card", "Check", "Cash", "ACH / Bank transfer", "Financing", "Other"];
-const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 980-0493", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
+export const COMPANY = { name: "Septic Specialists LLC", phone: "(904) 980-0493", email: "info@septicspecialistsllc.com", web: "septicspecialistsllc.com" };
 const PALETTE = ["#2E5A12", "#2F7FA8", "#A86A00", "#B4382B", "#6B4FA0", "#0E8A7A", "#C2551E", "#5A6652", "#8A6A3F", "#3D6FD1", "#9A3D7A", "#4D8B1F", "#1F6E5A", "#7A5C00", "#B0476A"];
 // Import order matters: later resources look up earlier ones by ServiceM8 uuid.
 const RESOURCES = ["staff", "category", "badge", "queue", "jobtemplate", "taxrate", "material", "company", "companycontact", "job", "jobcontact", "jobactivity", "jobmaterial", "jobpayment", "note", "attachment", "sms", "email"];
@@ -71,17 +75,17 @@ function nyToUtc(s) {
 }
 const utcNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
 
-function nyNowString() {
+export function nyNowString() {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" })
     .formatToParts(new Date()).map((x) => [x.type, x.value]));
   return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}:${p.second}`;
 }
 
-async function getSetting(env, key, dflt = null) {
+export async function getSetting(env, key, dflt = null) {
   const r = await env.CRM_DB.prepare("SELECT value FROM crm_settings WHERE key = ?").bind(key).first();
   return r ? r.value : dflt;
 }
-async function setSetting(env, key, value) {
+export async function setSetting(env, key, value) {
   await env.CRM_DB.prepare("INSERT INTO crm_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").bind(key, value === null ? null : String(value)).run();
 }
 const syncOn = async (env) => !!env.SERVICEM8_API_KEY && (await getSetting(env, "mode", "sync")) === "sync";
@@ -120,7 +124,7 @@ export async function handleCrm(request, env, ctx) {
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/crm/, "") || "/";
   const method = request.method;
-  if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && !sameOrigin(request)) return bad("Forbidden", 403);
+  if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && path !== "/public/stripe/webhook" && !sameOrigin(request)) return bad("Forbidden", 403);
 
   try {
     // Customer-facing quote / invoice link (no login; the token is random per job).
@@ -128,6 +132,10 @@ export async function handleCrm(request, env, ctx) {
     if ((pm = path.match(/^\/public\/doc\/([0-9a-f]{64})$/)) && method === "GET") return publicDoc(env, pm[1], url);
     if (path === "/public/twilio/sms" && method === "POST") return twilioInbound(request, env, ctx);
     if (path === "/public/twilio/status" && method === "POST") return twilioStatus(request, env);
+    // Online payments (Stripe) and the QuickBooks sign-in return (checked by its one-time state value).
+    if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})$/)) && method === "GET") return publicPay(env, pm[1], url);
+    if (path === "/public/stripe/webhook" && method === "POST") return stripeWebhook(request, env, ctx);
+    if (path === "/public/qbo/callback" && method === "GET") return qboCallback(env, url);
 
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
@@ -199,15 +207,23 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/permit$/)) && method === "POST") return office() || linkPermit(request, env, user, +m[1]);
 
     if (path === "/invoicing" && method === "GET") return office() || invoicing(env, url);
-    if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1], ctx);
     if ((m = path.match(/^\/items\/(\d+)$/))) {
-      if (method === "PATCH") return office() || saveItem(request, env, user, +m[1], null);
-      if (method === "DELETE") return office() || deleteItem(env, user, +m[1]);
+      if (method === "PATCH") return office() || saveItem(request, env, user, +m[1], null, ctx);
+      if (method === "DELETE") return office() || deleteItem(env, user, +m[1], ctx);
     }
-    if ((m = path.match(/^\/jobs\/(\d+)\/payments$/)) && method === "POST") return office() || addPayment(request, env, user, +m[1]);
-    if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/payments$/)) && method === "POST") return office() || addPayment(request, env, user, +m[1], ctx);
+    if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1], ctx);
+    if ((m = path.match(/^\/jobs\/(\d+)\/paylink$/)) && method === "POST") return office() || payLink(env, +m[1], url, ensureToken);
+    if ((m = path.match(/^\/jobs\/(\d+)\/qbo$/)) && method === "POST") return office() || qboSyncJob(env, +m[1]);
+    if (path === "/payments/setup" && method === "GET") return admin() || paymentsSetup(env, url);
+    if (path === "/qbo/connect" && method === "GET") return admin() || qboConnect(env, user, url);
+    if (path === "/qbo/disconnect" && method === "POST") return admin() || qboDisconnect(env, user);
+    if (path === "/qbo/items" && method === "GET") return admin() || qboItems(env);
+    if (path === "/qbo/settings" && method === "PUT") return admin() || qboSaveSettings(request, env);
+    if (path === "/qbo/sync" && method === "POST") return admin() || json(await qboSyncPending(env, { manual: true }));
     if ((m = path.match(/^\/jobs\/(\d+)\/doc$/)) && method === "GET") return office() || jobDoc(env, +m[1], url);
-    if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url);
+    if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url, ctx);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
     if (path === "/property/directions" && method === "GET") return office() || directionsTo(env, url);
     if (path === "/signature" && method === "GET") return office() || getSignature(env);
@@ -281,6 +297,7 @@ async function meta(env, user) {
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
     sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null,
+    stripe_enabled: stripeOn(env), qbo: isOffice(user) ? await qboSummary(env) : null,
     unread_texts: isOffice(user) ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
 }
@@ -480,11 +497,12 @@ async function getJob(env, user, id) {
     const [items, payments] = await Promise.all([
       q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, i.cost, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
          FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
-      q("SELECT id, amount, method, note, paid_at, recorded_by FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
+      q("SELECT id, amount, method, note, paid_at, recorded_by, stripe_id IS NOT NULL AS online, qbo_id, qbo_error FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
     ]);
-    billing = { items, payments, totals: totalsOf(items, payments, job) };
+    billing = { items, payments, totals: totalsOf(items, payments, job),
+      qbo: { invoice_id: job.qbo_invoice_id || null, synced_at: job.qbo_synced_at || null, error: job.qbo_error || null, stale: !!job.qbo_invoice_id && Math.abs((job.qbo_synced_total || 0) - (job.total || 0)) > 0.005 } };
   } else {
-    for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token"]) delete job[k];
+    for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token", "qbo_invoice_id", "qbo_synced_total", "qbo_synced_at", "qbo_error"]) delete job[k];
   }
   const diary = await buildDiary(env, job, { notes, files, visits, office: isOffice(user) });
   let parcel = null;
@@ -678,7 +696,7 @@ async function saveJobContact(request, env, jobId, contactId) {
   return json({ ok: true, id: contactId, warnings });
 }
 
-async function systemNote(env, jobId, user, body) {
+export async function systemNote(env, jobId, user, body) {
   await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(jobId, body, user ? user.name : "System").run();
 }
 
@@ -1317,7 +1335,7 @@ function totalsOf(items, payments, job) {
   return { subtotal: r2(items.length ? subtotal : total), tax: r2(tax), total, paid: r2(paid), balance: r2(total - paid), from_items: items.length > 0 };
 }
 
-async function jobTotals(env, jobId) {
+export async function jobTotals(env, jobId) {
   const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
   const items = (await env.CRM_DB.prepare(
     `SELECT i.*, ifnull(t.rate, 0) AS tax_rate, t.name AS tax_name, m.item_number FROM crm_job_items i
@@ -1372,7 +1390,7 @@ async function itemSm8Body(env, job, v) {
   };
 }
 
-async function saveItem(request, env, user, itemId, jobId) {
+async function saveItem(request, env, user, itemId, jobId, ctx) {
   const b = await readJson(request);
   let old = null;
   if (itemId) {
@@ -1421,41 +1439,56 @@ async function saveItem(request, env, user, itemId, jobId) {
     if (r.uuid && !(old && old.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_job_items SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, id).run();
     if (r.warning) warnings.push(r.warning);
   }
+  qboAfterItemsChanged(env, ctx, jobId);
   return json({ ok: true, id, totals, warnings });
 }
 
-async function deleteItem(env, user, id) {
+async function deleteItem(env, user, id, ctx) {
   const it = await env.CRM_DB.prepare("SELECT * FROM crm_job_items WHERE id = ? AND active = 1").bind(id).first();
   if (!it) return bad("That line is gone.", 404);
   await env.CRM_DB.prepare("UPDATE crm_job_items SET active = 0 WHERE id = ?").bind(id).run();
   const totals = await recalc(env, it.job_id);
   const warnings = [];
   if (it.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobmaterial/${it.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  qboAfterItemsChanged(env, ctx, it.job_id);
   return json({ ok: true, totals, warnings });
 }
 
-async function addPayment(request, env, user, jobId) {
+async function addPayment(request, env, user, jobId, ctx) {
   const b = await readJson(request);
   const amount = numOrNull(b.amount);
   if (!amount || amount <= 0) return bad("Enter the amount paid.");
   const method = PAY_METHODS.includes(b.method) ? b.method : "Other";
   const paidAt = okDate(b.paid_at) ? b.paid_at : nyNowString().slice(0, 10);
-  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
-  if (!job) return bad("Job not found.", 404);
-  const r = await env.CRM_DB.prepare("INSERT INTO crm_payments (job_id, amount, method, note, paid_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)")
-    .bind(jobId, r2(amount), method, nn(b.note, 300), paidAt, user.name).run();
-  const totals = await recalc(env, jobId);
-  await systemNote(env, jobId, user, `Payment recorded: $${r2(amount).toFixed(2)} (${method})${totals.balance <= 0.005 ? " · paid in full" : ` · $${totals.balance.toFixed(2)} still owed`}`);
-  const warnings = [];
-  if (job.sm8_uuid) {
-    const p = await pushSM8(env, "POST", "jobpayment.json", { job_uuid: job.sm8_uuid, amount: String(r2(amount)), method, note: clean(b.note, 300), timestamp: paidAt + " 12:00:00" });
-    if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_payments SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, r.meta.last_row_id).run();
-    if (p.warning) warnings.push(p.warning);
-  }
-  return json({ ok: true, totals, warnings });
+  const r = await recordPayment(env, jobId, { amount, method, note: clean(b.note, 300), paidAt, by: user.name }, ctx);
+  if (r.error) return bad(r.error, 404);
+  return json({ ok: true, totals: r.totals, warnings: r.warnings });
 }
 
-async function deletePayment(env, user, id) {
+// One place that records a payment (office "Record payment" and Stripe): job totals, diary, ServiceM8, QuickBooks.
+export async function recordPayment(env, jobId, { amount, method, note, paidAt, by, stripeId }, ctx) {
+  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return { error: "Job not found." };
+  if (stripeId && await env.CRM_DB.prepare("SELECT id FROM crm_payments WHERE stripe_id = ?").bind(stripeId).first()) return { duplicate: true };
+  const r = stripeId
+    ? await env.CRM_DB.prepare("INSERT INTO crm_payments (job_id, amount, method, note, paid_at, recorded_by, stripe_id) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, r2(amount), method, nn(note, 300), paidAt, by, stripeId).run()
+    : await env.CRM_DB.prepare("INSERT INTO crm_payments (job_id, amount, method, note, paid_at, recorded_by) VALUES (?, ?, ?, ?, ?, ?)")
+      .bind(jobId, r2(amount), method, nn(note, 300), paidAt, by).run();
+  const payId = r.meta.last_row_id;
+  const totals = await recalc(env, jobId);
+  await systemNote(env, jobId, { name: by }, `Payment recorded: $${r2(amount).toFixed(2)} (${method})${stripeId ? " online by the customer" : ""}${totals.balance <= 0.005 ? " · paid in full" : ` · $${totals.balance.toFixed(2)} still owed`}`);
+  const warnings = [];
+  if (job.sm8_uuid) {
+    const p = await pushSM8(env, "POST", "jobpayment.json", { job_uuid: job.sm8_uuid, amount: String(r2(amount)), method, note: clean(note, 300), timestamp: paidAt + " 12:00:00" });
+    if (p.uuid) await env.CRM_DB.prepare("UPDATE crm_payments SET sm8_uuid = ? WHERE id = ?").bind(p.uuid, payId).run();
+    if (p.warning) warnings.push(p.warning);
+  }
+  qboAfterPayment(env, ctx, payId);
+  return { ok: true, id: payId, totals, warnings };
+}
+
+async function deletePayment(env, user, id, ctx) {
   const p = await env.CRM_DB.prepare("SELECT * FROM crm_payments WHERE id = ? AND active = 1").bind(id).first();
   if (!p) return bad("That payment is gone.", 404);
   await env.CRM_DB.prepare("UPDATE crm_payments SET active = 0 WHERE id = ?").bind(id).run();
@@ -1463,6 +1496,8 @@ async function deletePayment(env, user, id) {
   await systemNote(env, p.job_id, user, `Payment removed: $${Number(p.amount).toFixed(2)} (${p.method || ""})`);
   const warnings = [];
   if (p.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobpayment/${p.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  qboAfterPaymentDeleted(env, ctx, p);
+  if (p.stripe_id) warnings.push("This was an online payment. Removing it here doesn't refund the customer – do refunds in Stripe.");
   return json({ ok: true, totals, warnings });
 }
 
@@ -1518,7 +1553,7 @@ async function saveMaterial(request, env, id) {
 const money = (n) => "$" + (Number(n) || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const prettyDate = (s) => (s ? new Date(s.slice(0, 10) + "T12:00:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }) : "");
 
-async function docData(env, jobId) {
+export async function docData(env, jobId) {
   const d = await jobTotals(env, jobId);
   if (!d.job) return null;
   const [customer, contacts] = await Promise.all([
@@ -1533,7 +1568,7 @@ async function docData(env, jobId) {
   return { ...d, customer, billing, terms };
 }
 
-function docHtml(d, type, origin, { forCustomer } = {}) {
+function docHtml(d, type, origin, { forCustomer, payUrl, justPaid } = {}) {
   const j = d.job, t = d.totals;
   const isQuote = type === "quote";
   const title = isQuote ? "Quote" : "Invoice";
@@ -1561,11 +1596,14 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 .desc{margin:0 0 16px;white-space:pre-wrap;color:#3d4a35}
 .bar{max-width:820px;margin:16px auto 0;display:flex;gap:10px;justify-content:flex-end;padding:0 4px}
 .bar button,.bar a{background:#1F3D0C;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;text-decoration:none;font-size:14px}
+.bar a.pay{background:#8DC63F;color:#1F3D0C}.paybox{margin-top:22px;text-align:center}.paybox a{display:inline-block;background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:14px 26px;border-radius:12px;text-decoration:none}
+.paybox .sm{margin-top:8px}.thanks{max-width:820px;margin:14px auto 0;background:#E7F4D6;border:1px solid #8DC63F;color:#1F3D0C;border-radius:10px;padding:12px 16px;font-weight:600}
 .paidstamp{display:inline-block;border:3px solid #2E5A12;color:#2E5A12;font-weight:800;padding:4px 12px;border-radius:8px;transform:rotate(-4deg);margin-left:12px;font-size:16px;vertical-align:middle}
-@media print{body{background:#fff}.page{box-shadow:none;margin:0;padding:0;max-width:none}.bar{display:none}}
+@media print{body{background:#fff}.page{box-shadow:none;margin:0;padding:0;max-width:none}.bar,.paybox,.thanks{display:none}}
 @media (max-width:600px){.page{padding:22px 18px;margin:0;border-radius:0}.meta{grid-template-columns:1fr 1fr}.tot{width:100%}.top img{height:52px}}
 </style></head><body>
-<div class="bar"><button onclick="window.print()">Print / Save as PDF</button></div>
+<div class="bar">${payUrl ? `<a class="pay" href="${esc(payUrl)}">Pay ${money(t.balance)} online</a>` : ""}<button onclick="window.print()">Print / Save as PDF</button></div>
+${justPaid ? `<div class="thanks">Thank you! Your payment is going through. You'll get a receipt by email, and this page shows it as paid once it's recorded (bank payments take a few business days).</div>` : ""}
 <div class="page">
 <div class="top"><img src="${esc(origin)}/logo-300.png" alt="${esc(COMPANY.name)}"><div class="co"><b>${esc(COMPANY.name)}</b><br>${esc(COMPANY.phone)}<br>${esc(COMPANY.email)}<br>${esc(COMPANY.web)}</div></div>
 <h1>${title} #${esc(j.job_no)}${!isQuote && t.total > 0 && t.balance <= 0.005 ? '<span class="paidstamp">PAID</span>' : ""}</h1>
@@ -1576,6 +1614,7 @@ ${isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQu
 <table><thead><tr><th>Description</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr></thead><tbody>${lines}</tbody></table>
 <table class="tot"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
 <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
+${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div></div>` : ""}
 <div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
 </div></body></html>`;
 }
@@ -1599,12 +1638,13 @@ async function publicDoc(env, token, url) {
   if (!j) return new Response("This link has expired. Please call (904) 980-0493.", { status: 404, headers: { "Content-Type": "text/plain" } });
   const d = await docData(env, j.id);
   const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
-  return new Response(docHtml(d, type, url.origin, { forCustomer: true }), {
+  const payUrl = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}` : null;
+  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, justPaid: url.searchParams.get("paid") === "1" }), {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" },
   });
 }
 
-async function sendDoc(request, env, user, jobId, url) {
+async function sendDoc(request, env, user, jobId, url, ctx) {
   const b = await readJson(request);
   const type = b.type === "quote" ? "quote" : "invoice";
   const d = await docData(env, jobId);
@@ -1621,8 +1661,9 @@ async function sendDoc(request, env, user, jobId, url) {
   const msg = clean(b.message, 3000) || (type === "quote"
     ? `Thanks for choosing Septic Specialists. Here's your quote for the work we discussed.`
     : `Thank you for your business. Here's your invoice for the work we completed.`);
-  const paras = [`Hi${name ? " " + name : ""},`, msg];
-  const btn = { href: link, label: type === "quote" ? "View your quote" : "View your invoice" };
+  const payOnline = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5;
+  const paras = [`Hi${name ? " " + name : ""},`, msg, ...(payOnline ? ["You can pay online by card or bank transfer from the invoice page."] : [])];
+  const btn = { href: link, label: type === "quote" ? "View your quote" : payOnline ? "View & pay your invoice" : "View your invoice" };
   const r = await sendMail(env, {
     to, cc: b.copy_me && validEmail(user.email) ? [user.email] : undefined, replyTo: COMPANY.email,
     subject: `${title} from Septic Specialists`, html: mailHtml(title, rows, paras, btn), text: mailText(title, rows, paras, btn),
@@ -1634,6 +1675,7 @@ async function sendDoc(request, env, user, jobId, url) {
   await logMessage(env, jobId, { channel: "email", to: to.join(", "), from: COMPANY.email, subject: `${title} from Septic Specialists`,
     body: `${paras.join("\n\n")}\n\n${btn.label}: ${link}`, sent_by: user.name, via: "crm" });
   await sm8DiaryNote(env, jobId, `${title} emailed from the CRM by ${user.name} to ${to.join(", ")} (${money(d.totals.total)})`);
+  if (type === "invoice") qboAfterInvoiceSent(env, ctx, jobId);
   return json({ ok: true, link });
 }
 
