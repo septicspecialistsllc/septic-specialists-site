@@ -23,6 +23,10 @@ const later = (ctx, p, label) => { const q = Promise.resolve(p).catch((e) => con
 /* ================================================================== Stripe */
 
 export const stripeOn = (env) => !!env.STRIPE_SECRET_KEY;
+// Locked API version so a Stripe-side default change can't alter behaviour; bump on purpose after testing.
+const STRIPE_VERSION = "2026-12-16.endive";
+// Tags our Checkout Sessions in the Stripe Dashboard so CRM invoice payments can be filtered and compared.
+const INTEGRATION_ID = "septic-crm-invoice-qkzmtrbw";
 
 function formBody(obj, prefix = "", out = new URLSearchParams()) {
   for (const [k, v] of Object.entries(obj)) {
@@ -37,7 +41,7 @@ function formBody(obj, prefix = "", out = new URLSearchParams()) {
 async function stripe(env, method, path, params) {
   const res = await fetch("https://api.stripe.com/v1/" + path, {
     method,
-    headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, ...(params ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
+    headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "Stripe-Version": STRIPE_VERSION, ...(params ? { "Content-Type": "application/x-www-form-urlencoded" } : {}) },
     body: params ? formBody(params).toString() : undefined,
   });
   const data = await res.json().catch(() => ({}));
@@ -60,6 +64,7 @@ export async function publicPay(env, token, url) {
   try {
     const s = await stripe(env, "POST", "checkout/sessions", {
       mode: "payment",
+      integration_identifier: INTEGRATION_ID,
       client_reference_id: String(d.job.id),
       customer_email: email,
       line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: Math.round(balance * 100),
@@ -278,7 +283,7 @@ export async function paymentsSetup(env, url) {
     `SELECT l.*, j.job_no FROM crm_qbo_log l LEFT JOIN crm_jobs j ON j.id = l.job_id ORDER BY l.id DESC LIMIT 60`).all().catch(() => ({ results: [] }))).results;
   const start = cfg.start || "9999-12-31";
   return json({
-    stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: String(env.STRIPE_SECRET_KEY || "").startsWith("sk_test"), webhook_url: `${url.origin}/api/crm/public/stripe/webhook` },
+    stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: /^(sk|rk)_test_/.test(String(env.STRIPE_SECRET_KEY || "")), webhook_url: `${url.origin}/api/crm/public/stripe/webhook` },
     qbo: { keys: qboKeys(env), sandbox: !!env.QBO_SANDBOX, connected: !!(t && t.realm_id), company: t && t.company, connected_at: t && t.connected_at, connected_by: t && t.connected_by,
       redirect_uri: redirectUri(url.origin), cfg,
       waiting_invoices: await q1(`SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND invoice_sent = 1 AND ifnull(total,0) > 0 AND ifnull(invoice_date, '') >= '${start}'

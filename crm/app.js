@@ -1817,7 +1817,7 @@
         <p>${s.on ? on(s.test ? "Connected · TEST mode" : "Connected") : off("Not connected")} ${s.on && !s.webhook ? off("Webhook secret missing – payments won't be recorded") : ""}</p>
         <p class="mini">Customers get a <b>Pay online</b> button on emailed invoices, and the office can take a card or text a pay link from any job (<b>Card / bank payment</b>). Payments are recorded on the job automatically.</p>
         ${s.on && s.webhook ? "" : `<ol class="mini" style="padding-left:18px;line-height:1.6">
-          <li>Stripe → Developers → API keys → copy the <b>Secret key</b> (sk_live_…) into the Cloudflare secret <code>STRIPE_SECRET_KEY</code>.</li>
+          <li>Stripe → Developers → API keys → <b>Create restricted key</b> (Checkout Sessions: Write, PaymentIntents: Read, Charges: Read) and put it (rk_live_…) in the Cloudflare secret <code>STRIPE_SECRET_KEY</code>.</li>
           <li>Stripe → Developers → Webhooks → Add endpoint: <code>${esc(s.webhook_url)}</code>, events <code>checkout.session.completed</code>, <code>checkout.session.async_payment_succeeded</code>, <code>checkout.session.async_payment_failed</code>, <code>charge.refunded</code>.</li>
           <li>Copy that endpoint's <b>Signing secret</b> (whsec_…) into the Cloudflare secret <code>STRIPE_WEBHOOK_SECRET</code>.</li>
           <li>For bank (ACH) payments: Stripe → Settings → Payment methods → turn on <b>ACH Direct Debit</b>.</li></ol>`}

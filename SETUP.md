@@ -291,8 +291,8 @@ Set up and checked under **More → Payments & QuickBooks** (admins). Code: `wor
   added to the diary, sent to ServiceM8 while side by side, emailed to the office (`PAYMENTS_NOTIFY_TO`, else `LEAD_EMAIL_TO`), and sent to QuickBooks.
   Stripe emails the customer a receipt. Bank payments are recorded when they clear (about 4 business days); a failed one is noted on the job.
   Refunds are done in Stripe; the job gets a note to adjust the payment.
-- Cloudflare secrets: `STRIPE_SECRET_KEY` (sk_live_…), `STRIPE_WEBHOOK_SECRET` (whsec_… from the webhook endpoint
-  `https://septicspecialistsllc.com/api/crm/public/stripe/webhook` with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
+- Cloudflare secrets: `STRIPE_SECRET_KEY` (a restricted key rk_live_… with Checkout Sessions: Write, PaymentIntents: Read, Charges: Read; test first with a sandbox key), `STRIPE_WEBHOOK_SECRET` (whsec_… from the webhook endpoint
+  `https://septic-specialists-site.heath-a3a.workers.dev/api/crm/public/stripe/webhook` with events `checkout.session.completed`, `checkout.session.async_payment_succeeded`,
   `checkout.session.async_payment_failed`, `charge.refunded`).
 
 **QuickBooks Online**
