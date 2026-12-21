@@ -218,6 +218,8 @@
     });
     // Proposed house with its distances to the lot lines.
     if (house) {
+      const hStart = out.length;
+      { const hp = house.map(pg), hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]); out.push({ t: "hit", a: [Math.min(...hx), Math.min(...hy)], b: [Math.max(...hx), Math.max(...hy)] }); }
       poly(house, 1.4);
       for (let i = 0; i < 4; i++) { const a = house[i]; const b = house[(i + 2) % 4]; if (i < 2) line(pg(a), pg(b), 0.3, [2, 3]); }
       const c = pg([(house[0][0] + house[1][0]) / 2, (house[0][1] + house[2][1]) / 2]);
@@ -230,6 +232,7 @@
         let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
         text([(a[0] + b[0]) / 2 + nx * 7, (a[1] + b[1]) / 2 + ny * 7], d.label, 7, { angle: ang });
       });
+      for (let j = hStart; j < out.length; j++) out[j].fid = "house"; // drag the whole house (and its distances) on the drawing
     }
     // Well, water meter, tanks, drain field, shed — each one a group the screen lets you drag.
     const feats = [];

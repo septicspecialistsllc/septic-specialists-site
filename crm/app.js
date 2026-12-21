@@ -1071,10 +1071,10 @@
             <button type="button" class="iconbtn" data-nrm title="Remove" aria-label="Remove">✕</button></div>` : "").join("")}</div>
         <div class="nadd"><button type="button" class="btn small ghost" data-nadd="nwell">${I.plus} Neighbor well</button><button type="button" class="btn small ghost" data-nadd="nowell">${I.plus} Vacant lot – no well</button></div>
         <label class="check" style="margin-top:4px"><input type="checkbox" data-pdist ${pl.show_dists !== false ? "checked" : ""}> Show distances to the lot line and the house on the plan</label>
-        <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length ? "Drag the items on the drawing to move them." : ""}</div>
+        <div class="mini" data-dragtip style="margin-top:4px">${(pl.features || []).length || (pl.proposed && pl.proposed.on) ? "Drag the house and items on the drawing to move them." : ""}</div>
         <div data-pfit></div>
         <div class="zbar" role="toolbar" aria-label="Zoom the site plan"><button type="button" class="iconbtn" data-zout aria-label="Zoom out">−</button><span data-zlvl>100%</span><button type="button" class="iconbtn" data-zin aria-label="Zoom in">+</button>
-          <button type="button" class="btn small ghost" data-zdraw>Fit drawing</button><button type="button" class="btn small ghost" data-zfit>Whole page</button>
+          <button type="button" class="btn small ghost" data-zdraw>Fit drawing</button><button type="button" class="btn small ghost" data-zfit>Whole page</button><button type="button" class="btn small ghost" data-pprint>${I.file} Print site plan</button>
           <span class="mini">Pinch or Ctrl + scroll to zoom. Drag an empty spot to move around.</span></div>
         <div class="planprev"></div>
         <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
@@ -1119,7 +1119,7 @@
           const f = (L.feats || []).find((x) => x.type === el.dataset.fdist);
           el.textContent = !f ? "" : [f.to_lot !== null ? `${f.in_lot || f.outside_ok ? "" : "outside the lot · "}${ftx(f.to_lot)} to lot line` : "", f.to_house !== null ? `${ftx(f.to_house)} to ${f.house_kind === "proposed" ? "house" : "existing building"}` : "", f.to_septic !== null && f.to_septic !== undefined ? `${ftx(f.to_septic)} to ${f.septic_name}` : ""].filter(Boolean).join(" · ");
         });
-        q("[data-dragtip]").textContent = (p2.features || []).length ? "Drag the items on the drawing to move them." : "";
+        q("[data-dragtip]").textContent = (p2.features || []).length || (p2.proposed && p2.proposed.on) ? "Drag the house and items on the drawing to move them." : "";
         q("[data-pfit]").innerHTML = p2.proposed && p2.proposed.on && L.fits === false ? `<div class="err" style="margin-top:8px">The house doesn't fit on the lot at that size and spot. Change the size or move it.</div>`
           : L.overlaps ? `<div class="note-info" style="margin-top:8px">The proposed house overlaps an existing building. If it's replacing it, untick "Show the existing building".</div>` : "";
       };
@@ -1190,6 +1190,25 @@
       let drag = null, pan = null;
       const touches = new Map();
       q("[data-zin]").addEventListener("click", () => zoomBy(1.5));
+      // Print: a one-page PDF of just the site plan, so it prints true to scale.
+      q("[data-pprint]").addEventListener("click", async () => {
+        const btn = q("[data-pprint]"), w = window.open("", "_blank");
+        if (w) w.document.write("<p style='font:16px system-ui;padding:24px'>Making the site plan PDF…</p>");
+        btn.disabled = true;
+        try {
+          const cur = ctl.get(), p2 = cur.plan || defaultPlan(cur.parcel);
+          const L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date());
+          const { PDFLib } = await pdfLibs();
+          const doc = await PDFLib.PDFDocument.create(); doc.setTitle("Site plan " + ((cur.parcel.parcel && cur.parcel.parcel.site_address) || ""));
+          await window.SitePlan.toPdf(PDFLib, doc, L);
+          const url = URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" }));
+          if (w) w.location.href = url;
+          else { const a = document.createElement("a"); a.href = url; a.download = "site-plan.pdf"; document.body.appendChild(a); a.click(); a.remove(); }
+          toast("Print it at Actual size (100%), not Fit to page, so the scale is right.", 6000);
+          setTimeout(() => URL.revokeObjectURL(url), 120000);
+        } catch (e) { if (w) w.close(); toast("Couldn't make the PDF: " + e.message, 6000); }
+        btn.disabled = false;
+      });
       q("[data-zout]").addEventListener("click", () => zoomBy(1 / 1.5));
       q("[data-zfit]").addEventListener("click", () => { view = null; applyView(); });
       q("[data-zdraw]").addEventListener("click", () => {
@@ -1212,7 +1231,7 @@
         const g = e.target.closest("[data-feat]");
         if (!g && view) { e.preventDefault(); pan = { cx: e.clientX, cy: e.clientY, v0: { ...view } }; box.setPointerCapture(e.pointerId); box.classList.add("panning"); return; }
         if (!g || !frame) return;
-        e.preventDefault(); const p0 = svgPt(e); drag = { g, i: +g.dataset.feat, p0, dx: 0, dy: 0 };
+        e.preventDefault(); const p0 = svgPt(e); drag = { g, i: g.dataset.feat === "house" ? "house" : +g.dataset.feat, p0, dx: 0, dy: 0 };
         g.classList.add("dragging"); box.setPointerCapture(e.pointerId);
       });
       box.addEventListener("pointermove", (e) => {
@@ -1233,6 +1252,16 @@
         if (e && touches.has(e.pointerId)) touches.delete(e.pointerId);
         if (pan) { if (!pan.pinch || touches.size < 2) { pan = null; box.classList.remove("panning"); } return; }
         if (!drag) return; const d = drag; drag = null;
+        if (d.i === "house") { // move the proposed house: right/left changes the shift, up/down the distance from the front line
+          const cur = ctl.get(), np = cur.plan || defaultPlan(cur.parcel), pr = np.proposed || {};
+          if (pr.on && (Math.abs(d.dx) > 0.5 || Math.abs(d.dy) > 0.5)) {
+            pr.offset = Math.round(((+pr.offset || 0) + d.dx / frame.k) * 2) / 2;
+            pr.setback = Math.max(0, Math.round(((pr.setback ?? 25) - d.dy / frame.k) * 2) / 2);
+            np.proposed = pr; ctl.set(cur.parcel, np);
+            q("[data-ps]").value = pr.setback; q("[data-po]").value = pr.offset;
+          }
+          preview(); return;
+        }
         const { cur, np } = feats(), f = np.features[d.i];
         if (f && (Math.abs(d.dx) > 0.5 || Math.abs(d.dy) > 0.5)) { f.x = Math.round((f.x + d.dx / frame.k) * 2) / 2; f.y = Math.round((f.y - d.dy / frame.k) * 2) / 2; ctl.set(cur.parcel, np); }
         preview();
