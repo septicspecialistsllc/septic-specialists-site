@@ -101,6 +101,108 @@
   /* data: { parcel, ring:[[lon,lat]], buildings:[{ring}], point:[lon,lat], street }
      plan: { show_existing, proposed: { on, width, depth, setback, offset }, label }
      agent: { name, phone, email }   date: "MM/DD/YYYY" */
+  /* ---------- keep measurements and labels from running over the drawing ---------- */
+  // A text's box on the page (centre, half sizes, angle in radians).
+  const tbox = (e, p = e.p) => {
+    const w = e.s.length * e.size * (e.bold ? 0.6 : 0.55) + 2, h = e.size + 1.5, a = ((e.angle || 0) * Math.PI) / 180;
+    const sh = e.anchor === "start" ? w / 2 : e.anchor === "end" ? -w / 2 : 0;
+    return { cx: p[0] + Math.cos(a) * sh, cy: p[1] + Math.sin(a) * sh, hw: w / 2, hh: h / 2, a };
+  };
+  const rbox = (b, pad = 0) => ({ cx: (b.x0 + b.x1) / 2, cy: (b.y0 + b.y1) / 2, hw: (b.x1 - b.x0) / 2 + pad, hh: (b.y1 - b.y0) / 2 + pad, a: 0 });
+  const corners = (o) => { const c = Math.cos(o.a), sn = Math.sin(o.a); return [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([u, v]) => [o.cx + c * u * o.hw - sn * v * o.hh, o.cy + sn * u * o.hw + c * v * o.hh]); };
+  function hits(A, B) { // do two boxes overlap? (separating axis test)
+    const pa = corners(A), pb = corners(B);
+    for (const o of [A, B]) for (const ang of [o.a, o.a + Math.PI / 2]) {
+      const ax = [Math.cos(ang), Math.sin(ang)], pr = (ps) => ps.map((p) => p[0] * ax[0] + p[1] * ax[1]);
+      const ra = pr(pa), rb = pr(pb);
+      if (Math.max(...ra) <= Math.min(...rb) || Math.max(...rb) <= Math.min(...ra)) return false;
+    }
+    return true;
+  }
+  // The part [t0, t1] of segment a→b that lies inside box o (null if none).
+  function inside01(a, b, o) {
+    const c = Math.cos(-o.a), sn = Math.sin(-o.a);
+    const L = (p) => [c * (p[0] - o.cx) - sn * (p[1] - o.cy), sn * (p[0] - o.cx) + c * (p[1] - o.cy)];
+    const p = L(a), q = L(b), d = [q[0] - p[0], q[1] - p[1]];
+    let t0 = 0, t1 = 1;
+    for (const [pp, dd, h] of [[p[0], d[0], o.hw], [p[1], d[1], o.hh]]) {
+      if (Math.abs(dd) < 1e-9) { if (pp < -h || pp > h) return null; continue; }
+      let u = (-h - pp) / dd, v = (h - pp) / dd; if (u > v) [u, v] = [v, u];
+      t0 = Math.max(t0, u); t1 = Math.min(t1, v); if (t0 >= t1) return null;
+    }
+    return [t0, t1];
+  }
+  function tidy(out, boxes, blocks) {
+    const items = boxes.map((b) => rbox(b, -0.4)); // a hair inside, so lines that stop at an edge still touch it
+    const placed = [];
+    const solid = out.filter((e) => e.t === "line" && !e.dim);
+    const cost = (B, own, mineItem) => {
+      let c = 0;
+      for (const P of placed) if (hits(B, P)) c += 100;
+      for (const I of items) if (hits(B, I)) c += 80;
+      if (mineItem) { // a name must sit closer to its own item than to any other one, or it reads as the wrong label
+        const dTo = (I) => Math.hypot(Math.max(I.x0 - B.cx, 0, B.cx - I.x1), Math.max(I.y0 - B.cy, 0, B.cy - I.y1));
+        const mine = dTo(mineItem); if (boxes.some((I) => I !== mineItem && dTo(I) < mine - 1)) c += 70;
+      }
+      for (const l of solid) if (inside01(l.a, l.b, B)) c += 30;
+      for (const l of out) if (l.t === "line" && l.dim && l !== own && inside01(l.a, l.b, B)) c += 6;
+      return c;
+    };
+    // 1. Fixed text (lot lengths, street, house, names that fit inside their item) are placed first.
+    const texts = out.filter((e) => e.t === "text");
+    for (const e of texts) if (!e.mv && !e.blk) placed.push(tbox(e));
+    // Lot lengths first (they slide along their own side), then item names, then the distances.
+    const slide = (e) => {
+      const { a, b, n, off, sides = [1, -1] } = e.mv, mine = out.find((l) => l.t === "line" && l.a === a && l.b === b);
+      let best = null, k = 0;
+      for (const t of [0.5, 0.35, 0.65, 0.22, 0.78, 0.1, 0.9]) for (const side of sides) for (const o of [off, off + 5]) {
+        const p = [a[0] + (b[0] - a[0]) * t + n[0] * o * side, a[1] + (b[1] - a[1]) * t + n[1] * o * side], B = tbox(e, p);
+        const c = cost(B, mine) + k++ * 0.3; if (!best || c < best.c) best = { c, p, B };
+        if (best.c < 1) break;
+      }
+      e.p = best.p; placed.push(best.B); return { B: best.B, mine };
+    };
+    for (const e of texts) if (e.mv && e.mv.solid) slide(e);
+    // 2. Item names (with their sizes) try above, below, right and left of the item.
+    const groups = {};
+    for (const e of texts) if (e.blk && blocks[e.blk]) (groups[e.blk] ||= []).push(e);
+    for (const [id, list] of Object.entries(groups)) {
+      const I = blocks[id], bx = list.map((e) => tbox(e));
+      const x0 = Math.min(...bx.map((b) => b.cx - b.hw)), x1 = Math.max(...bx.map((b) => b.cx + b.hw)), y0 = Math.min(...bx.map((b) => b.cy - b.hh)), y1 = Math.max(...bx.map((b) => b.cy + b.hh));
+      const w = x1 - x0, h = y1 - y0, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, icx = (I.x0 + I.x1) / 2, icy = (I.y0 + I.y1) / 2;
+      const spots = [[cx, cy], [icx, I.y1 + 2 + h / 2], [icx, I.y0 - 2 - h / 2], [I.x1 + 3 + w / 2, icy], [I.x0 - 3 - w / 2, icy],
+        [I.x1 + 3 + w / 2, I.y1 + 2 + h / 2], [I.x0 - 3 - w / 2, I.y1 + 2 + h / 2], [I.x1 + 3 + w / 2, I.y0 - 2 - h / 2], [I.x0 - 3 - w / 2, I.y0 - 2 - h / 2]];
+      for (const g of [4, 9]) spots.push([icx, I.y1 + g + h / 2], [icx, I.y0 - g - h / 2], [I.x1 + g + 1 + w / 2, icy], [I.x0 - g - 1 - w / 2, icy]);
+      let best = null;
+      spots.forEach(([sx, sy], k) => {
+        const dx = sx - cx, dy = sy - cy, B = { cx: sx, cy: sy, hw: w / 2, hh: h / 2, a: 0 };
+        const c = cost(B, null, I) + k * 0.5; if (!best || c < best.c) best = { c, dx, dy, B };
+      });
+      list.forEach((e) => (e.p = [e.p[0] + best.dx, e.p[1] + best.dy]));
+      list.forEach((e) => placed.push(tbox(e)));
+    }
+    // 3. Distance labels slide along their line, either side, to a clear spot.
+    const own = new Map();
+    for (const e of texts) if (e.mv && !e.mv.solid) { const r = slide(e); if (r.mine) own.set(r.B, r.mine); }
+    // 4. Measurement lines break where they cross an item or another label.
+    const cutters = [...items, ...placed.map((P) => ({ ...P, hw: P.hw + 1, hh: P.hh + 0.5 }))];
+    const owners = [...items.map(() => null), ...placed.map((P) => own.get(P) || null)];
+    const res = [];
+    for (const e of out) {
+      if (!(e.t === "line" && e.dim)) { res.push(e); continue; }
+      let keep = [[0, 1]];
+      cutters.forEach((C, ci) => {
+        if (owners[ci] === e) return;
+        const r = inside01(e.a, e.b, C); if (!r) return;
+        keep = keep.flatMap(([u, v]) => (r[1] <= u || r[0] >= v ? [[u, v]] : [[u, r[0]], [r[1], v]].filter(([x, y]) => y - x > 0.002)));
+      });
+      const P = (t) => [e.a[0] + (e.b[0] - e.a[0]) * t, e.a[1] + (e.b[1] - e.a[1]) * t];
+      const len = Math.hypot(e.b[0] - e.a[0], e.b[1] - e.a[1]);
+      keep.forEach(([u, v]) => { if ((v - u) * len >= 1.5) res.push({ ...e, a: P(u), b: P(v) }); });
+    }
+    out.length = 0; res.forEach((e) => out.push(e));
+  }
+
   function layout(data, plan, agent, date) {
     plan = plan || {};
     const P = toFeet(data.ring);
@@ -187,8 +289,10 @@
     const spanX = maxX - minX, spanY = maxY - Math.max(minY, 0);
 
     const out = []; // {t:"line",a,b,w,dash} {t:"text",p,s,size,angle,bold,anchor}
-    const line = (a, b, w = 1, dash) => out.push({ t: "line", a, b, w, dash });
-    const text = (p, s, size = 8, o = {}) => out.push({ t: "text", p, s: String(s), size, angle: o.angle || 0, bold: !!o.bold, anchor: o.anchor || "middle" });
+    const line = (a, b, w = 1, dash, dim) => out.push({ t: "line", a, b, w, dash, dim: !!dim });
+    const text = (p, s, size = 8, o = {}) => out.push({ t: "text", p, s: String(s), size, angle: o.angle || 0, bold: !!o.bold, anchor: o.anchor || "middle", mv: o.mv, blk: o.blk });
+    const boxes = []; // item outlines on the page {x0,y0,x1,y1}: measurement lines break there and labels stay off them
+    const blocks = {}; // item label blocks: id -> the item's box, so the label can move around it
     const poly = (r, w, dash) => r.forEach((p, i) => line(pg(p), pg(r[(i + 1) % r.length]), w, dash));
 
     // Lot lines with their lengths, written just outside each side.
@@ -199,7 +303,7 @@
       let ang = (Math.atan2(pb[1] - pa[1], pb[0] - pa[0]) * 180) / Math.PI;
       const nx = (pb[1] - pa[1]) / Math.hypot(pb[0] - pa[0], pb[1] - pa[1]), ny = -(pb[0] - pa[0]) / Math.hypot(pb[0] - pa[0], pb[1] - pa[1]); // outward (right of a ccw side)
       if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-      text([mx + nx * 8, my + ny * 8], ft(L), 8, { angle: ang, bold: true });
+      text([mx + nx * 8, my + ny * 8], ft(L), 8, { angle: ang, bold: true, mv: { a: pa, b: pb, n: [nx, ny], off: 8, sides: [1], solid: true } });
     });
     // Road in front.
     const fa = pg([Math.min(0, minX) - 25, 0]), fb = pg([Math.max(frontLen, maxX) + 25, 0]);
@@ -221,16 +325,17 @@
       const hStart = out.length;
       { const hp = house.map(pg), hx = hp.map((q) => q[0]), hy = hp.map((q) => q[1]); out.push({ t: "hit", a: [Math.min(...hx), Math.min(...hy)], b: [Math.max(...hx), Math.max(...hy)] }); }
       poly(house, 1.4);
+      { const hp = house.map(pg); boxes.push({ x0: Math.min(...hp.map((q) => q[0])), x1: Math.max(...hp.map((q) => q[0])), y0: Math.min(...hp.map((q) => q[1])), y1: Math.max(...hp.map((q) => q[1])) }); }
       for (let i = 0; i < 4; i++) { const a = house[i]; const b = house[(i + 2) % 4]; if (i < 2) line(pg(a), pg(b), 0.3, [2, 3]); }
       const c = pg([(house[0][0] + house[1][0]) / 2, (house[0][1] + house[2][1]) / 2]);
       text([c[0], c[1] + 4], plan.label || "HOUSE", 7, { bold: true });
       text([c[0], c[1] - 6], `${ft(house.size[0])} x ${ft(house.size[1])}`, 7);
       dims.forEach((d) => {
-        const a = pg(d.a), b = pg(d.b); line(a, b, 0.5, [3, 2]);
+        const a = pg(d.a), b = pg(d.b); line(a, b, 0.5, [3, 2], true);
         const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
         line([a[0] + nx * 3, a[1] + ny * 3], [a[0] - nx * 3, a[1] - ny * 3], 0.6); line([b[0] + nx * 3, b[1] + ny * 3], [b[0] - nx * 3, b[1] - ny * 3], 0.6);
         let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-        text([(a[0] + b[0]) / 2 + nx * 7, (a[1] + b[1]) / 2 + ny * 7], d.label, 7, { angle: ang });
+        text([(a[0] + b[0]) / 2 + nx * 7, (a[1] + b[1]) / 2 + ny * 7], d.label, 7, { angle: ang, mv: { a, b, n: [nx, ny], off: 7 } });
       });
       for (let j = hStart; j < out.length; j++) out[j].fid = "house"; // drag the whole house (and its distances) on the drawing
     }
@@ -251,6 +356,7 @@
         const c = pg([f.x, f.y]), t = (f.label || def.label).toUpperCase(), size = 7, tw = t.length * size * 0.6 + 10, th = size + 8, start = out.length;
         out.push({ t: "hit", a: [c[0] - tw / 2 - 4, c[1] - th / 2 - 4], b: [c[0] + tw / 2 + 4, c[1] + th / 2 + 4] });
         const x0 = c[0] - tw / 2, x1 = c[0] + tw / 2, y0 = c[1] - th / 2, y1 = c[1] + th / 2;
+        boxes.push({ x0, x1, y0, y1 });
         [[[x0, y0], [x1, y0]], [[x1, y0], [x1, y1]], [[x1, y1], [x0, y1]], [[x0, y1], [x0, y0]]].forEach(([a, b]) => line(a, b, 0.6, [3, 2]));
         text(c, t, size, { bold: true });
         for (let j = start; j < out.length; j++) out[j].fid = i;
@@ -261,6 +367,7 @@
       const c = pg([f.x, f.y]), pw = Math.max(w * k, def.min || 0), ph = Math.max(h * k, def.min || 0);
       const start = out.length;
       out.push({ t: "hit", a: [c[0] - pw / 2 - 6, c[1] - ph / 2 - 6], b: [c[0] + pw / 2 + 6, c[1] + ph / 2 + 14] });
+      { const ib = { x0: c[0] - pw / 2, x1: c[0] + pw / 2, y0: c[1] - ph / 2, y1: c[1] + ph / 2 }; boxes.push(ib); blocks["f" + i] = ib; }
       if (def.round) out.push({ t: "circle", c, r: pw / 2, w: 1.1 });
       else {
         const x0 = c[0] - pw / 2, x1 = c[0] + pw / 2, y0 = c[1] - ph / 2, y1 = c[1] + ph / 2;
@@ -273,8 +380,8 @@
       const fitsInside = !def.round && name.length * size * 0.55 < pw - 4 && ph > size + 4;
       const fitsTwo = fitsInside && ph > size * 2 + 6 && dimTxt.length * 6 * 0.55 < pw - 4;
       if (fitsTwo) { text([c[0], c[1] + 3.5], name, size, { bold: true }); text([c[0], c[1] - 4.5], dimTxt, 6); }
-      else if (fitsInside) { text([c[0], c[1]], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] - ph / 2 - 6], dimTxt, 6); }
-      else { text([c[0], c[1] + ph / 2 + (dimTxt ? 13 : 6)], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] + ph / 2 + 5], dimTxt, 6); }
+      else if (fitsInside) { text([c[0], c[1]], name, size, { bold: true }); if (dimTxt) text([c[0], c[1] - ph / 2 - 6], dimTxt, 6, { blk: "f" + i }); }
+      else { text([c[0], c[1] + ph / 2 + (dimTxt ? 13 : 6)], name, size, { bold: true, blk: "f" + i }); if (dimTxt) text([c[0], c[1] + ph / 2 + 5], dimTxt, 6, { blk: "f" + i }); }
       // Distance to the nearest lot line and to the house (proposed house, or the nearest existing building).
       const shape = def.round ? [[f.x, f.y]] : [[f.x - w / 2, f.y - h / 2], [f.x + w / 2, f.y - h / 2], [f.x + w / 2, f.y + h / 2], [f.x - w / 2, f.y + h / 2]];
       const rad = def.round ? w / 2 : 0;
@@ -294,11 +401,11 @@
         const dim = (g) => {
           if (!g || g.d < 0.5) return;
           const a = pg(g.p), b = pg(g.q); if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 6) return;
-          line(a, b, 0.45, [2, 2]);
+          line(a, b, 0.45, [2, 2], true);
           const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
           line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.6);
           let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang });
+          text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(g.d), 6, { angle: ang, mv: { a, b, n: [nx, ny], off: 5 } });
         };
         if (f.type === "drainfield") {
           // Drain field: a distance off every side, to the lot line or the house, whichever comes first.
@@ -320,11 +427,11 @@
         if (toSeptic && plan.show_dists !== false && toSeptic.d >= 0.5) {
           const a = pg(toSeptic.p), b = pg(toSeptic.q);
           if (Math.hypot(b[0] - a[0], b[1] - a[1]) >= 6) {
-            line(a, b, 0.6, [4, 2]);
+            line(a, b, 0.6, [4, 2], true);
             const vx = b[0] - a[0], vy = b[1] - a[1], L = Math.hypot(vx, vy) || 1, nx = -vy / L, ny = vx / L;
             line([b[0] + nx * 2.5, b[1] + ny * 2.5], [b[0] - nx * 2.5, b[1] - ny * 2.5], 0.7);
             let ang = (Math.atan2(vy, vx) * 180) / Math.PI; if (ang > 90) ang -= 180; if (ang <= -90) ang += 180;
-            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true });
+            text([(a[0] + b[0]) / 2 + nx * 5, (a[1] + b[1]) / 2 + ny * 5], ft(toSeptic.d) + (toSeptic.typed ? " (NOT TO SCALE)" : ""), 6.5, { angle: ang, bold: true, mv: { a, b, n: [nx, ny], off: 5 } });
           }
         }
       }
@@ -343,6 +450,7 @@
     // Frame.
     [[D.x0, 36, D.x1, 36], [D.x1, 36, D.x1, D.y1 + 16], [D.x1, D.y1 + 16, D.x0, D.y1 + 16], [D.x0, D.y1 + 16, D.x0, 36], [D.x0, D.y0 - 8, D.x1, D.y0 - 8]]
       .forEach(([a, b, c, d]) => line([a, b], [c, d], 1));
+    tidy(out, boxes, blocks);
     // Title block, sitting right above the bottom of the frame.
     titleBlock(D.y0 - 26, text, line, scaleFt);
     return { pieces: out, feats, frame: { k, ox, oy }, area: { ...D }, scaleFt, fits, overlaps: house ? overlaps : false, sides: lot.length, frontLen, lotArea: Math.abs(area(lot)) };
