@@ -1655,7 +1655,10 @@
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
-        <tr class="${bill ? "click " : ""}dep" ${bill ? "data-deposit" : ""} ${!bill && !t.deposit ? "hidden" : ""}><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)}${t.deposit_default ? ", default" : ""})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
+        <tr class="dep" ${!bill && !t.deposit ? "hidden" : ""}><td>${bill ? `<label class="depsw" title="Ask the customer for a deposit when they approve"><input type="checkbox" data-depsw ${t.deposit ? "checked" : ""}><span>Deposit</span></label>` : "Deposit"}
+          ${t.deposit ? `<button type="button" class="linkbtn" ${bill ? "data-deposit" : "disabled"}>${t.deposit_label ? esc(t.deposit_label) + (t.deposit_default ? ", default" : "") : "set amount"}</button> ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}`
+            : `<span class="mini">${j.deposit_type === "none" ? "off for this job" : j.cust_no_deposit ? "off for this customer" : !S.meta.default_deposit_pct ? "off" : j.status === "Quote" || j.approved_at ? "none" : "only on estimates"}</span>`}</td>
+          <td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
         ${b.payments.map((p) => `<tr ${pay ? `data-pay="${p.id}" class="click"` : ""}><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
       <div class="invbtns">
@@ -1726,6 +1729,11 @@
         submitLabel: "Remove payment", danger: true, submit: async () => { await api(`/payments/${p.id}`, { method: "DELETE" }); reload(); } });
     }));
     { const dp = card.querySelector("[data-deposit]"); if (dp) dp.addEventListener("click", () => depositSheet(j, b, reload)); }
+    { const sw = card.querySelector("[data-depsw]"); if (sw) sw.addEventListener("change", async () => {
+      sw.disabled = true;
+      try { const r = await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: sw.checked ? "on" : "none" } }); toast(sw.checked ? `Deposit on · ${money(r.totals.deposit)}` : "No deposit on this estimate"); reload(); }
+      catch (e) { toast(e.message); sw.checked = !sw.checked; sw.disabled = false; }
+    }); }
     const pl = card.querySelector("[data-paylink]");
     if (pl) pl.addEventListener("click", () => payLinkSheet(j, d));
     const qb = card.querySelector("[data-qbo]");
@@ -2871,8 +2879,10 @@
       <label class="f">Email</label><input class="i" name="email" type="email" value="${esc(c.email || "")}">
       <label class="f">Address</label><input class="i" name="address" value="${esc(c.address || "")}">
       <label class="f">Billing address</label><input class="i" name="billing_address" value="${esc(c.billing_address || "")}" placeholder="Same as address if blank">
-      <label class="f">Notes</label><textarea class="i" name="notes">${esc(c.notes || "")}</textarea>`, {
+      <label class="f">Notes</label><textarea class="i" name="notes">${esc(c.notes || "")}</textarea>
+      <label class="check" style="margin-top:10px"><input type="checkbox" name="ask_deposit" ${c.no_deposit ? "" : "checked"}> Ask for a deposit when they approve an estimate</label>`, {
       submit: async (f) => {
+        f.no_deposit = f.ask_deposit ? 0 : 1; delete f.ask_deposit;
         const r = c.id ? await api(`/customers/${c.id}`, { method: "PATCH", body: f }) : await api("/customers", { method: "POST", body: f });
         done(r.id || c.id);
       },
@@ -2888,11 +2898,16 @@
       <div class="cols"><div><div class="card"><h3>Jobs<span class="count">${d.jobs.length}</span></h3><div class="jlist">${d.jobs.map(jobRow).join("") || `<div class="none">No jobs.</div>`}</div></div></div>
       <div><div class="card"><h3>Details</h3><dl class="kv"><dt>Mobile</dt><dd>${tel(c.mobile) || "—"}</dd><dt>Phone</dt><dd>${tel(c.phone) || "—"}</dd>
         <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd></dl>
+        <label class="check" style="margin-top:10px"><input type="checkbox" data-custdep ${c.no_deposit ? "" : "checked"}> Ask for a deposit when they approve an estimate${S.meta.default_deposit_pct ? ` (${S.meta.default_deposit_pct}%)` : " (the default is off)"}</label>
         ${c.notes ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(c.notes)}</p>` : ""}</div>
         <div class="card"><h3>Contacts</h3>${d.contacts.map((x) => `<div class="contact"><div class="bd"><div class="ty">${esc(x.type || "")}${x.is_primary ? " · PRIMARY" : ""}</div><b>${esc([x.first, x.last].filter(Boolean).join(" "))}</b>
           <div class="mini">${[tel(x.mobile), tel(x.phone), esc(x.email || "")].filter(Boolean).join(" · ")}</div></div></div>`).join("") || `<div class="none">No contacts.</div>`}</div>
         <div class="card" id="collect">${loading()}</div></div></div>`);
     $app.querySelector("[data-edit]").addEventListener("click", () => customerSheet(c, () => showCustomer(id)));
+    $app.querySelector("[data-custdep]").addEventListener("change", async (e) => {
+      try { await api(`/customers/${id}`, { method: "PATCH", body: { no_deposit: e.target.checked ? 0 : 1 } }); c.no_deposit = e.target.checked ? 0 : 1; toast(e.target.checked ? "Deposits on for this customer's estimates" : "No deposits for this customer's estimates"); }
+      catch (x) { toast(x.message); e.target.checked = !e.target.checked; }
+    });
     collectCard(id);
     $app.querySelector("[data-new]").addEventListener("click", () => {
       newJob({ site_address: c.address });

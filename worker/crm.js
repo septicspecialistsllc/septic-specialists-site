@@ -510,7 +510,7 @@ export async function canSeeJob(env, user, jobId) {
 
 async function getJob(env, user, id) {
   if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
-  const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
+  const job = await env.CRM_DB.prepare(`SELECT j.*, c.name AS customer, ifnull(c.no_deposit, 0) AS cust_no_deposit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?`).bind(id).first();
   if (!job) return bad("Job not found.", 404);
   try { await refreshJobMessages(env, job); } catch (e) { console.log("crm messages refresh", String(e)); }
   if (isOffice(user)) { try { await env.CRM_DB.prepare("UPDATE crm_messages SET unread = 0 WHERE job_id = ? AND unread = 1").bind(id).run(); } catch {} }
@@ -1165,7 +1165,11 @@ async function saveCustomer(request, env, user, id) {
   const b = await readJson(request);
   if (!id) {
     if (!clean(b.name, 160)) return bad("Enter the customer's name.");
-    try { const r = await insertCustomer(env, b, user); return json({ ok: true, id: r.id, warnings: r.warning ? [r.warning] : [] }); }
+    try {
+      const r = await insertCustomer(env, b, user);
+      if (b.no_deposit === true || b.no_deposit === 1 || b.no_deposit === "1") await env.CRM_DB.prepare("UPDATE crm_customers SET no_deposit = 1 WHERE id = ?").bind(r.id).run();
+      return json({ ok: true, id: r.id, warnings: r.warning ? [r.warning] : [] });
+    }
     catch { return bad("That email address doesn't look right."); }
   }
   const c = await env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(id).first();
@@ -1176,6 +1180,7 @@ async function saveCustomer(request, env, user, id) {
   for (const k of ["phone", "mobile"]) if (k in b) v[k] = nn(b[k], 40);
   for (const k of ["address", "billing_address"]) if (k in b) v[k] = nn(oneLine(b[k], 400), 400);
   if ("notes" in b) v.notes = nn(b.notes, 4000);
+  if ("no_deposit" in b) v.no_deposit = b.no_deposit === true || b.no_deposit === 1 || b.no_deposit === "1" ? 1 : 0;
   const keys = Object.keys(v);
   if (keys.length) await env.CRM_DB.prepare(`UPDATE crm_customers SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...keys.map((k) => v[k]), id).run();
   const warnings = [];
@@ -1522,7 +1527,8 @@ async function loadDepositDefault(env) {
   return DEP.pct;
 }
 // The default applies to estimates (and work orders approved online), never to other work orders or invoices.
-const usesDefaultDeposit = (job) => !job.deposit_type && (job.status === "Quote" || (job.status === "Work Order" && !!job.approved_at));
+// A customer can be set to "no deposits" on their profile; a job's own deposit setting still wins.
+const usesDefaultDeposit = (job) => !job.deposit_type && !job.cust_no_deposit && (job.status === "Quote" || (job.status === "Work Order" && !!job.approved_at));
 
 function totalsOf(items, payments, job) {
   let subtotal = 0, tax = 0;
@@ -1545,8 +1551,12 @@ export const dueNow = (t, full) => (!full && t.deposit_due >= 0.5 ? t.deposit_du
 
 async function saveDeposit(request, env, user, jobId) {
   const b = (await readJson(request)) || {};
-  const type = b.type === "percent" ? "percent" : b.type === "amount" ? "amount" : b.type === "none" ? "none" : null;
-  const value = type && type !== "none" ? Number(b.value) : null;
+  let type = b.type === "percent" ? "percent" : b.type === "amount" ? "amount" : b.type === "none" ? "none" : null;
+  let value = type && type !== "none" ? Number(b.value) : null;
+  if (b.type === "on") { // the switch on the job: use the estimate default where it applies, else the default percent on this job
+    const j = await env.CRM_DB.prepare("SELECT j.*, ifnull(c.no_deposit, 0) AS cust_no_deposit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
+    if (DEP.pct > 0 && usesDefaultDeposit({ ...j, deposit_type: null })) { type = null; value = null; } else { type = "percent"; value = DEP.pct || 50; }
+  }
   if (type && type !== "none" && !(value > 0)) return bad("Enter the deposit amount.");
   if (type === "percent" && value > 100) return bad("A percentage can't be over 100.");
   await env.CRM_DB.prepare("UPDATE crm_jobs SET deposit_type = ?, deposit_value = ?, updated_at = datetime('now') WHERE id = ?").bind(type, value ? r2(value) : null, jobId).run();
@@ -1556,7 +1566,7 @@ async function saveDeposit(request, env, user, jobId) {
 }
 
 export async function jobTotals(env, jobId) {
-  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const job = await env.CRM_DB.prepare("SELECT j.*, ifnull(c.no_deposit, 0) AS cust_no_deposit FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
   const items = (await env.CRM_DB.prepare(
     `SELECT i.*, ifnull(t.rate, 0) AS tax_rate, t.name AS tax_name, m.item_number FROM crm_job_items i
      LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id LEFT JOIN crm_materials m ON m.id = i.material_id

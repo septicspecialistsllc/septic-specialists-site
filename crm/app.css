@@ -566,3 +566,4 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .mact:last-child{border-bottom:0}.mact .ic{flex:none;width:30px;height:30px;border-radius:50%;background:#EEF4E4;display:grid;place-items:center;color:var(--forest)}.mact .ic svg{width:16px;height:16px}
 .mact .bd{display:flex;flex-direction:column;min-width:0}.mact .bd span{overflow-wrap:anywhere}.mact small{color:var(--muted)}
 @media(max-width:600px){.mtiles{grid-template-columns:repeat(2,1fr)}.mfocus .btns .btn{flex:1 1 auto;text-align:center}}
+.dep .depsw{display:inline-flex;align-items:center;gap:6px;cursor:pointer;margin-right:6px}.dep .depsw input{width:18px;height:18px;accent-color:var(--forest-2)}.dep .linkbtn{padding:0;font-size:.85rem}
