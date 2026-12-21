@@ -184,6 +184,12 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/meta" && method === "GET") return meta(env, user);
     if (path === "/home" && method === "GET") return home(env, user);
     if (path === "/assistant" && method === "POST") return office() || officeAssistant(request, env, user, { boardData, teamStats });
+    if (path === "/assistant/chats" && method === "GET") return office() || listChats(env, user);
+    if (path === "/assistant/chats" && method === "POST") return office() || saveChat(request, env, user);
+    if ((m = path.match(/^\/assistant\/chats\/(\d+)$/))) {
+      if (method === "GET") return office() || getChat(env, user, +m[1]);
+      if (method === "DELETE") return office() || (await env.CRM_DB.prepare("DELETE FROM crm_assistant_chats WHERE id = ? AND user_id = ?").bind(+m[1], user.id).run(), json({ ok: true }));
+    }
     if (path === "/my" && method === "GET") return mySchedule(env, user, url);
 
     if (path === "/jobs" && method === "GET") return office() || listJobs(env, url);
@@ -1662,6 +1668,34 @@ async function docPreview(request, env, url) {
   d.layout = parseLayout(b.layout);
   if (typeof b.terms === "string") d.terms = { ...d.terms, [type]: b.terms };
   return new Response(docHtml(d, type, url.origin), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } });
+}
+
+/* ---------- office assistant: saved conversations (each login sees only its own) ---------- */
+async function listChats(env, user) {
+  const rows = (await env.CRM_DB.prepare("SELECT id, title, updated_at FROM crm_assistant_chats WHERE user_id = ? ORDER BY updated_at DESC LIMIT 60").bind(user.id).all()).results;
+  return json({ chats: rows });
+}
+async function getChat(env, user, id) {
+  const c = await env.CRM_DB.prepare("SELECT * FROM crm_assistant_chats WHERE id = ? AND user_id = ?").bind(id, user.id).first();
+  if (!c) return bad("That chat isn't there any more.", 404);
+  let messages = []; try { messages = JSON.parse(c.messages); } catch {}
+  return json({ id: c.id, title: c.title, messages });
+}
+async function saveChat(request, env, user) {
+  const b = (await readJson(request)) || {};
+  const msgs = (Array.isArray(b.messages) ? b.messages : []).filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string").slice(-80)
+    .map((m) => ({ role: m.role, content: m.content.slice(0, 12000), ...(m.looked_at ? { looked_at: m.looked_at } : {}), ...(Array.isArray(m.actions) && m.actions.length ? { actions: m.actions.slice(0, 10) } : {}) }));
+  if (!msgs.length) return bad("Nothing to save.");
+  let body = JSON.stringify(msgs); if (body.length > 400000) return bad("This chat is too long to save. Start a new one.");
+  const first = msgs.find((m) => m.role === "user");
+  const title = clean(first ? first.content.replace(/\s+/g, " ") : "Chat", 80);
+  const id = intOrNull(b.id);
+  if (id) {
+    const r = await env.CRM_DB.prepare("UPDATE crm_assistant_chats SET messages = ?, title = ?, updated_at = datetime('now') WHERE id = ? AND user_id = ?").bind(body, title, id, user.id).run();
+    if (r.meta.changes) return json({ ok: true, id });
+  }
+  const r = await env.CRM_DB.prepare("INSERT INTO crm_assistant_chats (user_id, title, messages) VALUES (?, ?, ?)").bind(user.id, title, body).run();
+  return json({ ok: true, id: r.meta.last_row_id });
 }
 
 /* ---------- PDF copy of an estimate / invoice (same layout settings) ---------- */

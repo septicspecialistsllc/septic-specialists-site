@@ -486,3 +486,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .layoutgrid{display:grid;grid-template-columns:minmax(280px,420px) 1fr;gap:16px;align-items:start}@media (max-width:900px){.layoutgrid{grid-template-columns:1fr}}
 .layoutgrid .seg{margin-bottom:6px}.colpick{display:flex;flex-wrap:wrap;gap:4px 14px}
 .prevcard iframe{width:100%;height:min(78vh,900px);border:1px solid var(--line);border-radius:10px;background:#EEF2E8}.prevcard h3{display:flex;align-items:center}
+
+.asst-hist{border:1px solid var(--line);border-radius:10px;padding:6px;margin:0 0 12px;max-height:300px;overflow-y:auto;display:grid;gap:4px}
+.asst-hist .hrow{display:flex;align-items:center;gap:6px;border-radius:8px}.asst-hist .hrow.on{background:#eef5e2}
+.asst-hist .hopen{flex:1;text-align:left;background:none;border:0;padding:8px 10px;cursor:pointer;border-radius:8px;display:flex;flex-direction:column;gap:2px;min-width:0}
+.asst-hist .hopen:hover{background:#f4f8ee}.asst-hist .hopen b{font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.asst-hist .hopen small{color:#6b7363}

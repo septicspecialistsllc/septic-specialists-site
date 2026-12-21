@@ -28,17 +28,49 @@
   const draftOf = (t) => { const m = String(t).match(/Draft:\s*\n([\s\S]+)/i); return (m ? m[1] : t).trim(); };
 
   function load() { try { return JSON.parse(sessionStorage.getItem(KEY) || "[]"); } catch (e) { return []; } }
-  function save(msgs) { try { sessionStorage.setItem(KEY, JSON.stringify(msgs.slice(-30))); } catch (e) {} }
+  function loadId() { try { return +sessionStorage.getItem(KEY + "Id") || null; } catch (e) { return null; } }
+  let chatId = loadId(), api0 = null, saveT = null;
+  // Keep this tab's copy, and save the chat to your account so it can be reopened later.
+  function save(msgs) {
+    try { sessionStorage.setItem(KEY, JSON.stringify(msgs.slice(-30))); } catch (e) {}
+    if (!api0 || !msgs.length) return;
+    clearTimeout(saveT);
+    saveT = setTimeout(async () => {
+      try { const r = await api0("/assistant/chats", { method: "POST", body: { id: chatId, messages: msgs } }); chatId = r.id; sessionStorage.setItem(KEY + "Id", String(chatId)); } catch (e) {}
+    }, 400);
+  }
+  const ago = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"); return isNaN(d) ? "" : d.toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }); };
 
   function mount(el, { api }) {
     if (!el) return;
+    api0 = api;
     let msgs = load(), busy = false;
-    el.innerHTML = `<div class="card asst"><h3>Office assistant<button type="button" class="btn small ghost act" data-clear hidden>New chat</button></h3>
+    el.innerHTML = `<div class="card asst"><h3>Office assistant<span class="act" style="display:flex;gap:6px"><button type="button" class="btn small ghost" data-hist aria-expanded="false">Past chats</button><button type="button" class="btn small ghost" data-clear hidden>New chat</button></span></h3>
+      <div class="asst-hist" hidden></div>
       <div class="asst-log" aria-live="polite"></div>
       <div class="asst-chips"></div>
       <form class="asst-in"><textarea class="i" rows="1" placeholder="Ask about jobs, the schedule, invoices, permits… or ask for a draft text" aria-label="Ask the office assistant"></textarea>
         <button class="btn primary" type="submit">Ask</button></form>
       <p class="mini asst-foot">Looks things up in the CRM and Permit Progress, and can make changes for you: each change shows here first and only happens when you tap Do it.</p></div>`;
+    const hist = el.querySelector(".asst-hist"), hb = el.querySelector("[data-hist]");
+    async function showHist() {
+      hist.hidden = false; hb.setAttribute("aria-expanded", "true"); hist.innerHTML = `<div class="mini">Loading…</div>`;
+      try {
+        const r = await api("/assistant/chats");
+        hist.innerHTML = r.chats.length ? r.chats.map((c) => `<div class="hrow${c.id === chatId ? " on" : ""}"><button type="button" class="hopen" data-open="${c.id}"><b>${esc(c.title || "Chat")}</b><small>${esc(ago(c.updated_at))}</small></button>
+            <button type="button" class="iconbtn" data-del="${c.id}" aria-label="Delete this chat" title="Delete">✕</button></div>`).join("") : `<div class="mini">No saved chats yet. Chats save automatically as you go.</div>`;
+        hist.querySelectorAll("[data-open]").forEach((b) => b.addEventListener("click", async () => {
+          try { const c = await api(`/assistant/chats/${b.dataset.open}`); msgs = c.messages || []; chatId = c.id; sessionStorage.setItem(KEY + "Id", String(chatId)); sessionStorage.setItem(KEY, JSON.stringify(msgs.slice(-30))); closeHist(); render(); ta.focus(); }
+          catch (e) { hist.insertAdjacentHTML("afterbegin", `<div class="err">${esc(e.message)}</div>`); }
+        }));
+        hist.querySelectorAll("[data-del]").forEach((b) => b.addEventListener("click", async () => {
+          if (!confirm("Delete this chat?")) return;
+          try { await api(`/assistant/chats/${b.dataset.del}`, { method: "DELETE" }); if (+b.dataset.del === chatId) { chatId = null; sessionStorage.removeItem(KEY + "Id"); } showHist(); } catch (e) {}
+        }));
+      } catch (e) { hist.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    }
+    function closeHist() { hist.hidden = true; hb.setAttribute("aria-expanded", "false"); }
+    hb.addEventListener("click", () => (hist.hidden ? showHist() : closeHist()));
     const log = el.querySelector(".asst-log"), chips = el.querySelector(".asst-chips"), form = el.querySelector("form"), ta = form.querySelector("textarea"), clr = el.querySelector("[data-clear]");
 
     function card(a, i, k) {
@@ -90,7 +122,7 @@
     form.addEventListener("submit", (e) => { e.preventDefault(); ask(ta.value); });
     ta.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); ask(ta.value); } });
     ta.addEventListener("input", () => { ta.style.height = "auto"; ta.style.height = Math.min(ta.scrollHeight, 160) + "px"; });
-    clr.addEventListener("click", () => { msgs = []; save(msgs); render(); ta.focus(); });
+    clr.addEventListener("click", () => { msgs = []; chatId = null; try { sessionStorage.removeItem(KEY + "Id"); sessionStorage.setItem(KEY, "[]"); } catch (e) {} closeHist(); render(); ta.focus(); });
     render();
   }
   window.Assistant = { mount };
