@@ -1,6 +1,6 @@
 // Team portal service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; job data and files always come from the network.
-const CACHE = "portal-v9";
+const CACHE = "portal-v10";
 const SHELL = ["/portal/", "/portal/app.js?v=9", "/portal/suggest.js?v=1", "/crm/app.css?v=1", "/portal/icon-192.png", "/portal/icon-180.png"];
 
 self.addEventListener("install", (e) => {
@@ -12,6 +12,16 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  // Versioned files (?v=…) and vendor libraries: show the saved copy straight away (fast on phones),
+  // and refresh it in the background so the next load has any change.
+  if (/[?&]v=/.test(url.search) || url.pathname.includes("/vendor/")) {
+    e.respondWith(caches.open(CACHE).then((c) => c.match(e.request).then((hit) => {
+      const net = fetch(e.request).then((res) => { if (res.ok) c.put(e.request, res.clone()); return res; });
+      if (hit) { e.waitUntil(net.catch(() => {})); return hit; }
+      return net;
+    })));
+    return;
+  }
   if (!url.pathname.startsWith("/portal/")) return;
   e.respondWith(
     fetch(e.request)

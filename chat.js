@@ -18,7 +18,7 @@
   var root = document.createElement("div");
   root.className = "ssc";
   root.innerHTML =
-    '<button class="ssc-fab" type="button" aria-expanded="false" aria-controls="ssc-panel">' +
+    '<button class="ssc-fab" type="button" aria-expanded="false" aria-controls="ssc-panel" aria-label="Chat with us">' +
       '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 4h16a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H8l-4 4V6a2 2 0 0 1 2-2z"/></svg>' +
       '<span>' + (es ? "Chatee con nosotros" : "Chat with us") + "</span></button>" +
     '<section class="ssc-panel" id="ssc-panel" role="dialog" aria-label="Chat with Septic Specialists" hidden>' +

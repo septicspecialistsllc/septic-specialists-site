@@ -1,6 +1,6 @@
 // Inventory service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; inventory data and photos always come from the network.
-const CACHE = "inventory-v5";
+const CACHE = "inventory-v6";
 const SHELL = ["/inventory/", "/inventory/app.css?v=5", "/inventory/app.js?v=5", "/inventory/icon-192.png", "/inventory/icon-180.png", "/inventory/vendor/qrcode.js", "/inventory/vendor/html5-qrcode.min.js"];
 
 self.addEventListener("install", (e) => {
@@ -12,6 +12,16 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  // Versioned files (?v=…) and vendor libraries: show the saved copy straight away (fast on phones),
+  // and refresh it in the background so the next load has any change.
+  if (/[?&]v=/.test(url.search) || url.pathname.includes("/vendor/")) {
+    e.respondWith(caches.open(CACHE).then((c) => c.match(e.request).then((hit) => {
+      const net = fetch(e.request).then((res) => { if (res.ok) c.put(e.request, res.clone()); return res; });
+      if (hit) { e.waitUntil(net.catch(() => {})); return hit; }
+      return net;
+    })));
+    return;
+  }
   if (!url.pathname.startsWith("/inventory/")) return;
   // network first, fall back to cache when offline
   e.respondWith(

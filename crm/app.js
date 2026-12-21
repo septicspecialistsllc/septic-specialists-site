@@ -6,7 +6,30 @@
   const $app = document.getElementById("app");
   const S = { me: null, meta: null, jobsFilter: { q: "", status: "open", category: "", queue: "", badge: "" }, sched: { view: "day", day: null } };
   try { Object.assign(S.jobsFilter, JSON.parse(localStorage.getItem("crmJobsFilter") || "{}")); S.jobsFilter.q = ""; } catch {}
-  try { S.sched.view = localStorage.getItem("crmSchedView") || "day"; } catch {}
+  // Phones and small tablets: lighter defaults (agenda dispatch, fewer suggestions) and a "is-mobile" class for the CSS.
+  const isMobile = () => matchMedia("(max-width: 820px)").matches || (matchMedia("(pointer: coarse)").matches && innerWidth < 1024);
+  const markMobile = () => document.documentElement.classList.toggle("is-mobile", isMobile());
+  markMobile(); addEventListener("resize", markMobile);
+  try { S.sched.view = localStorage.getItem("crmSchedView") || (isMobile() ? "agenda" : "day"); } catch {}
+  // Long lists: draw 30 rows, then more as you scroll (keeps phones fast).
+  function chunked(box, rows, { wrap = "jlist two", first = 30, step = 40 } = {}) {
+    let n = 0;
+    box.innerHTML = `<div class="${wrap}"></div>`;
+    const list = box.firstElementChild;
+    const more = () => {
+      list.insertAdjacentHTML("beforeend", rows.slice(n, n + (n ? step : first)).join(""));
+      n = Math.min(rows.length, n + (n ? step : first));
+      if (n < rows.length && !box.querySelector("[data-more]")) box.insertAdjacentHTML("beforeend", `<button type="button" class="btn ghost block" data-more style="margin-top:10px">Show more (${rows.length - n} left)</button>`);
+      const b = box.querySelector("[data-more]"); if (b) { if (n >= rows.length) b.remove(); else b.textContent = `Show more (${rows.length - n} left)`; }
+    };
+    more();
+    box.addEventListener("click", (e) => { if (e.target.closest("[data-more]")) more(); });
+    if ("IntersectionObserver" in window) {
+      const io = new IntersectionObserver((es) => { if (es.some((x) => x.isIntersecting)) { more(); if (n >= rows.length) io.disconnect(); } }, { rootMargin: "600px" });
+      const watch = () => { const b = box.querySelector("[data-more]"); if (b) io.observe(b); };
+      watch(); new MutationObserver(watch).observe(box, { childList: true });
+    }
+  }
 
   /* ---------- helpers ---------- */
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -272,8 +295,8 @@
       try {
         const d = await api(`/jobs?${p}`);
         if (!document.body.contains(box)) return;
-        box.innerHTML = d.jobs.length ? `<div class="jlist two">${d.jobs.map(jobRow).join("")}</div>${d.jobs.length >= 150 ? `<p class="mini" style="margin-top:10px">Showing the 150 most recent. Search to narrow it down.</p>` : ""}`
-          : `<div class="empty">No jobs match.</div>`;
+        if (!d.jobs.length) box.innerHTML = `<div class="empty">No jobs match.</div>`;
+        else { chunked(box, d.jobs.map(jobRow)); if (d.jobs.length >= 150) box.insertAdjacentHTML("beforeend", `<p class="mini" style="margin-top:10px">Showing the 150 most recent. Search to narrow it down.</p>`); }
       } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
     };
     let t;
@@ -1860,12 +1883,12 @@
       const d = await api(`/invoicing?view=${view}${q ? "&q=" + encodeURIComponent(q) : ""}`);
       const box = document.getElementById("list"); if (!box) return;
       const label = { ready: "to invoice", unpaid: "owed", paid: "collected (shown)", quotes: "estimated" }[view];
-      box.innerHTML = d.jobs.length ? `<p class="mini" style="margin-bottom:8px"><b>${d.jobs.length}</b> job${d.jobs.length === 1 ? "" : "s"} · <b>${money(d.sum)}</b> ${label}</p>
-        <div class="jlist two">${d.jobs.map((j) => `<a class="jr" href="#/job/${j.id}"><div class="no">#${esc(j.job_no ?? "")}</div><div class="bd"><div class="nm">${esc(j.customer || "No customer")}</div>
+      if (!d.jobs.length) { box.innerHTML = `<div class="empty">${{ ready: "Nothing waiting to be invoiced.", unpaid: "Nothing outstanding. 🎉", paid: "No paid jobs yet.", quotes: "No estimates waiting to be sent." }[view]}</div>`; return; }
+      chunked(box, d.jobs.map((j) => `<a class="jr" href="#/job/${j.id}"><div class="no">#${esc(j.job_no ?? "")}</div><div class="bd"><div class="nm">${esc(j.customer || "No customer")}</div>
           <div class="sub">${esc(j.site_address || "")}</div>
-          <div class="sub">${view === "unpaid" ? `Invoiced ${esc(j.invoice_date || "")}` : view === "ready" ? `Completed ${esc(j.completion_date || "")}` : view === "quotes" ? `Quote ${esc(j.quote_date || "")}` : ""}${j.items ? ` · ${j.items} line${j.items === 1 ? "" : "s"}` : " · no line items"}</div></div>
-          <div class="rt"><b style="font-size:1rem;color:var(--forest)">${money(view === "unpaid" ? (j.total || 0) - (j.amount_paid || 0) : j.total || 0)}</b>${view === "unpaid" && j.amount_paid ? `<span>of ${money(j.total)}</span>` : ""}</div></a>`).join("")}</div>`
-        : `<div class="empty">${{ ready: "Nothing waiting to be invoiced.", unpaid: "Nothing outstanding. 🎉", paid: "No paid jobs yet.", quotes: "No estimates waiting to be sent." }[view]}</div>`;
+          <div class="sub">${view === "unpaid" ? `Invoiced ${esc(j.invoice_date || "")}` : view === "ready" ? `Completed ${esc(j.completion_date || "")}` : view === "quotes" ? `Estimate ${esc(j.quote_date || "")}` : ""}${j.items ? ` · ${j.items} line${j.items === 1 ? "" : "s"}` : " · no line items"}</div></div>
+          <div class="rt"><b style="font-size:1rem;color:var(--forest)">${money(view === "unpaid" ? (j.total || 0) - (j.amount_paid || 0) : j.total || 0)}</b>${view === "unpaid" && j.amount_paid ? `<span>of ${money(j.total)}</span>` : ""}</div></a>`));
+      box.insertAdjacentHTML("afterbegin", `<p class="mini" style="margin-bottom:8px"><b>${d.jobs.length}</b> job${d.jobs.length === 1 ? "" : "s"} · <b>${money(d.sum)}</b> ${label}</p>`);
     };
     let t; document.getElementById("q").addEventListener("input", (e) => { clearTimeout(t); t = setTimeout(() => load(e.target.value.trim()), 250); });
     load();
@@ -2560,7 +2583,7 @@
     $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch map</small>${esc(dayLabel(day, { weekday: "long", month: "long", day: "numeric" }))}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
-        <div class="seg"><button data-view="day">Day</button><button data-view="week">Week</button><button data-view="map" class="on">Map</button></div></div>
+        <div class="seg"><button data-view="agenda">List</button><button data-view="day">Day</button><button data-view="week">Week</button><button data-view="map" class="on">Map</button></div></div>
       <div id="dalerts"></div>
       <div class="dispatch"><div class="card" style="padding:0;overflow:hidden"><div id="dmap" style="height:min(72vh,680px)"></div></div>
         <div class="card uns"><h3>On the map</h3><div id="dside">${loading()}</div><p class="mini" id="dupd"></p></div></div>`, { wide: true });
@@ -2639,16 +2662,27 @@
         ${lane(d.visits.filter((v) => v.staff_id === s.id), `data-staff="${s.id}"`)}</div>`).join("")}
       ${d.visits.some((v) => !staff.find((s) => s.id === v.staff_id)) ? `<div class="drow"><div class="who">Other / unassigned</div>${lane(d.visits.filter((v) => !staff.find((s) => s.id === v.staff_id)))}</div>` : ""}</div>`;
     const days = Array.from({ length: 7 }, (_, i) => addDays(from, i));
+    // List view (phones): each person's bookings for the day as cards. Tap one for details; tap a job on the right to book it.
+    const dayVisits = d.visits.filter((v) => v.start_at.slice(0, 10) === day);
+    const forWho = (s) => dayVisits.filter((v) => (s.id ? v.staff_id === s.id : !staff.find((x) => x.id === v.staff_id))).sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const free = staff.filter((s) => !forWho(s).length);
+    const agenda = `<div class="agenda">${[...staff.filter((s) => forWho(s).length), { id: null, name: "Other / unassigned" }].map((s) => {
+        const list = forWho(s);
+        if (!list.length) return "";
+        return `<div class="ag-who"><h4><i style="background:${esc(s.color || "#5A6652")}"></i>${esc(s.name)}<span class="count">${list.length}</span></h4>${list.length ? list.map((v) => `<a class="ag-v" data-v="${v.id}" style="border-left-color:${stCol(v.status)}">
+          <b>${hm(v.start_at)}–${hm(v.end_at)}</b><span class="t">#${esc(v.job_no)} ${esc(v.customer || "")}${v.kind && v.kind !== "job" ? ` <span class="vkind ${esc(v.kind)}">${esc(vkLabel(v.kind))}</span>` : ""}</span>
+          <span class="s">${esc((v.site_address || "").split(",")[0])}${v.checked_out_at ? " · done" : v.checked_in_at ? " · on site" : ""}</span></a>`).join("") : `<div class="mini" style="padding:4px 0 8px">Nothing booked.</div>`}</div>`;
+      }).join("")}${free.length ? `<div class="mini ag-free">Nothing booked: ${free.map((s) => esc(s.name)).join(", ")}</div>` : ""}${!dayVisits.length ? `<div class="none">Nothing booked this day.</div>` : ""}</div>`;
     const weekGrid = `<div class="week">${days.map((dd) => `<div class="day ${dd === today() ? "today" : ""}"><h5><a href="#/dispatch?day=${dd}" data-dayview>${esc(dayLabel(dd))}</a></h5>
       ${d.visits.filter((v) => v.start_at.slice(0, 10) === dd).map((v) => `<a class="ev" draggable="true" data-v="${v.id}" style="border-color:${stCol(v.status)};box-shadow:inset -4px 0 0 ${esc(staffColor(v.staff_id))}"><b>${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || "")}<br><span class="mini">${esc(staffName(v.staff_id))}</span></a>`).join("")}</div>`).join("")}</div>`;
     $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch board</small>${esc(title)}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
-        <div class="seg"><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
+        <div class="seg"><button data-view="agenda" class="${view === "agenda" ? "on" : ""}">List</button><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
         <button class="btn primary small" data-book>${I.plus} Book</button></div>
-      <div class="dispatch"><div>${view === "week" ? weekGrid : dayGrid}
+      <div class="dispatch"><div>${view === "week" ? weekGrid : view === "agenda" ? agenda : dayGrid}
         <div class="legend">${[["Work Order", "Work order"], ["Quote", "Estimate"], ["Completed", "Completed"]].map(([k, l]) => `<span><i style="background:${SC[k]}"></i>${l}</span>`).join("")}<span class="mini">Stripe = who's going</span></div>
-        <p class="mini" style="margin-top:6px">${view === "day" ? "Drag a job from the right onto a person's row to book it (2 hours). Drag a booking to move it — everyone on that booking moves with it. Click an empty spot to book with details." : "Drag a booking to another day to move it. Switch to Day to drag new jobs onto someone's row."}</p></div>
+        <p class="mini" style="margin-top:6px">${view === "agenda" ? "Tap a booking to see or change it. Tap a job in To book to book it." : view === "day" ? "Drag a job from the right onto a person's row to book it (2 hours). Drag a booking to move it — everyone on that booking moves with it. Click an empty spot to book with details." : "Drag a booking to another day to move it. Switch to Day to drag new jobs onto someone's row."}</p></div>
         <div class="card uns"><div class="seg sidetabs">${[["tobook", "To book"], ["booked", "Booked"], ["done", "Completed"]].map(([k, l]) => `<button type="button" data-side="${k}" class="${side === k ? "on" : ""}">${l}</button>`).join("")}</div>
           ${side === "tobook" ? `<div class="chips" style="margin:8px 0">${[["Work Order", "Work orders"], ["Quote", "Estimates"]].map(([k, l]) => `<button type="button" class="chip ${tbk === k ? "on" : ""}" data-tbk="${k}">${l}</button>`).join("")}<span class="count">${u.jobs.length}</span></div>` : ""}
           <div class="cards" style="display:grid;gap:8px;max-height:70vh;overflow:auto;margin-top:8px">

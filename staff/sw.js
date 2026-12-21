@@ -1,7 +1,7 @@
 // Staff app service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; hours, pay stubs and records always come from the network.
-const CACHE = "staff-v4";
-const SHELL = ["/staff/", "/staff/app.js?v=4", "/crm/app.css?v=13", "/staff/icon-192.png", "/staff/icon-180.png"];
+const CACHE = "staff-v5";
+const SHELL = ["/staff/", "/staff/app.js?v=4", "/crm/app.css?v=16", "/staff/icon-192.png", "/staff/icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -12,6 +12,16 @@ self.addEventListener("activate", (e) => {
 self.addEventListener("fetch", (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== "GET" || url.origin !== location.origin || url.pathname.startsWith("/api/")) return;
+  // Versioned files (?v=…) and vendor libraries: show the saved copy straight away (fast on phones),
+  // and refresh it in the background so the next load has any change.
+  if (/[?&]v=/.test(url.search) || url.pathname.includes("/vendor/")) {
+    e.respondWith(caches.open(CACHE).then((c) => c.match(e.request).then((hit) => {
+      const net = fetch(e.request).then((res) => { if (res.ok) c.put(e.request, res.clone()); return res; });
+      if (hit) { e.waitUntil(net.catch(() => {})); return hit; }
+      return net;
+    })));
+    return;
+  }
   if (!url.pathname.startsWith("/staff/")) return;
   e.respondWith(
     fetch(e.request)
