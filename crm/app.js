@@ -1655,7 +1655,7 @@
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
-        <tr class="${bill ? "click " : ""}dep" ${bill ? "data-deposit" : ""} ${!bill && !t.deposit ? "hidden" : ""}><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
+        <tr class="${bill ? "click " : ""}dep" ${bill ? "data-deposit" : ""} ${!bill && !t.deposit ? "hidden" : ""}><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)}${t.deposit_default ? ", default" : ""})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
         ${b.payments.map((p) => `<tr ${pay ? `data-pay="${p.id}" class="click"` : ""}><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
       <div class="invbtns">
@@ -1793,9 +1793,11 @@
 
   /* ---------- deposit: a dollar amount or a percent of the total ---------- */
   function depositSheet(j, b, reload) {
-    const t = b.totals, ty = j.deposit_type || "percent";
+    const t = b.totals, ty = j.deposit_type && j.deposit_type !== "none" ? j.deposit_type : "percent", dp = S.meta.default_deposit_pct || 0;
+    const now = j.deposit_type === "none" ? "No deposit on this job." : !j.deposit_type ? (dp ? `Using the estimate default: <b>${dp}%</b>${t.deposit ? ` (${money(t.deposit)})` : ""}, asked for when the customer approves.` : "No deposit (the estimate default is off).") : "";
     sheet(`Deposit for job #${j.job_no}`, `
-      <p class="mini" style="margin-top:0">The estimate and invoice show the deposit, and the online pay link charges it first (the customer can still choose to pay it all). Payments count toward it.</p>
+      ${now ? `<div class="note-info" style="margin-top:0">${now}</div>` : ""}
+      <p class="mini" style="margin-top:0">The estimate and invoice show the deposit, and the online pay link charges it first (the customer can still choose to pay it all). Customers who approve the estimate online go straight to paying it. Payments count toward it.</p>
       <div class="seg" data-seg><button type="button" data-t="percent" class="${ty === "percent" ? "on" : ""}">Percent %</button><button type="button" data-t="amount" class="${ty === "amount" ? "on" : ""}">Dollar amount $</button></div>
       <input type="hidden" name="type" value="${esc(ty)}">
       <label class="f" data-lbl>${ty === "percent" ? "Percent of the total" : "Deposit amount"}</label>
@@ -1803,7 +1805,7 @@
       <div class="chips" data-quick style="margin:8px 0 0;padding:0">${[25, 30, 50].map((n) => `<button type="button" class="chip" data-q="${n}">${n}%</button>`).join("")}</div>
       <p class="mini" data-calc style="margin-top:10px"></p>`, {
       submitLabel: "Save deposit",
-      extraFoot: j.deposit_type ? `<button type="button" class="btn ghost" data-rm style="margin-right:auto">Remove</button>` : "",
+      extraFoot: `<span style="margin-right:auto;display:flex;gap:6px;flex-wrap:wrap">${j.deposit_type !== "none" ? `<button type="button" class="btn ghost" data-none>No deposit</button>` : ""}${j.deposit_type ? `<button type="button" class="btn ghost" data-rm>${dp ? `Use the default (${dp}%)` : "Use the default"}</button>` : ""}</span>`,
       onOpen: (el, close) => {
         const tyEl = el.querySelector("[name=type]"), v = el.querySelector("[name=value]"), calc = el.querySelector("[data-calc]"), lbl = el.querySelector("[data-lbl]"), quick = el.querySelector("[data-quick]");
         const paint = () => {
@@ -1818,7 +1820,9 @@
         quick.querySelectorAll("[data-q]").forEach((c) => c.addEventListener("click", () => { v.value = c.dataset.q; paint(); }));
         v.addEventListener("input", paint); paint();
         const rm = el.querySelector("[data-rm]");
-        if (rm) rm.addEventListener("click", async () => { await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: null } }); close(); toast("Deposit removed"); reload(); });
+        if (rm) rm.addEventListener("click", async () => { await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: null } }); close(); toast("Back to the default deposit"); reload(); });
+        const no = el.querySelector("[data-none]");
+        if (no) no.addEventListener("click", async () => { await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: "none" } }); close(); toast("No deposit on this job"); reload(); });
       },
       submit: async (f) => {
         const r = await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: f.type, value: parseFloat(String(f.value).replace(/[$,%\s]/g, "")) } });
@@ -2011,7 +2015,7 @@
       quote: L0.quote || { title: "Estimate", cols: { item: true, qty: true, price: true, tax: true, amount: true }, desc: true, subtotal: true },
       invoice: L0.invoice || { title: "Invoice", cols: { item: true, qty: true, price: true, tax: true, amount: true }, desc: true, subtotal: true } };
     const terms = { quote: S.meta.quote_terms || "", invoice: S.meta.invoice_terms || "" };
-    let tab = "quote";
+    let tab = "quote", depPct = S.meta.default_deposit_pct ?? 50;
     const COLS = [["item", "Item"], ["qty", "Qty"], ["price", "Price"], ["tax", "Tax"], ["amount", "Amount"]];
     const ACCENTS = ["#8DC63F", "#1F3D0C", "#2B6CB0", "#B4382B", "#E0A100", "#444444"];
     $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Estimate & invoice layout</h1></div>
@@ -2041,11 +2045,14 @@
         <p class="mini" style="margin-top:2px">Turn off Price and Amount to show a lump-sum ${tab === "quote" ? "estimate" : "invoice"} with just the total. Turn them all off to hide the item list.</p>
         <label class="check"><input type="checkbox" data-t="desc" ${T.desc ? "checked" : ""}> Show the ${tab === "quote" ? "job description" : "work done"} above the items</label>
         <label class="check"><input type="checkbox" data-t="subtotal" ${T.subtotal ? "checked" : ""}> Show the subtotal line</label>
-        <label class="f">Printed at the bottom of every ${tab === "quote" ? "estimate" : "invoice"}</label><textarea class="i" data-terms rows="4">${esc(terms[tab])}</textarea>`;
+        <label class="f">Printed at the bottom of every ${tab === "quote" ? "estimate" : "invoice"}</label><textarea class="i" data-terms rows="4">${esc(terms[tab])}</textarea>
+        ${tab === "quote" ? `<label class="f">Deposit when the customer approves</label><div style="display:flex;align-items:center;gap:8px"><input class="i" data-dep type="number" min="0" max="100" step="5" value="${esc(depPct)}" style="max-width:110px"><span>% of the estimate</span></div>
+          <p class="mini" style="margin-top:4px">Customers who approve online go straight to paying it (card or bank), or can pay later. 0 turns it off. Change or turn it off for one job from its Estimate &amp; invoice card.</p>` : ""}`;
       pane.querySelector("[data-t=title]").addEventListener("input", (e) => { T.title = e.target.value.trim() || (tab === "quote" ? "Estimate" : "Invoice"); dirty(); });
       pane.querySelectorAll("[data-col]").forEach((c) => c.addEventListener("change", () => { T.cols[c.dataset.col] = c.checked; dirty(); }));
       pane.querySelectorAll("input[type=checkbox][data-t]").forEach((c) => c.addEventListener("change", () => { T[c.dataset.t] = c.checked; dirty(); }));
       pane.querySelector("[data-terms]").addEventListener("input", (e) => { terms[tab] = e.target.value; dirty(); });
+      const dEl = pane.querySelector("[data-dep]"); if (dEl) dEl.addEventListener("input", () => { depPct = dEl.value; form.querySelector("[data-dirty]").textContent = "Not saved yet"; });
     };
     form.querySelectorAll("[data-tab]").forEach((b) => b.addEventListener("click", () => {
       tab = b.dataset.tab; form.querySelectorAll("[data-tab]").forEach((x) => x.classList.toggle("on", x === b)); drawPane(); preview();
@@ -2056,7 +2063,7 @@
     markAcc(); drawPane(); preview();
     form.addEventListener("submit", async (e) => {
       e.preventDefault();
-      try { await api("/settings", { method: "PATCH", body: { doc_layout: L, quote_terms: terms.quote, invoice_terms: terms.invoice } }); await loadMeta(); form.querySelector("[data-dirty]").textContent = ""; toast("Saved"); }
+      try { await api("/settings", { method: "PATCH", body: { doc_layout: L, quote_terms: terms.quote, invoice_terms: terms.invoice, default_deposit_pct: Number(depPct) || 0 } }); await loadMeta(); form.querySelector("[data-dirty]").textContent = ""; toast("Saved"); }
       catch (err) { toast(err.message); }
     });
   }

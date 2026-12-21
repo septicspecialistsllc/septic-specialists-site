@@ -182,7 +182,7 @@ button{width:100%;border:0;border-radius:10px;background:#8DC63F;color:#1F3D0C;f
 ${p.deposit && bal - p.balanceCents >= 50 ? `<div class="mini"><a href="${x(url.origin + "/api/crm/public/pay/" + token + "?full=1" + (p.doc === "quote" ? "&doc=quote" : ""))}">Pay the full ${amt(bal)} instead</a></div>` : p.full && p.d.totals.deposit_due >= 0.5 ? `<div class="mini"><a href="${x(url.origin + "/api/crm/public/pay/" + token + (p.doc === "quote" ? "?doc=quote" : ""))}">Just pay the deposit (${amt(Math.round(p.d.totals.deposit_due * 100))})</a></div>` : ""}
 <div class="note">${x(surchargeNotice(cfg))} The fee is shown before you pay.</div>
 <div id="pe"></div><div id="sum"></div><button id="go">Continue</button><div class="err" id="err"></div>
-<p class="mini" style="margin-top:16px"><a href="${x(back)}">View the ${word}</a> · Secure payment by Stripe</p></div>
+<p class="mini" style="margin-top:16px"><a href="${x(back)}">${p.deposit && p.doc === "quote" ? "Pay later — back to your estimate" : `View the ${word}`}</a> · Secure payment by Stripe</p></div>
 <script>const C=${conf};const stripe=Stripe(C.pk);const money=c=>"$"+(c/100).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const elements=stripe.elements({mode:"payment",amount:C.bal,currency:"usd",paymentMethodCreation:"manual",appearance:{theme:"stripe",variables:{colorPrimary:"#1F3D0C",borderRadius:"10px"}}});
 const pe=elements.create("payment",{layout:"tabs"});pe.mount("#pe");

@@ -135,6 +135,7 @@ export async function handleCrm(request, env, ctx) {
   if (!env.CRM_DB || !env.DB) return bad("The CRM database isn't connected (CRM_DB binding missing).", 503);
   const url = new URL(request.url);
   const path = url.pathname.replace(/^\/api\/crm/, "") || "/";
+  await loadDepositDefault(env).catch(() => {});
   const method = request.method;
   if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && path !== "/public/stripe/webhook" && !sameOrigin(request)) return bad("Forbidden", 403);
 
@@ -356,7 +357,7 @@ async function meta(env, user) {
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
-    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role,
+    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role, default_deposit_pct: DEP.pct,
     stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") ? await qboSummary(env) : null,
     unread_texts: isOffice(user) && can(user, "texts") ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
@@ -1224,6 +1225,11 @@ async function saveSettings(request, env, user) {
   }
   if ("sms_notify_email" in b) { const e = clean(b.sms_notify_email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); await setSetting(env, "sms_notify_email", e || null); }
   if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
+  if ("default_deposit_pct" in b) {
+    const n = Number(b.default_deposit_pct);
+    if (!Number.isFinite(n) || n < 0 || n > 100) return bad("The deposit has to be a percent from 0 to 100.");
+    await setSetting(env, "default_deposit_pct", String(Math.round(n * 100) / 100)); DEP.at = 0;
+  }
   if (b.doc_layout && typeof b.doc_layout === "object") await setSetting(env, "doc_layout", JSON.stringify(parseLayout(b.doc_layout)));
   return json({ ok: true });
 }
@@ -1507,6 +1513,17 @@ const DEFAULT_TERMS = {
 };
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 
+// Deposit asked for on estimates unless the job sets its own: a percent of the total (0 = none). Default 50%.
+let DEP = { pct: 50, at: 0 };
+async function loadDepositDefault(env) {
+  if (Date.now() - DEP.at < 60e3) return DEP.pct;
+  try { const v = await getSetting(env, "default_deposit_pct"); DEP = { pct: v === null || v === undefined ? 50 : Math.max(0, Math.min(100, Number(v) || 0)), at: Date.now() }; }
+  catch { DEP.at = Date.now(); }
+  return DEP.pct;
+}
+// The default applies to estimates (and work orders approved online), never to other work orders or invoices.
+const usesDefaultDeposit = (job) => !job.deposit_type && (job.status === "Quote" || (job.status === "Work Order" && !!job.approved_at));
+
 function totalsOf(items, payments, job) {
   let subtotal = 0, tax = 0;
   for (const i of items) { const line = Number(i.qty) * Number(i.price); subtotal += line; tax += line * (Number(i.tax_rate) || 0) / 100; }
@@ -1515,24 +1532,26 @@ function totalsOf(items, payments, job) {
   const total = items.length ? r2(subtotal + tax) : r2(job.total || 0);
   // Deposit: a set amount or a percent of the total; it's covered once payments reach it.
   let deposit = 0;
-  if (job.deposit_type === "percent" && Number(job.deposit_value) > 0) deposit = r2(total * Math.min(100, Number(job.deposit_value)) / 100);
+  if (usesDefaultDeposit(job) && DEP.pct > 0) deposit = r2(total * DEP.pct / 100);
+  else if (job.deposit_type === "percent" && Number(job.deposit_value) > 0) deposit = r2(total * Math.min(100, Number(job.deposit_value)) / 100);
   else if (job.deposit_type === "amount" && Number(job.deposit_value) > 0) deposit = r2(Math.min(Number(job.deposit_value), total || Number(job.deposit_value)));
   const deposit_due = deposit ? Math.max(0, r2(deposit - paid)) : 0;
   return { subtotal: r2(items.length ? subtotal : total), tax: r2(tax), total, paid: r2(paid), balance: r2(total - paid), from_items: items.length > 0,
-    deposit, deposit_due, deposit_label: deposit ? (job.deposit_type === "percent" ? `${+Number(job.deposit_value).toFixed(2)}%` : "") : "" };
+    deposit, deposit_due, deposit_label: deposit ? (usesDefaultDeposit(job) ? `${DEP.pct}%` : job.deposit_type === "percent" ? `${+Number(job.deposit_value).toFixed(2)}%` : "") : "",
+    deposit_default: usesDefaultDeposit(job) };
 }
 // What a customer pays now: the deposit while it's still owed, unless they choose to pay it all.
 export const dueNow = (t, full) => (!full && t.deposit_due >= 0.5 ? t.deposit_due : Math.max(0, t.balance));
 
 async function saveDeposit(request, env, user, jobId) {
   const b = (await readJson(request)) || {};
-  const type = b.type === "percent" ? "percent" : b.type === "amount" ? "amount" : null;
-  const value = type ? Number(b.value) : null;
-  if (type && !(value > 0)) return bad("Enter the deposit amount.");
+  const type = b.type === "percent" ? "percent" : b.type === "amount" ? "amount" : b.type === "none" ? "none" : null;
+  const value = type && type !== "none" ? Number(b.value) : null;
+  if (type && type !== "none" && !(value > 0)) return bad("Enter the deposit amount.");
   if (type === "percent" && value > 100) return bad("A percentage can't be over 100.");
-  await env.CRM_DB.prepare("UPDATE crm_jobs SET deposit_type = ?, deposit_value = ?, updated_at = datetime('now') WHERE id = ?").bind(type, type ? r2(value) : null, jobId).run();
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET deposit_type = ?, deposit_value = ?, updated_at = datetime('now') WHERE id = ?").bind(type, value ? r2(value) : null, jobId).run();
   const { totals } = await jobTotals(env, jobId);
-  await systemNote(env, jobId, user, type ? `Deposit set: ${type === "percent" ? `${+value}% (${money(totals.deposit)})` : money(totals.deposit)}` : "Deposit removed");
+  await systemNote(env, jobId, user, type === "none" ? "No deposit on this job" : type ? `Deposit set: ${type === "percent" ? `${+value}% (${money(totals.deposit)})` : money(totals.deposit)}` : `Deposit back to the default${totals.deposit ? ` (${totals.deposit_label}, ${money(totals.deposit)})` : ""}`);
   return json({ ok: true, totals });
 }
 
@@ -1808,7 +1827,7 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 .appr input#ap-name{width:100%;max-width:420px;font-size:16px;padding:10px 12px;border:1px solid #C7D3BA;border-radius:8px;margin:4px 0 12px}
 .padwrap{position:relative;max-width:520px}.padwrap canvas{width:100%;height:150px;border:1.5px dashed #8DC63F;border-radius:10px;background:#fff;touch-action:none;display:block}
 .padwrap #ap-clear{position:absolute;top:8px;right:8px;background:#fff;border:1px solid #C7D3BA;border-radius:8px;padding:4px 10px;cursor:pointer}.padwrap .sm{position:absolute;left:12px;bottom:8px;pointer-events:none}
-.appr .ck{display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:14px}.appr .ck input{margin-top:3px;width:18px;height:18px}
+.depnote{background:#F4F8EC;border:1px solid #D5E5BC;border-radius:10px;padding:10px 12px;margin:0 0 12px;font-size:14px}.appr .ck{display:flex;gap:8px;align-items:flex-start;margin:12px 0;font-size:14px}.appr .ck input{margin-top:3px;width:18px;height:18px}
 #ap-go{background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:13px 24px;border:0;border-radius:12px;cursor:pointer}#ap-go:disabled{opacity:.6}.appr .err{color:#B4382B;font-weight:600;margin-top:8px}
 @media print{.appr:not(.done){display:none}}
 .paidstamp{display:inline-block;border:3px solid #2E5A12;color:#2E5A12;font-weight:800;padding:4px 12px;border-radius:8px;transform:rotate(-4deg);margin-left:12px;font-size:16px;vertical-align:middle}
@@ -2058,11 +2077,12 @@ function approvalHtml(d, { forCustomer, sig, token }) {
   if (!forCustomer) return `<div class="appr"><div class="l">Approval</div>Not approved yet. The customer can approve and sign from the emailed link.</div>`;
   if (j.status === "Unsuccessful") return "";
   return `<div class="appr" id="approve"><div class="l">Approve this estimate</div>
-<p>To go ahead with the work, type your name, sign below and tap <b>Approve estimate</b>.${t.deposit_due >= 0.5 ? ` A deposit of <b>${money(t.deposit_due)}</b> is due to get you on the schedule${d.stripe ? "; you can pay it online right after you approve" : ""}.` : ""}</p>
+<p>To go ahead with the work, type your name, sign below and tap <b>${t.deposit_due >= 0.5 && d.stripe ? "Approve and pay deposit" : "Approve estimate"}</b>.</p>
+${t.deposit_due >= 0.5 ? `<div class="depnote"><b>Deposit: ${money(t.deposit_due)}</b>${t.deposit_label ? ` (${esc(t.deposit_label)} of the estimate)` : ""} to get you on the schedule. ${d.stripe ? "After you approve, you'll go straight to a secure page to pay it by card or bank, or you can choose to pay later." : `Our office will call you about paying it, or call us at ${esc(COMPANY.phone)}.`}</div>` : ""}
 <label>Full name<br><input id="ap-name" autocomplete="name" maxlength="120"></label>
 <div class="padwrap"><canvas id="ap-pad" aria-label="Sign here with your finger or mouse"></canvas><button type="button" id="ap-clear">Clear</button><span class="sm">Sign here</span></div>
 <label class="ck"><input type="checkbox" id="ap-ok"> I approve this estimate (${money(t.total)}) and the terms above, and authorize Septic Specialists to do the work.</label>
-<button type="button" id="ap-go">Approve estimate</button><div id="ap-err" class="err" role="alert"></div></div>
+<button type="button" id="ap-go">${t.deposit_due >= 0.5 && d.stripe ? "Approve and pay deposit" : "Approve estimate"}</button><div id="ap-err" class="err" role="alert"></div></div>
 <script>(function(){var c=document.getElementById("ap-pad"),x=c.getContext("2d"),drawn=false,last=null;
 var w0=0;function pen(){x.lineWidth=2.4;x.lineCap="round";x.lineJoin="round";x.strokeStyle="#111";}
 function size(){var r=c.getBoundingClientRect(),k=window.devicePixelRatio||1;if(Math.round(r.width)===w0)return;w0=Math.round(r.width);
@@ -2080,8 +2100,8 @@ if(name.length<2){err.textContent="Type your full name.";return;}if(!drawn){err.
 if(!document.getElementById("ap-ok").checked){err.textContent="Tick the box to approve.";return;}
 b.disabled=true;b.textContent="Sending…";
 fetch(location.pathname+"/approve",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:name,agree:true,signature:c.toDataURL("image/png")})})
-.then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||"Something went wrong.");location.reload();});})
-.catch(function(e){err.textContent=e.message;b.disabled=false;b.textContent="Approve estimate";});};})();</script>`;
+.then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.error||"Something went wrong.");if(j.pay_url)location.href=j.pay_url;else location.reload();});})
+.catch(function(e){err.textContent=e.message;b.disabled=false;b.textContent=${JSON.stringify(t.deposit_due >= 0.5 && d.stripe ? "Approve and pay deposit" : "Approve estimate")};});};})();</script>`;
 }
 
 export async function ensureToken(env, job) {
@@ -2288,16 +2308,22 @@ async function approveEstimate(request, env, token, url, ctx) {
   // Let the office know, and send the customer a confirmation.
   const office = (await getSetting(env, "sms_notify_email")) || env.LEAD_EMAIL_TO || COMPANY.email;
   const link = `${url.origin}/api/crm/public/doc/${token}?type=quote`;
-  const rows = [["Job", `#${j.job_no}`], ["Address", j.site_address || ""], ["Approved by", name], ["Total", money(d.totals.total)]];
+  // Deposit (the estimate default, or what the office set on the job): send them straight to pay it.
+  const after = await jobTotals(env, j.id);
+  const dep = after.totals.deposit_due >= 0.5 ? after.totals.deposit_due : 0;
+  const payUrl = dep && stripeOn(env) ? `${url.origin}/api/crm/public/pay/${token}?doc=quote` : null;
+  const rows = [["Job", `#${j.job_no}`], ["Address", j.site_address || ""], ["Approved by", name], ["Total", money(d.totals.total)], ...(dep ? [["Deposit due", `${money(dep)}${after.totals.deposit_label ? ` (${after.totals.deposit_label})` : ""}`]] : [])];
   ctx.waitUntil(sendMail(env, { to: String(office).split(/[,;\s]+/).filter(validEmail), subject: `Estimate #${j.job_no} approved by ${name}`,
     html: mailHtml(`Estimate #${j.job_no} approved`, rows, [`${name} approved and signed the estimate online.${moved ? " The job is now a Work Order and ready to schedule." : ""}`], { href: `${url.origin}/crm/#/job/${j.id}`, label: "Open the job" }),
     text: mailText(`Estimate #${j.job_no} approved`, rows, [`${name} approved and signed the estimate online.`], { href: `${url.origin}/crm/#/job/${j.id}`, label: "Open the job" }) }).catch(() => {}));
   const cust = d.billing.email || (d.customer && d.customer.email);
   if (cust && validEmail(cust)) {
-    const paras = [`Hi ${name.split(" ")[0]},`, `Thank you for approving your estimate. We've received your signed approval and our office will be in touch to schedule the work. If you have any questions, just reply to this email or call ${COMPANY.phone}.`];
-    ctx.waitUntil(sendMail(env, { to: [cust], replyTo: COMPANY.email, subject: `Estimate #${j.job_no} approved — thank you`, html: mailHtml(`Estimate #${j.job_no} approved`, rows, paras, { href: link, label: "View your signed estimate" }), text: mailText(`Estimate #${j.job_no} approved`, rows, paras, { href: link, label: "View your signed estimate" }) }).catch(() => {}));
+    const paras = [`Hi ${name.split(" ")[0]},`, `Thank you for approving your estimate. We've received your signed approval and our office will be in touch to schedule the work.`,
+      ...(dep ? [payUrl ? `A deposit of ${money(dep)} gets you on the schedule. If you didn't pay it when you signed, you can pay it securely by card or bank with the button below.` : `A deposit of ${money(dep)} gets you on the schedule; our office will call you about it.`] : []),
+      `If you have any questions, just reply to this email or call ${COMPANY.phone}.`];
+    ctx.waitUntil(sendMail(env, { to: [cust], replyTo: COMPANY.email, subject: `Estimate #${j.job_no} approved — thank you`, html: mailHtml(`Estimate #${j.job_no} approved`, rows, paras, payUrl ? { href: payUrl, label: `Pay the ${money(dep)} deposit` } : { href: link, label: "View your signed estimate" }), text: mailText(`Estimate #${j.job_no} approved`, rows, paras, payUrl ? { href: payUrl, label: `Pay the ${money(dep)} deposit` } : { href: link, label: "View your signed estimate" }) }).catch(() => {}));
   }
-  return json({ ok: true });
+  return json({ ok: true, pay_url: payUrl, deposit: dep });
 }
 
 async function approvalSig(env, job) {
