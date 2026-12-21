@@ -216,13 +216,25 @@ export async function officeAssistant(request, env, user, deps) {
   const system = systemPrompt(user, await schemaText(env.CRM_DB, "crm"), await schemaText(env.DB, "permits"), now);
   const messages = [...history];
   const used = [], actions = [];
+  const said = []; // text Claude wrote alongside its lookups, kept in case the last turn comes back empty
+  let nudged = false;
   for (let round = 0; round < MAX_ROUNDS; round++) {
-    const out = await callClaude(env, { max_tokens: 1500, system, tools: [...TOOLS, ...WRITE_TOOLS], messages });
+    const out = await callClaude(env, { max_tokens: 4000, system, tools: [...TOOLS, ...WRITE_TOOLS], messages });
     const calls = (out.content || []).filter((c) => c.type === "tool_use");
+    const textNow = (out.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
     if (out.stop_reason !== "tool_use" || !calls.length) {
-      const text = (out.content || []).filter((c) => c.type === "text").map((c) => c.text).join("\n").trim();
+      if (!textNow) console.log("assistant empty reply", JSON.stringify({ stop: out.stop_reason, types: (out.content || []).map((c) => c.type), usage: out.usage, round }));
+      // An empty last turn: ask once more for the answer before giving up.
+      if (!textNow && !nudged && round < MAX_ROUNDS - 1) {
+        nudged = true;
+        if ((out.content || []).length) messages.push({ role: "assistant", content: out.content });
+        messages.push({ role: "user", content: "Please answer my question now from what you found, in a few short lines." });
+        continue;
+      }
+      const text = textNow || said.join("\n").trim();
       return json({ reply: text || (actions.length ? "Check the change below and tap Do it to confirm." : "Sorry, I didn't get an answer. Try asking another way."), looked_at: [...new Set(used)], actions });
     }
+    if (textNow) said.push(textNow);
     messages.push({ role: "assistant", content: out.content });
     const results = [];
     for (const c of calls) {
