@@ -12,7 +12,7 @@
  *   Payments land in Undeposited Funds, like QuickBooks' own "Receive payment".
  */
 import { json, bad, clean, randomToken, sendMail, mailHtml, mailText } from "./permits.js";
-import { getSetting, setSetting, nyNowString, systemNote, recordPayment, jobTotals, docData, COMPANY } from "./crm.js";
+import { getSetting, setSetting, nyNowString, systemNote, recordPayment, jobTotals, docData, COMPANY, dueNow } from "./crm.js";
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const utcNow = () => new Date().toISOString().slice(0, 19).replace("T", " ");
@@ -77,11 +77,15 @@ export async function saveSurcharge(request, env) {
   return json({ ok: true, cfg: c });
 }
 
-async function payJob(env, token) {
+// What this link charges: the deposit while one is still owed (unless they chose to pay it all), else the balance.
+async function payJob(env, token, full, docQ) {
   const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
   if (!j) return null;
   const d = await docData(env, j.id);
-  return { d, balanceCents: Math.round(r2(d.totals.balance) * 100), email: d.billing.email || (d.customer && d.customer.email) || undefined, label: `Invoice #${d.job.job_no} · ${COMPANY.name}` };
+  const deposit = !full && d.totals.deposit_due >= 0.5;
+  const doc = docQ === "quote" || d.job.status === "Quote" ? "quote" : "invoice", word = doc === "quote" ? "Estimate" : "Invoice";
+  return { d, deposit, full: !!full, doc, balanceCents: Math.round(r2(dueNow(d.totals, full)) * 100),
+    email: d.billing.email || (d.customer && d.customer.email) || undefined, label: `${deposit ? "Deposit · " : ""}${word} #${d.job.job_no} · ${COMPANY.name}` };
 }
 
 // What the fee is for this card: only credit cards (incl. Apple/Google Pay credit cards) are surcharged.
@@ -97,9 +101,9 @@ async function quoteFor(env, cfg, balanceCents, ctId) {
 
 export async function payQuote(request, env, token) {
   const cfg = await surchargeLive(env);
-  const p = cfg && await payJob(env, token);
-  if (!p) return bad("This payment link isn't available. Please call " + COMPANY.phone + ".", 404);
   const b = await request.json().catch(() => ({}));
+  const p = cfg && await payJob(env, token, !!b.full, b.doc);
+  if (!p) return bad("This payment link isn't available. Please call " + COMPANY.phone + ".", 404);
   if (!/^ctoken_/.test(String(b.confirmation_token || ""))) return bad("Missing payment details.");
   try {
     const q = await quoteFor(env, cfg, p.balanceCents, b.confirmation_token);
@@ -109,21 +113,21 @@ export async function payQuote(request, env, token) {
 
 export async function payConfirm(request, env, token, url, ctx) {
   const cfg = await surchargeLive(env);
-  const p = cfg && await payJob(env, token);
+  const b = await request.json().catch(() => ({}));
+  const p = cfg && await payJob(env, token, !!b.full, b.doc);
   if (!p) return bad("This payment link isn't available. Please call " + COMPANY.phone + ".", 404);
   if (p.balanceCents < 50) return json({ status: "succeeded", nothing_owed: true });
-  const b = await request.json().catch(() => ({}));
   const ctId = String(b.confirmation_token || "");
   if (!/^ctoken_/.test(ctId)) return bad("Missing payment details.");
   let q;
   try { q = await quoteFor(env, cfg, p.balanceCents, ctId); } catch (e) { return bad("We couldn't check that card. Please try again.", 502); }
   if (Number(b.expected_total) !== q.total) return json({ changed: true, ...q, balance: p.balanceCents, pct: cfg.pct }, 409);
-  const done = `${url.origin}/api/crm/public/doc/${token}?type=invoice&paid=1`;
+  const done = `${url.origin}/api/crm/public/doc/${token}?type=${p.doc}&paid=1`;
   try {
     const pi = await stripe(env, "POST", "payment_intents", {
       amount: q.total, currency: "usd", confirm: "true", confirmation_token: ctId, return_url: done,
       description: p.label, receipt_email: p.email,
-      metadata: { job_id: p.d.job.id, job_no: p.d.job.job_no, source: "septic-crm", surcharge: q.fee, pay_page: "1" },
+      metadata: { job_id: p.d.job.id, job_no: p.d.job.job_no, source: "septic-crm", surcharge: q.fee, pay_page: "1", ...(p.deposit ? { deposit: "1" } : {}) },
       ...(q.fee > 0 ? { amount_details: { surcharge: { amount: q.fee, enforce_validation: "enabled" } } } : {}),
     }, { version: SURCHARGE_VERSION, idempotencyKey: `septic-pay-${ctId}` });
     if (pi.status === "succeeded") await recordPI(env, pi.id, ctx);
@@ -151,41 +155,44 @@ async function recordPI(env, piId, ctx) {
   else if (det && det.card) how = `Paid online · ${String(det.card.brand || "card").replace(/^\w/, (c) => c.toUpperCase())} ${det.card.funding || ""} ••${det.card.last4}`.replace(/\s+/g, " ");
   const amount = r2((paid - fee) / 100);
   const feeTxt = fee ? ` · plus $${(fee / 100).toFixed(2)} card fee (total charged $${(paid / 100).toFixed(2)})` : "";
-  const r = await recordPayment(env, jobId, { amount, method, note: `${how}${feeTxt} · ${piId}`, paidAt: nyNowString().slice(0, 10), by: "Online payment", stripeId: piId }, ctx);
+  const dep = pi.metadata && pi.metadata.deposit === "1";
+  const r = await recordPayment(env, jobId, { amount, method, note: `${dep ? "Deposit · " : ""}${how}${feeTxt} · ${piId}`, paidAt: nyNowString().slice(0, 10), by: "Online payment", stripeId: piId }, ctx);
   if (r.duplicate) return;
   const job = await env.CRM_DB.prepare("SELECT j.job_no, j.site_address, c.name FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
-  await officeAlert(env, `Payment received – job #${job.job_no}`, [["Toward invoice", `$${amount.toFixed(2)}`], ...(fee ? [["Card fee", `$${(fee / 100).toFixed(2)}`], ["Total charged", `$${(paid / 100).toFixed(2)}`]] : []),
+  await officeAlert(env, `${dep ? "Deposit" : "Payment"} received – job #${job.job_no}`, [["Toward invoice", `$${amount.toFixed(2)}`], ...(fee ? [["Card fee", `$${(fee / 100).toFixed(2)}`], ["Total charged", `$${(paid / 100).toFixed(2)}`]] : []),
     ["How", how], ["Customer", job.name], ["Address", job.site_address], ["Still owed", r.totals.balance > 0.005 ? `$${r.totals.balance.toFixed(2)}` : "Paid in full"]], "Recorded on the job in the CRM automatically.");
 }
 
 function payPageHtml(env, p, token, url, cfg) {
   const amt = (c) => "$" + (c / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const back = `${url.origin}/api/crm/public/doc/${token}?type=invoice`;
-  const conf = JSON.stringify({ pk: env.STRIPE_PUBLISHABLE_KEY, bal: p.balanceCents, pct: cfg.pct, base: `${url.origin}/api/crm/public/pay/${token}`, back }).replace(/</g, "\\u003c");
+  const back = `${url.origin}/api/crm/public/doc/${token}?type=${p.doc}`;
+  const conf = JSON.stringify({ pk: env.STRIPE_PUBLISHABLE_KEY, bal: p.balanceCents, pct: cfg.pct, base: `${url.origin}/api/crm/public/pay/${token}`, back, full: p.full, doc: p.doc, what: p.deposit ? "Deposit" : p.doc === "quote" ? "Estimate" : "Invoice" }).replace(/</g, "\\u003c");
+  const word = p.doc === "quote" ? "estimate" : "invoice", bal = Math.round(Math.max(0, p.d.totals.balance) * 100);
   const x = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
-<title>Pay invoice #${x(p.d.job.job_no)} · Septic Specialists</title><script src="https://js.stripe.com/v3/"></script>
+<title>${p.deposit ? "Pay deposit" : "Pay " + word} #${x(p.d.job.job_no)} · Septic Specialists</title><script src="https://js.stripe.com/v3/"></script>
 <style>body{margin:0;font:16px/1.5 -apple-system,Segoe UI,Roboto,sans-serif;background:#EEF2E6;color:#1B2416}.w{max-width:560px;margin:24px auto;background:#fff;border-radius:14px;padding:24px;box-shadow:0 6px 24px rgba(0,0,0,.06)}
 h1{margin:0;color:#1F3D0C;font-size:24px}.top{border-bottom:4px solid #8DC63F;padding-bottom:12px;margin-bottom:16px}.mini{color:#5A6652;font-size:14px}.amt{font-size:30px;font-weight:800;color:#1F3D0C;margin:6px 0 2px}
 .note{background:#F4F8EC;border:1px solid #D5E5BC;border-radius:10px;padding:10px 12px;font-size:14px;margin:12px 0}#pe{margin:16px 0}
 table{width:100%;border-collapse:collapse;margin:12px 0}td{padding:6px 0;border-bottom:1px solid #E3E8DA}td.n{text-align:right}tr.t td{font-weight:800;font-size:18px;border:0}
 button{width:100%;border:0;border-radius:10px;background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:14px;cursor:pointer}button:disabled{opacity:.6}
 .err{color:#B4382B;font-weight:600;margin-top:10px}a{color:#1F3D0C}</style></head><body><div class="w">
-<div class="top"><h1>Pay invoice #${x(p.d.job.job_no)}</h1><div class="mini">Septic Specialists LLC · ${x(COMPANY.phone)}${p.d.job.site_address ? " · " + x(p.d.job.site_address) : ""}</div></div>
-<div class="mini">Amount due</div><div class="amt">${amt(p.balanceCents)}</div>
+<div class="top"><h1>${p.deposit ? `Deposit for ${word}` : `Pay ${word}`} #${x(p.d.job.job_no)}</h1><div class="mini">Septic Specialists LLC · ${x(COMPANY.phone)}${p.d.job.site_address ? " · " + x(p.d.job.site_address) : ""}</div></div>
+<div class="mini">${p.deposit ? `Deposit due${p.d.totals.deposit_label ? ` (${x(p.d.totals.deposit_label)} of ${amt(Math.round(p.d.totals.total * 100))})` : ` toward ${amt(Math.round(p.d.totals.total * 100))}`}` : "Amount due"}</div><div class="amt">${amt(p.balanceCents)}</div>
+${p.deposit && bal - p.balanceCents >= 50 ? `<div class="mini"><a href="${x(url.origin + "/api/crm/public/pay/" + token + "?full=1" + (p.doc === "quote" ? "&doc=quote" : ""))}">Pay the full ${amt(bal)} instead</a></div>` : p.full && p.d.totals.deposit_due >= 0.5 ? `<div class="mini"><a href="${x(url.origin + "/api/crm/public/pay/" + token + (p.doc === "quote" ? "?doc=quote" : ""))}">Just pay the deposit (${amt(Math.round(p.d.totals.deposit_due * 100))})</a></div>` : ""}
 <div class="note">${x(surchargeNotice(cfg))} The fee is shown before you pay.</div>
 <div id="pe"></div><div id="sum"></div><button id="go">Continue</button><div class="err" id="err"></div>
-<p class="mini" style="margin-top:16px"><a href="${x(back)}">View the invoice</a> · Secure payment by Stripe</p></div>
+<p class="mini" style="margin-top:16px"><a href="${x(back)}">View the ${word}</a> · Secure payment by Stripe</p></div>
 <script>const C=${conf};const stripe=Stripe(C.pk);const money=c=>"$"+(c/100).toLocaleString("en-US",{minimumFractionDigits:2,maximumFractionDigits:2});
 const elements=stripe.elements({mode:"payment",amount:C.bal,currency:"usd",paymentMethodCreation:"manual",appearance:{theme:"stripe",variables:{colorPrimary:"#1F3D0C",borderRadius:"10px"}}});
 const pe=elements.create("payment",{layout:"tabs"});pe.mount("#pe");
 const go=document.getElementById("go"),sum=document.getElementById("sum"),err=document.getElementById("err");let quote=null;
 function reset(){if(!quote)return;quote=null;sum.innerHTML="";go.textContent="Continue";elements.update({amount:C.bal});}
 pe.on("change",reset);
-async function post(path,body){const r=await fetch(C.base+"/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok&&r.status!==409)throw new Error(d.error||"Something went wrong. Please try again.");return d;}
+async function post(path,body){body.full=C.full;body.doc=C.doc;const r=await fetch(C.base+"/"+path,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});const d=await r.json().catch(()=>({}));if(!r.ok&&r.status!==409)throw new Error(d.error||"Something went wrong. Please try again.");return d;}
 async function token(){const s=await elements.submit();if(s.error)throw new Error(s.error.message);const t=await stripe.createConfirmationToken({elements,params:{return_url:C.back+"&paid=1"}});if(t.error)throw new Error(t.error.message);return t.confirmationToken.id;}
 function show(q){quote=q;const kind=q.kind==="credit"?"credit card":q.kind==="us_bank_account"?"bank account":q.kind==="debit"||q.kind==="prepaid"?q.kind+" card":"payment method";
-sum.innerHTML='<table><tr><td>Invoice</td><td class="n">'+money(C.bal)+'</td></tr>'+(q.fee?'<tr><td>Card processing fee ('+C.pct+'%, credit card)</td><td class="n">'+money(q.fee)+'</td></tr>':'<tr><td class="mini" colspan="2">No fee for this '+kind+'.</td></tr>')+'<tr class="t"><td>Total</td><td class="n">'+money(q.total)+'</td></tr></table>'+(q.fee?'<div class="mini">Want to skip the fee? Change to a debit card or bank account above.</div>':'');
+sum.innerHTML='<table><tr><td>'+C.what+'</td><td class="n">'+money(C.bal)+'</td></tr>'+(q.fee?'<tr><td>Card processing fee ('+C.pct+'%, credit card)</td><td class="n">'+money(q.fee)+'</td></tr>':'<tr><td class="mini" colspan="2">No fee for this '+kind+'.</td></tr>')+'<tr class="t"><td>Total</td><td class="n">'+money(q.total)+'</td></tr></table>'+(q.fee?'<div class="mini">Want to skip the fee? Change to a debit card or bank account above.</div>':'');
 go.textContent="Pay "+money(q.total);}
 go.onclick=async()=>{err.textContent="";go.disabled=true;try{
  if(!quote){const q=await post("quote",{confirmation_token:await token()});if(q.fee)await elements.update({amount:q.total});show(q);return;}
@@ -198,21 +205,25 @@ go.onclick=async()=>{err.textContent="";go.disabled=true;try{
 
 // Customer clicks "Pay online": make a Checkout page for whatever is still owed and send them there.
 export async function publicPay(env, token, url) {
-  const backTo = (q = "") => `${url.origin}/api/crm/public/doc/${token}?type=invoice${q}`;
+  const full = url.searchParams.get("full") === "1";
+  let docType = "invoice";
+  const backTo = (q = "") => `${url.origin}/api/crm/public/doc/${token}?type=${docType}${q}`;
   const textPage = (msg, status = 200) => new Response(msg, { status, headers: { "Content-Type": "text/plain; charset=utf-8" } });
   const j = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE doc_token = ? AND active = 1").bind(token).first();
   if (!j) return textPage(`This link has expired. Please call ${COMPANY.phone}.`, 404);
   if (!stripeOn(env)) return Response.redirect(backTo(), 303);
   const d = await docData(env, j.id);
-  const balance = r2(d.totals.balance);
+  if (d.job.status === "Quote" || url.searchParams.get("doc") === "quote") docType = "quote";
+  const balance = r2(dueNow(d.totals, full));
+  const deposit = !full && d.totals.deposit_due >= 0.5;
   if (balance < 0.5) return Response.redirect(backTo(balance <= 0.005 && d.totals.total > 0 ? "&paid=1" : ""), 303);
   const scfg = await surchargeLive(env);
   if (scfg) {
-    const p = await payJob(env, token);
+    const p = await payJob(env, token, full, docType);
     return new Response(payPageHtml(env, p, token, url, scfg), { headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex" } });
   }
   const email = d.billing.email || (d.customer && d.customer.email) || undefined;
-  const label = `Invoice #${d.job.job_no} · ${COMPANY.name}`;
+  const label = `${deposit ? "Deposit · " : ""}${docType === "quote" ? "Estimate" : "Invoice"} #${d.job.job_no} · ${COMPANY.name}`;
   try {
     const s = await stripe(env, "POST", "checkout/sessions", {
       mode: "payment",
@@ -221,8 +232,8 @@ export async function publicPay(env, token, url) {
       customer_email: email,
       line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: Math.round(balance * 100),
         product_data: { name: label, description: d.job.site_address ? `Job address: ${d.job.site_address}`.slice(0, 300) : undefined } } }],
-      metadata: { job_id: d.job.id, job_no: d.job.job_no, source: "septic-crm" },
-      payment_intent_data: { description: label, receipt_email: email, metadata: { job_id: d.job.id, job_no: d.job.job_no, source: "septic-crm" } },
+      metadata: { job_id: d.job.id, job_no: d.job.job_no, source: "septic-crm", ...(deposit ? { deposit: "1" } : {}) },
+      payment_intent_data: { description: label, receipt_email: email, metadata: { job_id: d.job.id, job_no: d.job.job_no, source: "septic-crm", ...(deposit ? { deposit: "1" } : {}) } },
       success_url: backTo("&paid=1"),
       cancel_url: backTo(),
     });
@@ -305,7 +316,8 @@ async function recordStripe(env, session, jobId, ctx) {
     else if (det && det.card) note = `Paid online · ${String(det.card.brand || "card").replace(/^\w/, (c) => c.toUpperCase())} ••${det.card.last4}`;
   } catch (e) { console.log("stripe pi lookup", String(e)); }
   const amount = r2(session.amount_total / 100);
-  const r = await recordPayment(env, jobId, { amount, method, note: `${note} · ${piId}`, paidAt: nyNowString().slice(0, 10), by: "Online payment", stripeId: piId }, ctx);
+  const dep = session.metadata && session.metadata.deposit === "1";
+  const r = await recordPayment(env, jobId, { amount, method, note: `${dep ? "Deposit · " : ""}${note} · ${piId}`, paidAt: nyNowString().slice(0, 10), by: "Online payment", stripeId: piId }, ctx);
   if (r.duplicate) return;
   const job = await env.CRM_DB.prepare("SELECT j.job_no, j.site_address, c.name FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE j.id = ?").bind(jobId).first();
   await officeAlert(env, `Payment received – job #${job.job_no}`, [["Amount", `$${amount.toFixed(2)}`], ["How", note], ["Customer", job.name], ["Address", job.site_address],
@@ -320,7 +332,9 @@ export async function payLink(env, jobId, url, ensureToken) {
   const t = await jobTotals(env, jobId);
   if (t.totals.balance < 0.5) return bad("Nothing is owed on this job.");
   const token = await ensureToken(env, job);
-  return json({ url: `${url.origin}/api/crm/public/pay/${token}`, invoice_url: `${url.origin}/api/crm/public/doc/${token}?type=invoice`, balance: t.totals.balance });
+  const dep = t.totals.deposit_due >= 0.5;
+  return json({ url: `${url.origin}/api/crm/public/pay/${token}`, full_url: dep ? `${url.origin}/api/crm/public/pay/${token}?full=1` : null, invoice_url: `${url.origin}/api/crm/public/doc/${token}?type=${job.status === "Quote" ? "quote" : "invoice"}`,
+    balance: t.totals.balance, due: dueNow(t.totals), deposit: dep ? t.totals.deposit_due : 0 });
 }
 
 /* ================================================================== QuickBooks Online */

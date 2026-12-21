@@ -1635,6 +1635,7 @@
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
+        <tr class="click dep" data-deposit><td>${t.deposit ? `Deposit${t.deposit_label ? ` (${esc(t.deposit_label)})` : ""} ${t.deposit_due < 0.005 ? `<span class="pill st-completed">Paid</span>` : `<span class="pill st-quote">${money(t.deposit_due)} due</span>`}` : `<span class="mini">+ Ask for a deposit</span>`}</td><td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
         ${b.payments.map((p) => `<tr data-pay="${p.id}" class="click"><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
       <div class="invbtns">
@@ -1642,7 +1643,7 @@
         <button class="btn small primary" data-send="invoice">Email invoice</button>
         <button class="btn small ghost" data-textdoc="quote">Text estimate</button>
         <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>
-        ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>Card / bank payment</button>` : ""}
+        ${S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>${t.deposit_due >= 0.5 ? "Take deposit" : "Card / bank payment"}</button>` : ""}
         <button class="btn small ghost" data-pay-add>Record payment</button>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>
@@ -1704,6 +1705,7 @@
       sheet("Remove payment?", `<p>${money(p.amount)} · ${esc(p.method || "")} · ${esc(p.paid_at)}${p.recorded_by ? ` · recorded by ${esc(p.recorded_by)}` : ""}</p>`, {
         submitLabel: "Remove payment", danger: true, submit: async () => { await api(`/payments/${p.id}`, { method: "DELETE" }); reload(); } });
     }));
+    card.querySelector("[data-deposit]").addEventListener("click", () => depositSheet(j, b, reload));
     const pl = card.querySelector("[data-paylink]");
     if (pl) pl.addEventListener("click", () => payLinkSheet(j, d));
     const qb = card.querySelector("[data-qbo]");
@@ -1714,7 +1716,7 @@
       reload();
     });
     card.querySelector("[data-pay-add]").addEventListener("click", () => sheet("Record payment", `
-      <div class="grid2"><div><label class="f">Amount</label><input class="i" name="amount" inputmode="decimal" value="${b.totals.balance > 0 ? b.totals.balance.toFixed(2) : ""}" required></div>
+      <div class="grid2"><div><label class="f">Amount</label><input class="i" name="amount" inputmode="decimal" value="${b.totals.deposit_due >= 0.5 ? b.totals.deposit_due.toFixed(2) : b.totals.balance > 0 ? b.totals.balance.toFixed(2) : ""}" required></div>
         <div><label class="f">Date</label><input class="i" type="date" name="paid_at" value="${esc(today())}"></div></div>
       <label class="f">Method</label><select class="i" name="method">${opts(S.meta.pay_methods, "Check")}</select>
       <label class="f">Note</label><input class="i" name="note" placeholder="Check #, last 4 of card, etc.">`, {
@@ -1768,14 +1770,50 @@
     }));
   }
 
+  /* ---------- deposit: a dollar amount or a percent of the total ---------- */
+  function depositSheet(j, b, reload) {
+    const t = b.totals, ty = j.deposit_type || "percent";
+    sheet(`Deposit for job #${j.job_no}`, `
+      <p class="mini" style="margin-top:0">The estimate and invoice show the deposit, and the online pay link charges it first (the customer can still choose to pay it all). Payments count toward it.</p>
+      <div class="seg" data-seg><button type="button" data-t="percent" class="${ty === "percent" ? "on" : ""}">Percent %</button><button type="button" data-t="amount" class="${ty === "amount" ? "on" : ""}">Dollar amount $</button></div>
+      <input type="hidden" name="type" value="${esc(ty)}">
+      <label class="f" data-lbl>${ty === "percent" ? "Percent of the total" : "Deposit amount"}</label>
+      <input class="i" name="value" inputmode="decimal" value="${j.deposit_value ? esc(+j.deposit_value) : ty === "percent" ? "50" : ""}" placeholder="${ty === "percent" ? "50" : "500.00"}" required>
+      <div class="chips" data-quick style="margin:8px 0 0;padding:0">${[25, 30, 50].map((n) => `<button type="button" class="chip" data-q="${n}">${n}%</button>`).join("")}</div>
+      <p class="mini" data-calc style="margin-top:10px"></p>`, {
+      submitLabel: "Save deposit",
+      extraFoot: j.deposit_type ? `<button type="button" class="btn ghost" data-rm style="margin-right:auto">Remove</button>` : "",
+      onOpen: (el, close) => {
+        const tyEl = el.querySelector("[name=type]"), v = el.querySelector("[name=value]"), calc = el.querySelector("[data-calc]"), lbl = el.querySelector("[data-lbl]"), quick = el.querySelector("[data-quick]");
+        const paint = () => {
+          const pct = tyEl.value === "percent", n = parseFloat(v.value) || 0;
+          const amt = pct ? Math.round(t.total * Math.min(n, 100)) / 100 : Math.min(n, t.total || n);
+          lbl.textContent = pct ? "Percent of the total" : "Deposit amount"; quick.style.display = pct ? "" : "none";
+          calc.innerHTML = n > 0 ? `Deposit: <b>${money(amt)}</b> of ${money(t.total)}${t.paid ? ` · ${money(t.paid)} already paid` : ""}${t.total ? "" : " · add line items so the percent has a total"}` : "";
+        };
+        el.querySelectorAll("[data-seg] button").forEach((bt) => bt.addEventListener("click", () => {
+          el.querySelectorAll("[data-seg] button").forEach((x) => x.classList.toggle("on", x === bt)); tyEl.value = bt.dataset.t; paint(); v.focus();
+        }));
+        quick.querySelectorAll("[data-q]").forEach((c) => c.addEventListener("click", () => { v.value = c.dataset.q; paint(); }));
+        v.addEventListener("input", paint); paint();
+        const rm = el.querySelector("[data-rm]");
+        if (rm) rm.addEventListener("click", async () => { await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: null } }); close(); toast("Deposit removed"); reload(); });
+      },
+      submit: async (f) => {
+        const r = await api(`/jobs/${j.id}/deposit`, { method: "PUT", body: { type: f.type, value: parseFloat(String(f.value).replace(/[$,%\s]/g, "")) } });
+        toast(`Deposit set · ${money(r.totals.deposit)}`); reload();
+      } });
+  }
+
   /* ---------- take a card / bank payment (Stripe) ---------- */
   async function payLinkSheet(j, d) {
     let r;
     try { r = await api(`/jobs/${j.id}/paylink`, { method: "POST" }); } catch (e) { toast(e.message, 6000); return; }
     const phones = (d.contacts || []).filter((c) => c.mobile || c.phone).map((c) => ({ value: c.mobile || c.phone, label: `${[c.first, c.last].filter(Boolean).join(" ") || c.type} · ${c.mobile || c.phone}` }));
-    const msg = `Hi, this is Septic Specialists. Here's a secure link to pay ${money(r.balance)} for job #${j.job_no} by card or bank transfer: ${r.url}`;
+    const msg = r.deposit ? `Hi, this is Septic Specialists. Here's a secure link to pay the ${money(r.deposit)} deposit for job #${j.job_no} by card or bank transfer: ${r.url}`
+      : `Hi, this is Septic Specialists. Here's a secure link to pay ${money(r.balance)} for job #${j.job_no} by card or bank transfer: ${r.url}`;
     sheet(`Payment for job #${j.job_no}`, `
-      <p style="margin-top:0">Balance: <b>${money(r.balance)}</b>. The link always charges what's still owed when it's opened, and the payment is recorded on the job by itself${qboOn() && S.meta.qbo.auto ? " and sent to QuickBooks" : ""}.</p>
+      <p style="margin-top:0">${r.deposit ? `Deposit due: <b>${money(r.deposit)}</b> (balance ${money(r.balance)}). The link charges the deposit first and lets the customer pay it all if they want; after the deposit is paid it` : `Balance: <b>${money(r.balance)}</b>. The link`} always charges what's still owed when it's opened, and the payment is recorded on the job by itself${qboOn() && S.meta.qbo.auto ? " and sent to QuickBooks" : ""}.</p>
       <a class="btn primary" href="${esc(r.url)}" target="_blank" rel="noopener" style="display:block;text-align:center;margin:12px 0">Take the payment now</a>
       <p class="mini" style="margin-top:-4px">Opens the secure Stripe page: type in the card the customer gives you, or hand them the phone.</p>
       <label class="f">Or send the customer this link</label>

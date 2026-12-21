@@ -247,6 +247,7 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/jobs\/(\d+)\/send$/)) && method === "POST") return office() || sendDoc(request, env, user, +m[1], url, ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/send\/draft$/)) && method === "POST") return office() || draftDocMessage(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/send-text$/)) && method === "POST") return office() || textDoc(request, env, user, +m[1], url, ctx);
+    if ((m = path.match(/^\/jobs\/(\d+)\/deposit$/)) && method === "PUT") return office() || saveDeposit(request, env, user, +m[1]);
     if (path === "/doc-preview" && method === "POST") return office() || docPreview(request, env, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/doc\.pdf$/)) && method === "GET") return office() || jobDocPdf(env, +m[1], url);
     if (path === "/property" && method === "GET") return office() || propertyLookup(env, url);
@@ -1446,7 +1447,27 @@ function totalsOf(items, payments, job) {
   const paid = payments.reduce((a, p) => a + Number(p.amount || 0), 0);
   // No line items (e.g. an older ServiceM8 job): fall back to the job's total.
   const total = items.length ? r2(subtotal + tax) : r2(job.total || 0);
-  return { subtotal: r2(items.length ? subtotal : total), tax: r2(tax), total, paid: r2(paid), balance: r2(total - paid), from_items: items.length > 0 };
+  // Deposit: a set amount or a percent of the total; it's covered once payments reach it.
+  let deposit = 0;
+  if (job.deposit_type === "percent" && Number(job.deposit_value) > 0) deposit = r2(total * Math.min(100, Number(job.deposit_value)) / 100);
+  else if (job.deposit_type === "amount" && Number(job.deposit_value) > 0) deposit = r2(Math.min(Number(job.deposit_value), total || Number(job.deposit_value)));
+  const deposit_due = deposit ? Math.max(0, r2(deposit - paid)) : 0;
+  return { subtotal: r2(items.length ? subtotal : total), tax: r2(tax), total, paid: r2(paid), balance: r2(total - paid), from_items: items.length > 0,
+    deposit, deposit_due, deposit_label: deposit ? (job.deposit_type === "percent" ? `${+Number(job.deposit_value).toFixed(2)}%` : "") : "" };
+}
+// What a customer pays now: the deposit while it's still owed, unless they choose to pay it all.
+export const dueNow = (t, full) => (!full && t.deposit_due >= 0.5 ? t.deposit_due : Math.max(0, t.balance));
+
+async function saveDeposit(request, env, user, jobId) {
+  const b = (await readJson(request)) || {};
+  const type = b.type === "percent" ? "percent" : b.type === "amount" ? "amount" : null;
+  const value = type ? Number(b.value) : null;
+  if (type && !(value > 0)) return bad("Enter the deposit amount.");
+  if (type === "percent" && value > 100) return bad("A percentage can't be over 100.");
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET deposit_type = ?, deposit_value = ?, updated_at = datetime('now') WHERE id = ?").bind(type, type ? r2(value) : null, jobId).run();
+  const { totals } = await jobTotals(env, jobId);
+  await systemNote(env, jobId, user, type ? `Deposit set: ${type === "percent" ? `${+value}% (${money(totals.deposit)})` : money(totals.deposit)}` : "Deposit removed");
+  return json({ ok: true, totals });
 }
 
 export async function jobTotals(env, jobId) {
@@ -1682,7 +1703,7 @@ export async function docData(env, jobId) {
   return { ...d, customer, billing, terms, layout: parseLayout(await getSetting(env, "doc_layout")) };
 }
 
-function docHtml(d, type, origin, { forCustomer, payUrl, justPaid, sig, token, feeNote } = {}) {
+function docHtml(d, type, origin, { forCustomer, payUrl, payFullUrl, justPaid, sig, token, feeNote } = {}) {
   const j = d.job, t = d.totals;
   const isQuote = type === "quote";
   const L = d.layout || parseLayout(null), LT = isQuote ? L.quote : L.invoice, C = LT.cols;
@@ -1715,7 +1736,7 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 .bar{max-width:820px;margin:16px auto 0;display:flex;gap:10px;justify-content:flex-end;padding:0 4px}
 .bar button,.bar a{background:#1F3D0C;color:#fff;border:0;border-radius:10px;padding:10px 16px;font-weight:700;cursor:pointer;text-decoration:none;font-size:14px}
 .bar a.pay{background:#8DC63F;color:#1F3D0C}.paybox{margin-top:22px;text-align:center}.paybox a{display:inline-block;background:#8DC63F;color:#1F3D0C;font-weight:800;font-size:17px;padding:14px 26px;border-radius:12px;text-decoration:none}
-.paybox .sm{margin-top:8px}.thanks{max-width:820px;margin:14px auto 0;background:#E7F4D6;border:1px solid #8DC63F;color:#1F3D0C;border-radius:10px;padding:12px 16px;font-weight:600}
+.paybox .sm{margin-top:8px}.paybox a.alt{display:inline;background:none;color:#1F3D0C;font-size:14px;padding:0;text-decoration:underline;font-weight:700}.dep td{color:#3d4a35}.thanks{max-width:820px;margin:14px auto 0;background:#E7F4D6;border:1px solid #8DC63F;color:#1F3D0C;border-radius:10px;padding:12px 16px;font-weight:600}
 .appr{margin-top:22px;border:2px solid #8DC63F;border-radius:12px;padding:16px 18px;background:#FBFDF7}.appr .l{color:#5A6652;font-size:11px;text-transform:uppercase;letter-spacing:.06em;font-weight:700;margin-bottom:6px}
 .appr.done{border-color:#2E5A12}.appr .sig{max-width:320px;max-height:110px;margin-top:8px;border-bottom:1px solid #1B2416}
 .appr input#ap-name{width:100%;max-width:420px;font-size:16px;padding:10px 12px;border:1px solid #C7D3BA;border-radius:8px;margin:4px 0 12px}
@@ -1728,7 +1749,7 @@ td{padding:9px 6px;border-bottom:1px solid #EEF2E8;vertical-align:top}.n{text-al
 @media print{body{background:#fff}.page{box-shadow:none;margin:0;padding:0;max-width:none}.bar,.paybox,.thanks{display:none}}
 @media (max-width:600px){.page{padding:22px 18px;margin:0;border-radius:0}.meta{grid-template-columns:1fr 1fr}.tot{width:100%}.top img{height:52px}}
 </style></head><body>
-<div class="bar">${payUrl ? `<a class="pay" href="${esc(payUrl)}">Pay ${money(t.balance)} online</a>` : ""}<button onclick="window.print()">Print / Save as PDF</button></div>
+<div class="bar">${payUrl ? `<a class="pay" href="${esc(payUrl)}">Pay ${t.deposit_due >= 0.5 ? "deposit " : ""}${money(dueNow(t))} online</a>` : ""}<button onclick="window.print()">Print / Save as PDF</button></div>
 ${justPaid ? `<div class="thanks">Thank you! Your payment is going through. You'll get a receipt by email, and this page shows it as paid once it's recorded (bank payments take a few business days).</div>` : ""}
 <div class="page">
 <div class="top">${L.logo ? `<img src="${esc(origin)}/logo-300.png" alt="${esc(COMPANY.name)}">` : `<div class="coname">${esc(COMPANY.name)}</div>`}<div class="co"><b>${esc(COMPANY.name)}</b><br>${esc(COMPANY.phone)}<br>${esc(COMPANY.email)}<br>${esc(COMPANY.web)}</div></div>
@@ -1739,8 +1760,8 @@ ${justPaid ? `<div class="thanks">Thank you! Your payment is going through. You'
 ${!LT.desc ? "" : isQuote && j.description ? `<p class="desc">${esc(j.description)}</p>` : !isQuote && j.work_done ? `<p class="desc">${esc(j.work_done)}</p>` : ""}
 ${ncol ? `<table><thead><tr>${COLS.filter((c) => C[c]).map((c) => head[c]).join("")}</tr></thead><tbody>${lines}</tbody></table>` : ""}
 <table class="tot">${LT.subtotal ? `<tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>` : ""}${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
-<tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
-${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${money(t.balance)} online</a><div class="sm">Card or bank transfer · secure checkout by Stripe</div>${feeNote ? `<div class="sm">${esc(feeNote)}</div>` : ""}</div>` : ""}
+<tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>${t.deposit ? `<tr class="dep"><td>Deposit${t.deposit_label ? ` (${esc(t.deposit_label)})` : ""}${t.deposit_due < 0.005 ? " · paid ✓" : ""}</td><td class="n">${money(t.deposit)}</td></tr>` : ""}${pays}${!isQuote && d.payments.length ? `<tr class="due"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
+${payUrl ? `<div class="paybox"><a href="${esc(payUrl)}">Pay ${t.deposit_due >= 0.5 ? "the deposit, " : ""}${money(dueNow(t))} online</a>${payFullUrl && t.deposit_due >= 0.5 && t.balance - t.deposit_due >= 0.5 ? `<div class="sm" style="margin-top:8px"><a class="alt" href="${esc(payFullUrl)}">or pay the full ${money(t.balance)}</a></div>` : ""}<div class="sm">Card or bank transfer · secure checkout by Stripe</div>${feeNote ? `<div class="sm">${esc(feeNote)}</div>` : ""}</div>` : ""}
 <div class="terms">${esc(isQuote ? d.terms.quote : d.terms.invoice)}</div>
 ${isQuote ? approvalHtml(d, { forCustomer, sig, token }) : ""}
 </div></body></html>`;
@@ -1926,6 +1947,7 @@ async function docPdf(env, d, type, origin, sigDataUrl) {
   for (const [a, b] of tot) { T(a, W - M - 220, y, 10); T(b, W - M - 4, y, 10, font, ink, "right"); y -= 15; }
   page.drawRectangle({ x: W - M - 224, y: y + 9, width: 224, height: 1.5, color: green }); y -= 6;
   T("Total", W - M - 220, y, 13, bold, green); T(money(t.total), W - M - 4, y, 13, bold, green, "right"); y -= 18;
+  if (t.deposit) { T(`Deposit${t.deposit_label ? ` (${t.deposit_label})` : ""}${t.deposit_due < 0.005 ? " - paid" : " due"}`, W - M - 220, y, 10.5, bold); T(money(t.deposit), W - M - 4, y, 10.5, bold, ink, "right"); y -= 16; }
   if (type !== "quote" && d.payments.length) {
     for (const p of d.payments) { T(`Payment ${prettyDate(p.paid_at)}${p.method ? " - " + p.method : ""}`, W - M - 220, y, 9.5); T("-" + money(p.amount), W - M - 4, y, 9.5, font, ink, "right"); y -= 14; }
     T("Balance due", W - M - 220, y, 12, bold); T(money(Math.max(0, t.balance)), W - M - 4, y, 12, bold, ink, "right"); y -= 18;
@@ -1970,7 +1992,7 @@ function approvalHtml(d, { forCustomer, sig, token }) {
   if (!forCustomer) return `<div class="appr"><div class="l">Approval</div>Not approved yet. The customer can approve and sign from the emailed link.</div>`;
   if (j.status === "Unsuccessful") return "";
   return `<div class="appr" id="approve"><div class="l">Approve this estimate</div>
-<p>To go ahead with the work, type your name, sign below and tap <b>Approve estimate</b>.</p>
+<p>To go ahead with the work, type your name, sign below and tap <b>Approve estimate</b>.${t.deposit_due >= 0.5 ? ` A deposit of <b>${money(t.deposit_due)}</b> is due to get you on the schedule${d.stripe ? "; you can pay it online right after you approve" : ""}.` : ""}</p>
 <label>Full name<br><input id="ap-name" autocomplete="name" maxlength="120"></label>
 <div class="padwrap"><canvas id="ap-pad" aria-label="Sign here with your finger or mouse"></canvas><button type="button" id="ap-clear">Clear</button><span class="sm">Sign here</span></div>
 <label class="ck"><input type="checkbox" id="ap-ok"> I approve this estimate (${money(t.total)}) and the terms above, and authorize Septic Specialists to do the work.</label>
@@ -2015,9 +2037,14 @@ async function publicDoc(env, token, url) {
   if (!j) return new Response("This link has expired. Please call " + COMPANY.phone + ".", { status: 404, headers: { "Content-Type": "text/plain" } });
   const d = await docData(env, j.id);
   const type = url.searchParams.get("type") === "quote" ? "quote" : "invoice";
-  const payUrl = type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}` : null;
+  // Invoices: pay what's due (the deposit first, if one is still owed). Estimates: pay the deposit once it's approved.
+  d.stripe = stripeOn(env);
+  const payUrl = !stripeOn(env) ? null
+    : type === "invoice" && d.totals.balance >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}`
+    : type === "quote" && d.job.approved_at && d.totals.deposit_due >= 0.5 ? `${url.origin}/api/crm/public/pay/${token}?doc=quote` : null;
+  const payFullUrl = payUrl && type === "invoice" ? `${url.origin}/api/crm/public/pay/${token}?full=1` : null;
   const sc = payUrl ? await surchargeLive(env) : null;
-  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, feeNote: sc ? surchargeNotice(sc) : null, justPaid: url.searchParams.get("paid") === "1", sig: await approvalSig(env, d.job), token }), {
+  return new Response(docHtml(d, type, url.origin, { forCustomer: true, payUrl, payFullUrl, feeNote: sc ? surchargeNotice(sc) : null, justPaid: url.searchParams.get("paid") === "1", sig: await approvalSig(env, d.job), token }), {
     headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer" },
   });
 }
@@ -2128,6 +2155,7 @@ async function draftDocMessage(request, env, user, jobId) {
     `Line items:\n${d.items.map((i) => `- ${+Number(i.qty).toFixed(2)} x ${i.name} @ ${money(i.price)}`).join("\n") || "- (none)"}`,
     `Total: ${money(d.totals.total)}`, type === "invoice" && d.totals.paid ? `Paid so far: ${money(d.totals.paid)}; balance due: ${money(Math.max(0, d.totals.balance))}` : "",
     type === "invoice" && stripeOn(env) && d.totals.balance >= 0.5 ? "They can pay online by card or bank transfer from the invoice page (mention this once)." : "",
+    d.totals.deposit_due >= 0.5 ? `A deposit of ${money(d.totals.deposit_due)}${d.totals.deposit_label ? ` (${d.totals.deposit_label} of the total)` : ""} is due${type === "quote" ? " once they approve, to get on the schedule" : " now"}${stripeOn(env) ? "; they can pay it online from the " + (type === "quote" ? "estimate page after approving" : "invoice page") : ""} (mention this once, clearly).` : "",
     type === "quote" ? "They can review the estimate and approve it online with their signature from the link (mention this once)." : "",
     b.notes ? `Extra notes from the office to work in: ${clean(b.notes, 600)}` : "",
   ].filter(Boolean).join("\n");
