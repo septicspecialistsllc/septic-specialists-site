@@ -2,13 +2,15 @@
 (function () {
   const KEY = "crmAssistantChat";
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-  const SUGGEST = ["What's on the schedule tomorrow?", "Which jobs are ready to invoice?", "Who owes us money over 30 days?", "How many loads are left on the dump truck board?", "Revenue by person this month"];
+  const SUGGEST = ["What's on the schedule tomorrow?", "Which jobs are ready to invoice?", "Who owes us money over 30 days?", "How many loads are left on the dump truck board?", "Revenue by person this month", "Bedrooms and tank size for 123 Main St, Jacksonville?"];
 
-  // Small, safe markdown: bold, bullets, numbered lists, line breaks, and links to CRM pages only.
+  // Small, safe markdown: bold, italics, bullets, numbered lists, line breaks, links to CRM pages and https sources.
   function md(text) {
     const inline = (t) => esc(t)
       .replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
       .replace(/\[([^\]]+)\]\((#\/[\w\-/?=&.%]+)\)/g, '<a href="$2">$1</a>')
+      .replace(/\[([^\]]+)\]\((https:\/\/[^\s)"'<>]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>')
+      .replace(/(^|\s)_(\S[^_]*?)_(?=\s|$|[.,])/g, "$1<i>$2</i>")
       .replace(/`([^`]+)`/g, "<code>$1</code>");
     const out = []; let list = null;
     for (const raw of String(text || "").split("\n")) {
