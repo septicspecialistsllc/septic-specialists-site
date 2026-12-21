@@ -1422,7 +1422,8 @@ async function importPage(env, resource, cursor, since) {
             sm8Date(x.date) ? String(x.date).slice(0, 10) : null, sm8Date(x.quote_date) ? String(x.quote_date).slice(0, 10) : null,
             sm8Date(x.work_order_date) ? String(x.work_order_date).slice(0, 10) : null, sm8Date(x.completion_date) ? String(x.completion_date).slice(0, 10) : null,
             numOrNull(x.total_invoice_amount), x.quote_sent == 1 || x.quote_sent === true ? 1 : 0, x.invoice_sent == 1 || x.invoice_sent === true ? 1 : 0,
-            x.payment_processed == 1 || x.payment_processed === true ? 1 : 0, active, x.edit_date || null, JSON.stringify(raw), sm8Date(x.edit_date)));
+            // payment_received = paid in full. (payment_processed only means approved for accounting.)
+            x.payment_received == 1 || x.payment_received === true ? 1 : 0, active, x.edit_date || null, JSON.stringify(raw), sm8Date(x.edit_date)));
         stmts.push(D.prepare(`DELETE FROM crm_job_badges WHERE job_id = ${sub("crm_jobs")}`).bind(x.uuid));
         for (const bu of Array.isArray(badges) ? badges : [])
           stmts.push(D.prepare(`INSERT OR IGNORE INTO crm_job_badges (job_id, badge_id) SELECT j.id, b.id FROM crm_jobs j, crm_badges b WHERE j.sm8_uuid = ? AND b.sm8_uuid = ?`).bind(x.uuid, String(bu)));
@@ -1589,7 +1590,8 @@ async function refreshPaid(env) {
     `UPDATE crm_jobs SET amount_paid = (SELECT ifnull(SUM(amount), 0) FROM crm_payments p WHERE p.job_id = crm_jobs.id AND p.active = 1)
      WHERE id IN (SELECT DISTINCT job_id FROM crm_payments)
        AND amount_paid IS NOT (SELECT ifnull(SUM(amount), 0) FROM crm_payments p WHERE p.job_id = crm_jobs.id AND p.active = 1)`).run();
-  await env.CRM_DB.prepare("UPDATE crm_jobs SET paid = 1 WHERE ifnull(total, 0) > 0 AND amount_paid >= total - 0.005 AND paid = 0").run();
+  // A job with a price is paid only when its recorded payments cover the total (both ways: a raised total reopens it).
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET paid = (ifnull(amount_paid, 0) >= total - 0.005) WHERE ifnull(total, 0) > 0 AND paid <> (ifnull(amount_paid, 0) >= total - 0.005)").run();
 }
 
 async function invoicing(env, url) {
