@@ -153,11 +153,15 @@
         const { receipt, extra } = await api("/receipts", { method: "POST", body });
         store.set("truck", body.truck); store.set("pit", String(body.supplier_id));
         btn.textContent = "Making the receipt…";
-        const bytes = await pitPdf(receipt, job);
-        const fd = new FormData(); fd.append("file", new Blob([bytes], { type: "application/pdf" }), `Pit receipt ${receipt.receipt_no}.pdf`);
-        fd.append("email", $("[data-email]").checked && !$("[data-email]").disabled ? "1" : "0");
+        let bytes;
+        try { bytes = await pitPdf(receipt, job); }
+        catch (e) { throw new Error(`Receipt ${receipt.receipt_no} is saved, but the PDF couldn't be made (${e.message}). Tell the office so they can finish it.`); }
         btn.textContent = "Sending…";
-        const r = await api(`/receipts/${receipt.id}/pdf`, { method: "POST", raw: fd });
+        // Sent as JSON (base64) — the phone app's web view drops file uploads.
+        let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+        let r;
+        try { r = await api(`/receipts/${receipt.id}/pdf`, { method: "POST", body: { pdf_b64: btoa(bin), email: $("[data-email]").checked && !$("[data-email]").disabled ? "1" : "0" } }); }
+        catch (e) { throw new Error(e.message === "Failed to fetch" ? `Receipt ${receipt.receipt_no} is saved, but sending the PDF failed — tell the office so they can finish it.` : e.message); }
         setupCache = null;
         s.body.innerHTML = `<div class="rc-done"><div style="font-size:2.4rem">✅</div><div class="mini">Receipt</div><div class="no">${esc(receipt.receipt_no)}</div>
           <p>${esc(receipt.loads)} load${receipt.loads == 1 ? "" : "s"} of ${esc(receipt.material)} from ${esc(receipt.supplier_name)} · saved to job #${esc(job.job_no)}.</p>

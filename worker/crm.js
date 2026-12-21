@@ -2385,11 +2385,25 @@ async function createReceipt(request, env, user) {
 async function receiptPdf(request, env, user, id) {
   const rec = await env.CRM_DB.prepare("SELECT * FROM crm_receipts WHERE id = ?").bind(id).first();
   if (!rec || (!isOffice(user) && rec.user_id !== user.id)) return bad("Not found.", 404);
-  let form; try { form = await request.formData(); } catch { return bad("That receipt didn't come through. Try again."); }
-  const f = form.get("file");
-  if (!f || typeof f !== "object" || !f.size) return bad("The receipt PDF is missing.");
-  if (f.size > 10 * 1024 * 1024) return bad("That receipt is too big.");
-  const buf = await f.arrayBuffer();
+  // Two ways in: JSON with the PDF as base64 (the phone app sends this — its web view can't post files reliably),
+  // or a multipart form with a "file" field (older pages).
+  let buf, wantEmail;
+  if ((request.headers.get("Content-Type") || "").includes("application/json")) {
+    let body; try { body = await request.json(); } catch { return bad("That receipt didn't come through. Try again."); }
+    const b64 = String(body.pdf_b64 || "").replace(/^data:[^,]*,/, "");
+    if (!b64) return bad("The receipt PDF is missing.");
+    if (b64.length > 14 * 1024 * 1024) return bad("That receipt is too big.");
+    try { buf = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)).buffer; } catch { return bad("That receipt didn't come through. Try again."); }
+    wantEmail = body.email === "1" || body.email === true;
+  } else {
+    let form; try { form = await request.formData(); } catch { return bad("That receipt didn't come through. Try again."); }
+    const f = form.get("file");
+    if (!f || typeof f !== "object" || !f.size) return bad("The receipt PDF is missing.");
+    if (f.size > 10 * 1024 * 1024) return bad("That receipt is too big.");
+    buf = await f.arrayBuffer();
+    wantEmail = wantEmail;
+  }
+  if (!buf.byteLength) return bad("The receipt PDF is missing.");
   const label = rec.kind === "pit" ? "Pit receipt" : rec.kind === "dump" ? "Dump receipt" : "Pump-out receipt";
   const name = safeName(`${label} ${rec.receipt_no}.pdf`);
   const out = { ok: true };

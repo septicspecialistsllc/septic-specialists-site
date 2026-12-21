@@ -1,7 +1,7 @@
 // CRM service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; job data and files always come from the network.
-const CACHE = "crm-v3";
-const SHELL = ["/crm/", "/crm/app.css?v=3", "/crm/app.js?v=3", "/crm/assistant.js?v=1", "/crm/siteplan.js?v=1", "/crm/receipts.js?v=4", "/crm/stats.js?v=1", "/crm/icon-192.png", "/crm/icon-180.png"];
+const CACHE = "crm-v4";
+const SHELL = ["/crm/", "/crm/app.css?v=3", "/crm/app.js?v=3", "/crm/assistant.js?v=1", "/crm/siteplan.js?v=1", "/crm/receipts.js?v=5", "/crm/stats.js?v=1", "/crm/icon-192.png", "/crm/icon-180.png"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
