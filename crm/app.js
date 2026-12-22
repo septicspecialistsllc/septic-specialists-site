@@ -526,7 +526,7 @@
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
-    jobActionBar(j, d, reload, { edit, J });
+    setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
     if (window.Receipts) {
       const rl = $app.querySelector("[data-rcptlist]");
@@ -1657,9 +1657,9 @@
       const f = el.closest(".fold"); if (f && f.classList.contains("folded")) { const h = f.querySelector("h3"); if (h) h.click(); }
       el.scrollIntoView({ behavior: "smooth", block: "center" }); if (then) setTimeout(() => then(el), 350);
     };
-    const nextVisit = () => { const mine = (d.visits || []).filter((v) => !v.checked_out_at).sort((a, b) => a.start_at.localeCompare(b.start_at)); return mine.find((v) => v.checked_in_at) || mine[0] || null; };
+    const nextVisit = () => { const mine = (Array.isArray(d.visits) ? d.visits : []).filter((v) => v && v.id && !v.checked_out_at).sort((a, b) => String(a.start_at || "").localeCompare(String(b.start_at || ""))); return mine.find((v) => v.checked_in_at) || mine[0] || null; };
     const nv = nextVisit(), addr = j.site_address;
-    const phone = (d.contacts || []).map((c) => c.mobile || c.phone).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone));
+    const phone = (Array.isArray(d.contacts) ? d.contacts : []).map((c) => c && (c.mobile || c.phone)).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone)) || j.contact_mobile || j.contact_phone;
     const list = [
       { k: "note", label: "Note", icon: "📝", run: () => noteSheet(j, reload) },
       { k: "camera", label: "Camera", icon: "📷", run: () => jobCamera(j, reload) },
@@ -1691,7 +1691,7 @@
     const bar = document.createElement("nav"); bar.className = "jobbar"; bar.setAttribute("aria-label", "Job actions");
     bar.innerHTML = picks.map((k) => `<button type="button" data-ja="${k}" title="${esc(byK[k].label)}" aria-label="${esc(byK[k].label)}"><span>${byK[k].icon}</span></button>`).join("")
       + `<button type="button" data-jamore title="More job actions" aria-label="More job actions"><span class="dots">•••</span></button>`;
-    $app.appendChild(bar); $app.querySelector("main").classList.add("hasbar");
+    $app.appendChild(bar); const mn = $app.querySelector("main"); if (mn) mn.classList.add("hasbar");
     bar.querySelectorAll("[data-ja]").forEach((b) => b.addEventListener("click", () => byK[b.dataset.ja].run()));
     bar.querySelector("[data-jamore]").addEventListener("click", () => jobActionsSheet(j, d, reload, ctx, acts));
   }
@@ -1751,7 +1751,7 @@
     const close = () => { stop(); shots.forEach((s) => URL.revokeObjectURL(s.url)); ov.remove(); if (!document.querySelector(".scrim")) document.body.style.overflow = ""; };
     const pickFiles = () => {
       const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.multiple = true; inp.style.display = "none"; document.body.appendChild(inp);
-      inp.addEventListener("change", () => { [...inp.files].forEach(addBlob); inp.remove(); }); inp.click();
+      inp.addEventListener("change", async () => { const fs = [...inp.files]; inp.remove(); for (const f of fs) addBlob(await shrinkPhoto(f)); }); inp.click();
     };
     const tagPicker = (current, onPick) => {
       const box = document.createElement("div"); box.className = "ctagsheet";
@@ -1780,24 +1780,17 @@
       };
       ov.appendChild(box); draw();
     };
-    const save = async () => {
+    const save = () => {
       if (saving) return; if (!shots.length) return close();
-      saving = true; const btn = ov.querySelector("[data-csave]"); btn.disabled = true;
-      const stamp = new Date().toLocaleString("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).replace(/[\/:,]/g, "-").replace(/\s+/g, "");
-      try {
-        for (let i = 0; i < shots.length; i += 8) {
-          btn.textContent = `Saving ${Math.min(i + 8, shots.length)}/${shots.length}…`;
-          const fd = new FormData();
-          shots.slice(i, i + 8).forEach((s, k) => {
-            const ext = (s.blob.type || "image/jpeg").split("/")[1].replace("jpeg", "jpg");
-            const base = (s.tag || "Photo").replace(/[^\w .-]+/g, "").trim() || "Photo";
-            fd.append("file", new File([s.blob], s.blob.name && !s.tag ? s.blob.name : `${base} ${j.job_no} ${stamp}-${i + k + 1}.${ext}`, { type: s.blob.type || "image/jpeg" }));
-            fd.append("tag", s.tag || "");
-          });
-          await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd });
-        }
-        toast(`${shots.length} photo${shots.length === 1 ? "" : "s"} saved to the diary`); close(); reload();
-      } catch (e) { toast(e.message); saving = false; btn.disabled = false; paint(); }
+      saving = true;
+      const stamp = new Date().toLocaleString("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).replace(/[\\/:,]/g, "-").replace(/\s+/g, "");
+      const items = shots.map((s, i) => {
+        const ext = (s.blob.type || "image/jpeg").split("/")[1].replace("jpeg", "jpg");
+        const base = (s.tag || "Photo").replace(/[^\w .-]+/g, "").trim() || "Photo";
+        return { file: new File([s.blob], `${base} ${j.job_no} ${stamp}-${i + 1}.${ext}`, { type: s.blob.type || "image/jpeg" }), tag: s.tag || "" };
+      });
+      shots.length = 0; close();
+      photoUploads(j, items, reload);
     };
     ov.querySelector("[data-cx]").addEventListener("click", () => {
       if (shots.length && !confirmInline()) return; close();
@@ -1811,13 +1804,65 @@
     ov.querySelector("[data-csave]").addEventListener("click", save);
     ov.querySelector("[data-cshut]").addEventListener("click", () => {
       if (!stream || !video.videoWidth) return pickFiles();
-      const c = document.createElement("canvas"); c.width = video.videoWidth; c.height = video.videoHeight;
-      c.getContext("2d").drawImage(video, 0, 0);
+      const k = Math.min(1, PHOTO_MAX / Math.max(video.videoWidth, video.videoHeight));
+      const c = document.createElement("canvas"); c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
+      c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
       const fl = ov.querySelector(".cflash"); fl.classList.remove("go"); void fl.offsetWidth; fl.classList.add("go");
-      c.toBlob((b) => b && addBlob(b), "image/jpeg", 0.88);
+      c.toBlob((b) => b && addBlob(b), "image/jpeg", 0.82);
     });
     paint(); start();
   }
+
+  const PHOTO_MAX = 1920; // long side, px: sharp enough for tank lids and filters, small enough for a weak cell signal
+  async function shrinkPhoto(f) {
+    try {
+      if (!/^image\/(jpeg|png|webp|heic|heif)/i.test(f.type || "")) return f;
+      const bm = await createImageBitmap(f, { imageOrientation: "from-image" });
+      const k = Math.min(1, PHOTO_MAX / Math.max(bm.width, bm.height));
+      if (k === 1 && f.size < 900000 && /jpeg/i.test(f.type)) { bm.close && bm.close(); return f; }
+      const c = document.createElement("canvas"); c.width = Math.round(bm.width * k); c.height = Math.round(bm.height * k);
+      c.getContext("2d").drawImage(bm, 0, 0, c.width, c.height); bm.close && bm.close();
+      const b = await new Promise((r) => c.toBlob(r, "image/jpeg", 0.82));
+      return b && b.size < f.size ? b : f;
+    } catch { return f; }
+  }
+
+  // Background photo upload: one photo per request with retries, a small progress pill, and the job's diary refreshed when done.
+  const UPQ = []; let upBusy = false;
+  function photoUploads(j, items, reload) {
+    items.forEach((it) => UPQ.push({ ...it, j, reload, tries: 0 }));
+    upPill(); if (!upBusy) upRun();
+  }
+  function upPill(msg, bad) {
+    let p = document.querySelector(".uppill");
+    if (!UPQ.length && !msg) { if (p) p.remove(); return; }
+    if (!p) { p = document.createElement("div"); p.className = "uppill"; document.body.appendChild(p); }
+    p.classList.toggle("bad", !!bad);
+    p.innerHTML = msg || `<span class="spin"></span> Uploading ${UPQ.length} photo${UPQ.length === 1 ? "" : "s"}…`;
+  }
+  async function upRun() {
+    upBusy = true; let done = 0; const jobs = new Map();
+    while (UPQ.length) {
+      const it = UPQ[0];
+      const fd = new FormData(); fd.append("file", it.file); fd.append("tag", it.tag);
+      try { await api(`/jobs/${it.j.id}/files`, { method: "POST", raw: fd }); UPQ.shift(); done++; jobs.set(it.j.id, it); upPill(); }
+      catch (e) {
+        it.tries++;
+        if (it.tries >= 4) {
+          upBusy = false;
+          upPill(`⚠️ ${UPQ.length} photo${UPQ.length === 1 ? "" : "s"} didn't upload (${esc(e.message)}). <button type="button" data-upretry>Try again</button>`, true);
+          const b = document.querySelector("[data-upretry]"); if (b) b.addEventListener("click", () => { UPQ.forEach((x) => (x.tries = 0)); upPill(); upRun(); });
+          return;
+        }
+        upPill(`<span class="spin"></span> Weak signal, retrying… ${UPQ.length} photo${UPQ.length === 1 ? "" : "s"} left`);
+        await new Promise((r) => setTimeout(r, 2500 * it.tries));
+      }
+    }
+    upBusy = false; upPill();
+    if (done) toast(`${done} photo${done === 1 ? "" : "s"} saved to the diary`);
+    for (const it of jobs.values()) if (location.hash === `#/job/${it.j.id}`) { it.reload(); break; }
+  }
+  window.addEventListener("beforeunload", (e) => { if (UPQ.length) { e.preventDefault(); e.returnValue = ""; } });
 
   function noteSheet(j, reload) {
     sheet(`Note · job #${j.job_no}`, `<textarea class="i" name="body" rows="6" placeholder="What happened, what you found, anything the office should know" required></textarea>`, {

@@ -637,3 +637,6 @@ main.hasbar{padding-bottom:110px}
 .cam .crtag{position:absolute;left:6px;bottom:6px;background:#2F7CF6;color:#fff;border:0;border-radius:999px;padding:5px 10px;font-weight:700;font-size:.8rem;cursor:pointer}
 .cam .crdel{position:absolute;right:6px;top:6px;background:#000a;color:#fff;border:0;border-radius:50%;width:34px;height:34px;display:grid;place-items:center;cursor:pointer}.cam .crdel svg{width:18px;height:18px}
 .phtag{display:inline-block;background:#2F7CF6;color:#fff;font-weight:700;font-size:.75rem;border-radius:999px;padding:2px 9px;margin-top:4px}
+.uppill{white-space:nowrap;position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top,0px));z-index:220;background:#1F3D0C;color:#fff;font-weight:600;font-size:.9rem;padding:9px 16px;border-radius:999px;box-shadow:0 6px 20px #0004;display:flex;gap:8px;align-items:center;max-width:calc(100% - 24px)}
+.uppill.bad{background:#B3261E}.uppill button{background:#fff;color:#B3261E;border:0;border-radius:999px;padding:4px 10px;font-weight:700;cursor:pointer}
+.uppill .spin{width:14px;height:14px;border:2px solid #fff6;border-top-color:#fff;border-radius:50%;animation:upspin .8s linear infinite;flex:none}@keyframes upspin{to{transform:rotate(360deg)}}
