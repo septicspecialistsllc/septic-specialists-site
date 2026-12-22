@@ -598,3 +598,8 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .ag-btns{flex-wrap:wrap}
 .asst [hidden]{display:none!important}
 .abrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}.abrow .mini{flex:1;min-width:160px}
+/* the work (installers/techs) and the crew checklist */
+.worklist{list-style:none;margin:0;padding:0}.worklist li{display:flex;justify-content:space-between;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);font-weight:600}.worklist li:last-child{border-bottom:0}.worklist b{color:var(--forest);white-space:nowrap}
+.citem{display:flex;align-items:flex-start;gap:10px;padding:9px 0;border-bottom:1px solid var(--line);cursor:pointer}.citem:last-child{border-bottom:0}.citem input{width:20px;height:20px;margin-top:1px;flex:none;accent-color:var(--forest-2)}
+.citem>span{flex:1;display:flex;flex-direction:column}.citem small{color:var(--muted)}.citem.done .ct{text-decoration:line-through;color:var(--muted)}.citem .iconbtn{margin-left:auto}
+.cadd{display:flex;gap:8px;margin-top:10px}.cadd .i{flex:1}

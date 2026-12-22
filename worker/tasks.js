@@ -54,9 +54,13 @@ async function listTasks(env, user, url) {
   const me = await myStaff(env, user);
   const scope = url.searchParams.get("scope") || "mine", jobId = intOrNull(url.searchParams.get("job_id")), done = url.searchParams.get("done") === "1";
   const where = ["t.active = 1"], bind = [];
-  if (jobId) { if (!(await canSeeJob(env, user, jobId))) return bad("Not allowed.", 403); where.push("t.job_id = ?"); bind.push(jobId); }
-  else if (scope === "all" && isOffice(user)) {}
-  else { where.push("(t.staff_id = ? OR (t.staff_id IS NULL AND t.created_by_user = ?))"); bind.push(me ? me.id : -1, user.id); }
+  // Two kinds of job tasks: the crew's checklist ("field") and the office's own. Crew only ever see the checklist.
+  const aud = !isOffice(user) ? "field" : url.searchParams.get("audience") === "field" ? "field" : url.searchParams.get("audience") === "office" ? "office" : null;
+  if (jobId) { if (!(await canSeeJob(env, user, jobId))) return bad("Not allowed.", 403); where.push("t.job_id = ?"); bind.push(jobId); if (aud) { where.push("ifnull(t.audience, 'office') = ?"); bind.push(aud); } }
+  else {
+    where.push("ifnull(t.audience, 'office') = 'office'"); // the Tasks page is the office's list
+    if (!(scope === "all" && isOffice(user))) { where.push("(t.staff_id = ? OR (t.staff_id IS NULL AND t.created_by_user = ?))"); bind.push(me ? me.id : -1, user.id); }
+  }
   where.push(done ? "t.done_at IS NOT NULL" : "t.done_at IS NULL");
   const rows = (await env.CRM_DB.prepare(`SELECT t.*, s.name AS staff, j.job_no, c.name AS customer FROM crm_tasks t LEFT JOIN crm_staff s ON s.id = t.staff_id
       LEFT JOIN crm_jobs j ON j.id = t.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE ${where.join(" AND ")}
@@ -68,9 +72,11 @@ async function saveTask(request, env, user, id) {
   const b = (await readJson(request)) || {};
   let old = null;
   if (id) { old = await env.CRM_DB.prepare("SELECT * FROM crm_tasks WHERE id = ? AND active = 1").bind(id).first(); if (!old) return bad("That task is gone.", 404); }
-  if (!isOffice(user)) { // crew: only tick off their own
+  if (!isOffice(user)) { // crew: tick off the checklist on their jobs, or a task given to them
     const me = await myStaff(env, user);
-    if (!old || !me || old.staff_id !== me.id || Object.keys(b).some((k) => k !== "done")) return bad("Only office staff can do that.", 403);
+    const onlyDone = old && !Object.keys(b).some((k) => k !== "done");
+    const ok = onlyDone && ((old.audience === "field" && old.job_id && (await canSeeJob(env, user, old.job_id))) || (me && old.staff_id === me.id));
+    if (!ok) return bad("Only office staff can do that.", 403);
   }
   // Ticking off: a repeating task rolls on to its next due date instead.
   if ("done" in b && old) {
@@ -82,7 +88,7 @@ async function saveTask(request, env, user, id) {
       return json({ ok: true, id, next });
     }
     await env.CRM_DB.prepare("UPDATE crm_tasks SET done_at = ?, done_by = ?, updated_at = datetime('now') WHERE id = ?").bind(b.done ? nyNowString().slice(0, 19) : null, b.done ? user.name : null, id).run();
-    if (b.done && old.job_id) await systemNote(env, old.job_id, user, `Task done: ${old.title}`);
+    if (b.done && old.job_id) await systemNote(env, old.job_id, user, `${old.audience === "field" ? "Checklist done" : "Task done"}: ${old.title}`);
     return json({ ok: true, id });
   }
   const v = {};
@@ -103,9 +109,10 @@ async function saveTask(request, env, user, id) {
     await env.CRM_DB.prepare(`UPDATE crm_tasks SET ${keys.map((k) => `${k} = ?`).join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...keys.map((k) => v[k]), id).run();
     return json({ ok: true, id });
   }
-  const r = await env.CRM_DB.prepare(`INSERT INTO crm_tasks (kind, title, notes, due_at, staff_id, job_id, repeat, created_by, created_by_user) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
-    .bind(v.kind, v.title, v.notes ?? null, v.due_at ?? null, v.staff_id ?? null, v.job_id ?? null, v.repeat ?? null, user.name, user.id).run();
-  if (v.job_id) await systemNote(env, v.job_id, user, `${v.kind === "reminder" ? "Reminder" : "Task"} added: ${v.title}${v.due_at ? ` (due ${v.due_at})` : ""}`);
+  const audience = b.audience === "field" && v.job_id ? "field" : "office";
+  const r = await env.CRM_DB.prepare(`INSERT INTO crm_tasks (kind, title, notes, due_at, staff_id, job_id, repeat, created_by, created_by_user, audience) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+    .bind(v.kind, v.title, v.notes ?? null, v.due_at ?? null, v.staff_id ?? null, v.job_id ?? null, v.repeat ?? null, user.name, user.id, audience).run();
+  if (v.job_id) await systemNote(env, v.job_id, user, audience === "field" ? `Added to the crew checklist: ${v.title}` : `${v.kind === "reminder" ? "Reminder" : "Task"} added: ${v.title}${v.due_at ? ` (due ${v.due_at})` : ""}`);
   return json({ ok: true, id: r.meta.last_row_id });
 }
 
@@ -119,7 +126,7 @@ async function deleteTask(env, user, id) {
 export async function dueTaskNotifications(env, user) {
   const me = await myStaff(env, user);
   const rows = (await env.CRM_DB.prepare(`SELECT t.*, j.job_no FROM crm_tasks t LEFT JOIN crm_jobs j ON j.id = t.job_id
-      WHERE t.active = 1 AND t.done_at IS NULL AND t.due_at IS NOT NULL AND (t.staff_id = ? OR (t.staff_id IS NULL AND t.created_by_user = ?))
+      WHERE t.active = 1 AND t.done_at IS NULL AND t.due_at IS NOT NULL AND ifnull(t.audience, 'office') = 'office' AND (t.staff_id = ? OR (t.staff_id IS NULL AND t.created_by_user = ?))
         AND (t.due_at <= ? OR (t.kind = 'reminder' AND t.repeat IS NOT NULL AND t.last_done_at >= datetime('now', '-1 day')))
       ORDER BY t.due_at DESC LIMIT 20`).bind(me ? me.id : -1, user.id, nowLocal()).all().catch(() => ({ results: [] }))).results;
   return rows.map((t) => ({ kind: t.kind === "reminder" ? "reminder" : "task",

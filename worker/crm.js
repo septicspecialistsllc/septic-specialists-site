@@ -572,7 +572,18 @@ async function getJob(env, user, id) {
   } else {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token", "qbo_invoice_id", "qbo_synced_total", "qbo_synced_at", "qbo_error"]) delete job[k];
   }
-  const diary = await buildDiary(env, job, { notes, files, visits, office: isOffice(user) });
+  // Installers / service techs (no estimate or payment rights): a plain list of the work, no prices, agreements or permits.
+  const field = !can(user, "billing") && !can(user, "payments");
+  let work_items = null;
+  if (field) {
+    work_items = (await q("SELECT name, qty FROM crm_job_items WHERE job_id = ? AND active = 1 ORDER BY sort, id", id))
+      .filter((it) => !/\b(agreements?|contracts?|permits?|deposits?|discount|surcharge|fees?|tax|warranty|financ\w*)\b/i.test(it.name))
+      .map((it) => ({ name: it.name, qty: Number(it.qty) || 1 }));
+    if (!isOffice(user)) permit = null;
+    for (const k of ["quote_date", "work_order_date", "repeat", "repeat_next", "repeat_parent", "approved_at", "approved_name", "approved_total", "approved_ip", "approved_sig_key", "deposit_type", "deposit_value", "cust_no_deposit"]) delete job[k];
+  }
+  const diary = await buildDiary(env, job, { notes, files: field ? files : files, visits, office: isOffice(user), field });
+  const filesOut = field ? files.filter((f) => !FIELD_HIDE.test(f.name.replace(/[_-]+/g, " "))) : files;
   let parcel = null, asbuilt = null;
   try {
     const pr = await env.CRM_DB.prepare("SELECT address, data, plan, created_at, asbuilt_at, asbuilt_by FROM crm_parcels WHERE job_id = ?").bind(id).first();
@@ -580,7 +591,7 @@ async function getJob(env, user, id) {
     if (pr && pr.asbuilt_at) asbuilt = { at: pr.asbuilt_at, by: pr.asbuilt_by };
   } catch (e) { console.log("crm parcel read", String(e)); }
   const sand = (await sandStatus(env, [id]).catch((e) => { console.log("sand status", String(e)); return {}; }))[id] || null;
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, asbuilt, permit, materials, billing, sand, can_edit: can(user, "jobs_edit"),
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes: field ? notes.filter((n) => !FIELD_HIDE.test(n.body)) : notes, files: filesOut, diary, parcel, asbuilt, permit, materials, billing, sand, work_items, field, can_edit: can(user, "jobs_edit"),
     can: { edit: can(user, "jobs_edit"), schedule: can(user, "schedule"), billing: can(user, "billing"), payments: can(user, "payments"), texts: can(user, "texts"), all: isOffice(user) } });
 }
 
@@ -2395,15 +2406,19 @@ async function refreshJobMessages(env, job) {
   if (stmts.length) { try { await runBatches(env, stmts); } catch (e) { console.log("crm messages save", String(e)); } }
 }
 
-async function buildDiary(env, job, { notes, files, visits, office }) {
+// What installers / service techs don't see in the diary: estimates, invoices, money, permits, agreements, office tasks.
+const FIELD_HIDE = /\b(estimates?|invoices?|quotes?|quoted|payments?|paid|deposits?|refund|surcharge|balance|owed|stripe|quickbooks|qbo|permits?|agreements?|contracts?|repeat(s|ing)?|application)\b|\$\s?\d|^(Task|Reminder) (added|done)|^Linked to permit|\/api\/crm\/public\//i;
+async function buildDiary(env, job, { notes, files, visits, office, field }) {
   const items = [];
   const at = (utc) => (utc ? utc.replace(" ", "T") + "Z" : null);
   for (const n of notes) {
     if (!office && /^Payment |^Invoice #|^Quote #/.test(n.body)) continue;
+    if (field && FIELD_HIDE.test(n.body)) continue;
     if (n.kind === "system" && /^(Added (file|\d+ files)|Filled form:)/.test(n.body)) continue; // the photo/file/form itself is in the diary
     items.push({ type: n.kind === "system" ? "system" : "note", at: at(n.kind === "sm8" ? nyToUtc(n.created_at) : n.created_at), by: n.author, body: n.body, sm8: n.kind === "sm8" });
   }
   for (const f of files) {
+    if (field && FIELD_HIDE.test(f.name.replace(/[_-]+/g, " "))) continue;
     const sm8 = f.uploaded_by === "ServiceM8";
     const ext = (f.name.split(".").pop() || "").toLowerCase();
     const image = /^image\//.test(f.mime || "") || ["jpg", "jpeg", "png", "gif", "webp", "heic"].includes(ext);
@@ -2417,6 +2432,7 @@ async function buildDiary(env, job, { notes, files, visits, office }) {
   try { msgs = (await env.CRM_DB.prepare("SELECT * FROM crm_messages WHERE job_id = ? ORDER BY sent_at DESC LIMIT 300").bind(job.id).all()).results; }
   catch (e) { console.log("crm messages read", String(e)); }
   for (const m of msgs) {
+    if (field && (FIELD_HIDE.test(m.subject || "") || FIELD_HIDE.test(m.body || "") || (m.attachments && FIELD_HIDE.test(m.attachments)))) continue;
     items.push({ type: m.channel, at: at(m.sent_at), by: m.direction === "in" ? "Customer" : m.sent_by || (m.via === "servicem8" ? "ServiceM8" : ""),
       direction: m.direction, to: m.to_addr, from: m.from_addr, subject: m.subject, body: m.body, via: m.via, opened_at: at(m.opened_at), bounced: !!m.bounced,
       status: m.status || null, unread: !!m.unread,

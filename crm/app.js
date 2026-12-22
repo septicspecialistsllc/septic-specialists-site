@@ -438,12 +438,19 @@
           <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
+        ${d.work_items ? `<div class="card"><h3>The work${d.work_items.length ? `<span class="count">${d.work_items.length}</span>` : ""}</h3>${d.work_items.length
+          ? `<ul class="worklist">${d.work_items.map((it) => `<li><span>${esc(it.name)}</span>${it.qty !== 1 ? `<b>× ${esc(String(+it.qty.toFixed(2)))}</b>` : ""}</li>`).join("")}</ul>`
+          : `<div class="none">No items listed yet; see the job description above.</div>`}</div>` : ""}
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
         <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${sched ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
           ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}${(() => { const c = typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat; return (c.times ? ` · ${c.times} more` : "") + (c.confirm_days !== null && c.confirm_days !== undefined ? ` · confirms ${c.confirm_days} day${c.confirm_days == 1 ? "" : "s"} before` : ""); })()}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
           ${sched ? `<div class="kbtns"><button class="btn small ghost" data-kbook="pump">${I.plus} Pump-out</button><button class="btn small ghost" data-kbook="dump">${I.plus} Dump truck</button></div>` : ""}</div>
-        <div class="card fold" data-jtasks data-fold="tasks" data-fold-default="open"><h3>Tasks<span class="count" data-tcount></span>${edit ? `<button class="btn small ghost act" data-tadd>${I.plus} Task</button>` : ""}</h3><div data-tlist><div class="mini">Loading…</div></div></div>
+        <div class="card fold" data-clist data-fold="checklist" data-fold-default="open"><h3>${J.all ? "Crew checklist" : "Checklist"}<span class="count" data-ccount></span></h3>
+          ${J.all ? `<p class="mini" style="margin:-4px 0 8px">What the installers / techs on this job see and tick off. Not your office tasks.</p>` : ""}
+          <div data-citems><div class="mini">Loading…</div></div>
+          ${edit ? `<form class="cadd" data-cadd><input class="i" data-ctitle placeholder="Add a step for the crew, e.g. Install 2 risers" maxlength="200"><button class="btn small dark">${I.plus} Add</button></form>` : ""}</div>
+        ${J.all ? `<div class="card fold" data-jtasks data-fold="tasks" data-fold-default="open"><h3>Office tasks<span class="count" data-tcount></span>${edit ? `<button class="btn small ghost act" data-tadd>${I.plus} Task</button>` : ""}</h3><div data-tlist><div class="mini">Loading…</div></div></div>` : ""}
         ${J.texts ? "" : "<!--"}<div class="card chat fold" data-chat data-fold="chat" data-fold-default="open"><h3>Texts with the customer<span class="count" data-chatn></span></h3><div class="chatlog" data-chatlog aria-live="polite"><div class="mini">Loading…</div></div>
           <form class="chatin" data-chatform><div class="chatto"><label class="mini" for="chatto">To</label><select class="i" id="chatto" data-chatto></select><input class="i hidden" data-chatother type="tel" placeholder="(904) 555-1234"></div>
             <div class="chatrow"><textarea class="i" data-chatmsg rows="1" maxlength="1600" placeholder="Type a text…" aria-label="Text message"></textarea><button class="btn primary" type="submit">Send</button></div>
@@ -472,7 +479,7 @@
     setupFolds($app);
     const reload = () => showJob(id);
     setupChat(j, d);
-    loadJobTasks(j);
+    loadJobTasks(j); loadChecklist(j);
     { const ta = $app.querySelector("[data-tadd]"); if (ta) ta.addEventListener("click", () => taskSheet(null, { jobId: j.id, jobNo: j.job_no }, () => loadJobTasks(j))); }
     { const rb = $app.querySelector("[data-repeat]"); if (rb) rb.addEventListener("click", () => repeatSheet(j, d, reload)); }
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
@@ -696,10 +703,41 @@
     wireTaskRows($app, r.tasks, reload);
     const nb = $app.querySelector("[data-tnew]"); if (nb) nb.addEventListener("click", () => taskSheet(null, {}, reload));
   }
+  // The crew checklist: steps for the installers / techs on this job. They tick them off; the office adds and removes them.
+  async function loadChecklist(j) {
+    const box = $app.querySelector("[data-clist]"); if (!box) return;
+    const list = box.querySelector("[data-citems]"), office = isOffice();
+    try {
+      const [open, done] = await Promise.all([api(`/tasks?job_id=${j.id}&audience=field`), api(`/tasks?job_id=${j.id}&audience=field&done=1`)]);
+      const all = [...open.tasks, ...done.tasks];
+      box.querySelector("[data-ccount]").textContent = all.length ? `${done.tasks.length}/${all.length}` : "";
+      list.innerHTML = all.length ? all.map((t) => `<label class="citem ${t.done_at ? "done" : ""}"><input type="checkbox" data-ct="${t.id}" ${t.done_at ? "checked" : ""}>
+          <span><span class="ct">${esc(t.title)}</span>${t.done_at ? `<small>Done${t.done_by ? " by " + esc(t.done_by) : ""} · ${esc(when(t.done_at))}</small>` : t.notes ? `<small>${esc(t.notes)}</small>` : ""}</span>
+          ${office ? `<button type="button" class="iconbtn" data-cdel="${t.id}" aria-label="Remove">${I.x}</button>` : ""}</label>`).join("")
+        : `<div class="none">${office ? "Nothing for the crew yet. Add the steps below." : "No checklist on this job."}</div>`;
+      list.querySelectorAll("[data-ct]").forEach((c) => c.addEventListener("change", async () => {
+        c.disabled = true;
+        try { await api(`/tasks/${c.dataset.ct}`, { method: "PATCH", body: { done: c.checked } }); loadChecklist(j); }
+        catch (e) { toast(e.message); c.checked = !c.checked; c.disabled = false; }
+      }));
+      list.querySelectorAll("[data-cdel]").forEach((b) => b.addEventListener("click", async (e) => {
+        e.preventDefault(); try { await api(`/tasks/${b.dataset.cdel}`, { method: "DELETE" }); loadChecklist(j); } catch (x) { toast(x.message); }
+      }));
+    } catch (e) { list.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    const form = box.querySelector("[data-cadd]");
+    if (form && !form.dataset.wired) {
+      form.dataset.wired = "1";
+      form.addEventListener("submit", async (e) => {
+        e.preventDefault(); const inp = form.querySelector("[data-ctitle]"), title = inp.value.trim(); if (!title) return;
+        try { await api("/tasks", { method: "POST", body: { title, job_id: j.id, audience: "field" } }); inp.value = ""; loadChecklist(j); } catch (x) { toast(x.message); }
+      });
+    }
+  }
+
   async function loadJobTasks(j) {
     const box = $app.querySelector("[data-jtasks]"); if (!box) return;
     try {
-      const r = await api(`/tasks?job_id=${j.id}`);
+      const r = await api(`/tasks?job_id=${j.id}&audience=office`);
       box.querySelector("[data-tcount]").textContent = r.tasks.length || "";
       box.querySelector("[data-tlist]").innerHTML = r.tasks.length ? r.tasks.map((t) => taskRow(t, { showJob: false })).join("") : `<div class="none">No open tasks on this job.</div>`;
       wireTaskRows(box, r.tasks, () => loadJobTasks(j), { jobId: j.id, jobNo: j.job_no });
