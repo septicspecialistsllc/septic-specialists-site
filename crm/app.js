@@ -104,6 +104,7 @@
     if (res.status === 401 && !auth && !base) { S.me = null; authScreen("login"); throw new Error(data.error || "Please log in."); }
     if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status}).`);
     if (data.warnings && data.warnings.length) setTimeout(() => toast(data.warnings.join(" "), 6000), 300);
+    if (method === "POST" && /^\/visits\/\d+\/checkin$/.test(path)) window.dispatchEvent(new CustomEvent("crm:checkin", { detail: data }));
     return data;
   }
   function toast(msg, ms = 2600) {
@@ -440,13 +441,14 @@
       <div class="cols"><div>
         <div class="card"><h3>Job</h3>
           <div class="body" style="white-space:pre-wrap">${esc(j.description || "No description.")}</div>
-          ${j.work_done ? `<label class="f">Work done</label><div style="white-space:pre-wrap">${esc(j.work_done)}</div>` : ""}
           <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
         </div>
         ${d.work_items ? `<div class="card"><h3>The work${d.work_items.length ? `<span class="count">${d.work_items.length}</span>` : ""}</h3>${d.work_items.length
           ? `<ul class="worklist">${d.work_items.map((it) => `<li><span>${esc(it.name)}</span>${it.qty !== 1 ? `<b>× ${esc(String(+it.qty.toFixed(2)))}</b>` : ""}</li>`).join("")}</ul>`
           : `<div class="none">No items listed yet; see the job description above.</div>`}</div>` : ""}
+        <div class="card wdcard" data-wdcard><h3>Completed work<span class="mini" style="margin-left:8px;font-weight:400">goes on the invoice</span></h3>
+          <div data-wdbox>${wdView(j)}</div></div>
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
         <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${sched ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
@@ -533,6 +535,7 @@
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
+    wireWorkDone(j, reload);
     $app.querySelectorAll("[data-fdel]").forEach((b) => b.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       const fid = b.dataset.fdel, img = b.dataset.fimg;
@@ -1685,6 +1688,7 @@
       { k: "sms", label: "Send text message", icon: "💬", ok: J.texts, run: () => smsSheet(j, d, reload) },
       { k: "signoff", label: "Client sign-off", icon: "✍️", run: () => signoffSheet(j, reload) },
       { k: "checklist", label: "Checklist", icon: "☑️", run: card("[data-clist]") },
+      { k: "workdone", label: "Completed work", icon: "✅", run: () => wireWorkDone(j, reload, true) },
       { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
       { k: "scan", label: "Document scanner", icon: "📄", run: () => scanToJob(j, reload) },
       { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
@@ -1881,6 +1885,57 @@
     for (const it of jobs.values()) if (location.hash === `#/job/${it.j.id}`) { it.reload(); break; }
   }
   window.addEventListener("beforeunload", (e) => { if (UPQ.length) { e.preventDefault(); e.returnValue = ""; } });
+
+  /* ---------- completed work (the invoice's "Work done"), with AI help ---------- */
+  function wdView(j) {
+    return `${j.work_done ? `<div class="wdtext">${esc(j.work_done)}</div>` : `<div class="none">Not written yet. Once the work is finished, write what was done; it prints on the invoice.</div>`}
+      <div class="wdbtns"><button type="button" class="btn small ghost" data-wdedit>${I.edit} ${j.work_done ? "Edit" : "Write it"}</button><button type="button" class="btn small primary" data-wdai>✨ Help me write</button></div>`;
+  }
+  function wireWorkDone(j, reload, startEdit) {
+    const box = $app.querySelector("[data-wdbox]"); if (!box) return;
+    const view = () => { box.innerHTML = wdView(j); box.querySelector("[data-wdedit]").addEventListener("click", () => edit(false)); box.querySelector("[data-wdai]").addEventListener("click", () => edit(true)); };
+    const edit = (ai) => {
+      box.innerHTML = `<label class="f" style="margin-top:0">What did you do? <span class="mini" style="font-weight:400">A few words is fine; the AI fills in the rest from the job.</span></label>
+        <input class="i" data-wdhint placeholder="e.g. pumped 1000 gal tank, cleaned filter, lid cracked, replaced it" maxlength="400">
+        <label class="f">Completed work (prints on the invoice)</label>
+        <textarea class="i" data-wdtext rows="8" placeholder="We pumped the septic tank…">${esc(j.work_done || "")}</textarea>
+        <div class="wdbtns"><button type="button" class="btn small primary" data-wdgo>✨ Help me write</button><span style="flex:1"></span>
+          <button type="button" class="btn small ghost" data-wdcancel>Cancel</button><button type="button" class="btn small dark" data-wdsave>Save</button></div>`;
+      const ta = box.querySelector("[data-wdtext]"), hint = box.querySelector("[data-wdhint]"), go = box.querySelector("[data-wdgo]");
+      go.addEventListener("click", async () => {
+        go.disabled = true; const was = go.textContent; go.textContent = "✨ Writing…";
+        try {
+          const r = await api(`/jobs/${j.id}/work-done/draft`, { method: "POST", body: { hint: hint.value.trim(), current: ta.value.trim() } });
+          ta.value = r.draft || ta.value; ta.focus(); toast("Check it over and fix anything, then Save", 3500);
+        } catch (e) { toast(e.message); }
+        go.disabled = false; go.textContent = was;
+      });
+      box.querySelector("[data-wdcancel]").addEventListener("click", view);
+      box.querySelector("[data-wdsave]").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        try { const r = await api(`/jobs/${j.id}/work-done`, { method: "PUT", body: { work_done: ta.value } }); j.work_done = r.work_done; toast("Saved for the invoice"); reload(); }
+        catch (err) { toast(err.message); e.target.disabled = false; }
+      });
+      (ai ? hint : ta).focus();
+    };
+    view();
+    if (startEdit) { $app.querySelector("[data-wdcard]").scrollIntoView({ behavior: "smooth", block: "center" }); edit(true); }
+  }
+
+  /* ---------- after checking in: remind them to take site photos ---------- */
+  function photoNudge(jobId) {
+    if (!jobId) return;
+    const open = async () => {
+      if (location.hash !== `#/job/${jobId}`) { location.hash = `#/job/${jobId}`; await new Promise((r) => setTimeout(r, 1500)); }
+      const b = document.querySelector('[data-ja="camera"]'); if (b) b.click();
+      else { const more = document.querySelector("[data-jamore]"); if (more) { more.click(); setTimeout(() => { const c = document.querySelector('[data-jk="camera"]'); if (c) c.click(); }, 400); } }
+    };
+    sheet("📷 Take site photos", `<p style="margin-top:0">You're checked in. Before you start, take photos of the site: the tank lids, where you'll be working, and anything already broken or damaged.</p>
+      <p class="mini" style="margin-bottom:0">Then take more during the work and when you're done.${S.meta && S.meta.photo_reminder_min > 0 && S.meta.sms_enabled ? ` If there are no photos in ${S.meta.photo_reminder_min} minutes, you'll get a text reminder.` : ""}</p>`, {
+      submitLabel: "Open camera", submit: async () => { setTimeout(open, 50); },
+    });
+  }
+  window.addEventListener("crm:checkin", (e) => setTimeout(() => photoNudge(e.detail && e.detail.job_id), 700));
 
   /* ---------- document scanner → one PDF on the job ---------- */
   function scanToJob(j, reload) {
@@ -3059,6 +3114,8 @@
       <div class="card"><h3>Cloudflare secrets</h3><p>Add these in Cloudflare → Workers &amp; Pages → septic-specialists-site → Settings → Variables and Secrets (type: Secret). Don't paste them in chat.</p>
         <dl class="kv"><dt>TWILIO_ACCOUNT_SID</dt><dd>Twilio Console home page (starts with AC)</dd><dt>TWILIO_AUTH_TOKEN</dt><dd>Next to the Account SID</dd>
         <dt>TWILIO_FROM</dt><dd>Your Twilio number, like +19045551234</dd><dt>TWILIO_MESSAGING_SERVICE_SID</dt><dd>Optional: the Messaging Service your A2P campaign is attached to (starts with MG). Used instead of TWILIO_FROM when set.</dd></dl></div>
+      <form class="card" id="pf"><h3>Crew photo reminder</h3><label class="f" style="margin-top:0">Text the person who checked in if no photos are on the job after this many minutes (0 = off)</label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="i" name="photo_reminder_min" type="number" min="0" max="240" value="${esc(String(S.meta.photo_reminder_min ?? 10))}" style="max-width:120px"><button class="btn ghost">Save</button></div></form>
       <form class="card" id="nf"><h3>Reply alerts</h3><label class="f" style="margin-top:0">Email this address when a customer texts in</label>
         <div style="display:flex;gap:8px;flex-wrap:wrap"><input class="i" name="sms_notify_email" type="email" value="${esc(S.meta.sms_notify_email || "")}" style="max-width:320px"><button class="btn ghost">Save</button></div></form>`);
     const hook = $app.querySelector("[data-hook]");
@@ -3075,6 +3132,7 @@
     if (hook) api("/texts/webhook").then(showHook).catch((e) => { hook.querySelector("[data-hookst]").innerHTML = `<div class="err">${esc(e.message)}</div>`; });
     const tt = document.getElementById("tt");
     if (tt) tt.addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/texts/test", { method: "POST", body: Object.fromEntries(new FormData(tt)) }); toast("Test text sent. Reply to it to check replies come back."); } catch (err) { toast(err.message, 6000); } });
+    document.getElementById("pf").addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/settings", { method: "PATCH", body: { photo_reminder_min: Number(new FormData(e.target).get("photo_reminder_min")) } }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); } });
     document.getElementById("nf").addEventListener("submit", async (e) => { e.preventDefault(); try { await api("/settings", { method: "PATCH", body: Object.fromEntries(new FormData(e.target)) }); await loadMeta(); toast("Saved"); } catch (err) { toast(err.message); } });
   }
 

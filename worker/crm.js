@@ -319,6 +319,8 @@ export async function handleCrm(request, env, ctx) {
 
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "DELETE") return deleteFile(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/work-done$/)) && method === "PUT") return saveWorkDone(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/work-done\/draft$/)) && method === "POST") return draftWorkDone(request, env, user, +m[1]);
 
     if ((m = path.match(/^\/staff\/(\d+)$/)) && method === "PATCH") return admin() || saveStaff(request, env, +m[1]);
     if (path === "/staff" && method === "POST") return admin() || saveStaff(request, env, null);
@@ -351,7 +353,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     can(user, "jobs_edit") ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout','photo_reminder_min')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
@@ -359,7 +361,7 @@ async function meta(env, user) {
   const logins = isAdmin(user) ? (await env.DB.prepare("SELECT id, name, email, role FROM users WHERE active = 1 ORDER BY name").all()).results : [];
   return json({
     statuses: STATUSES, staff, categories, badges, queues, templates, logins, tax_rates: taxRates, pay_methods: PAY_METHODS,
-    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, doc_layout: parseLayout(s.doc_layout), sms_notify_email: s.sms_notify_email || COMPANY.email,
+    invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, doc_layout: parseLayout(s.doc_layout), sms_notify_email: s.sms_notify_email || COMPANY.email, photo_reminder_min: s.photo_reminder_min == null ? 10 : Number(s.photo_reminder_min),
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
@@ -778,6 +780,89 @@ export async function saveJobContact(request, env, jobId, contactId) {
   return json({ ok: true, id: contactId, warnings });
 }
 
+/* ---- "Take site photos" text: once per visit, N minutes after check-in, only if no photos have gone on the job since.
+   Setting photo_reminder_min (default 10; 0 turns it off). Runs on the 5-minute cron. ---- */
+export async function runPhotoReminders(env, origin) {
+  const min = Number(await getSetting(env, "photo_reminder_min", "10"));
+  if (!(min > 0)) return { off: true };
+  const now = nyNowString(), sinceNy = (m) => { const d = new Date(now.replace(" ", "T") + "Z"); d.setUTCMinutes(d.getUTCMinutes() - m); return d.toISOString().slice(0, 19).replace("T", " "); };
+  const rows = (await env.CRM_DB.prepare(`SELECT v.id, v.job_id, v.checked_in_at, s.name AS staff, s.mobile, j.job_no, j.site_address, c.name AS customer
+      FROM crm_visits v JOIN crm_staff s ON s.id = v.staff_id JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
+      WHERE v.active = 1 AND v.checked_in_at IS NOT NULL AND v.checked_out_at IS NULL AND v.photo_reminded_at IS NULL
+        AND v.checked_in_at <= ? AND v.checked_in_at >= ? LIMIT 20`).bind(sinceNy(min), sinceNy(180)).all()).results;
+  let sent = 0, skipped = 0;
+  for (const v of rows) {
+    await env.CRM_DB.prepare("UPDATE crm_visits SET photo_reminded_at = ? WHERE id = ?").bind(now, v.id).run();
+    const ph = await env.CRM_DB.prepare(`SELECT COUNT(*) n FROM crm_files WHERE job_id = ? AND deleted_at IS NULL AND created_at >= ?
+        AND (mime LIKE 'image/%' OR lower(name) LIKE '%.jpg' OR lower(name) LIKE '%.jpeg' OR lower(name) LIKE '%.png' OR lower(name) LIKE '%.heic')`).bind(v.job_id, nyToUtc(v.checked_in_at)).first();
+    if ((ph && ph.n) || !v.mobile || !twilioOn(env)) { skipped++; continue; }
+    const first = String(v.staff || "").split(" ")[0];
+    const r = await twilioSend(env, e164(v.mobile), `Hi ${first}, you're checked in at job #${v.job_no}${v.customer ? ` (${v.customer})` : ""}. Please take site photos: before you start, during, and when you're done.\n${origin}/crm/#/job/${v.job_id}`, origin);
+    if (r.ok) sent++; else console.log("photo reminder", v.id, r.error);
+  }
+  return { checked: rows.length, sent, skipped };
+}
+
+/* ---- Completed work: what goes on the invoice under "Work done". Crew on the job and the office can write it. ---- */
+async function saveWorkDone(request, env, user, id) {
+  if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
+  const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid, work_done FROM crm_jobs WHERE id = ?").bind(id).first();
+  if (!job) return bad("Job not found.", 404);
+  const b = (await readJson(request)) || {};
+  const text = String(b.work_done ?? "").replace(/\r\n/g, "\n").trim().slice(0, 8000) || null;
+  if ((text || null) === (job.work_done || null)) return json({ ok: true, work_done: text, warnings: [] });
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET work_done = ?, updated_at = datetime('now') WHERE id = ?").bind(text, id).run();
+  await systemNote(env, id, user, text ? `Completed work ${job.work_done ? "updated" : "written"} for the invoice` : "Completed work cleared");
+  const warnings = [];
+  if (job.sm8_uuid) { const r = await pushSM8(env, "POST", `job/${job.sm8_uuid}.json`, { work_done_description: text || "" }); if (r && r.warning) warnings.push(r.warning); }
+  return json({ ok: true, work_done: text, warnings });
+}
+
+// AI draft of the completed work, written for the customer's invoice from what's on the job (no prices).
+async function draftWorkDone(request, env, user, id) {
+  if (!(await canSeeJob(env, user, id))) return bad("That job isn't on your schedule.", 403);
+  const b = (await readJson(request)) || {};
+  const one = (sql, ...a) => env.CRM_DB.prepare(sql).bind(...a).first().catch(() => null);
+  const all = (sql, ...a) => env.CRM_DB.prepare(sql).bind(...a).all().then((r) => r.results).catch(() => []);
+  const job = await one(`SELECT j.*, c.name AS customer, k.name AS category FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
+      LEFT JOIN crm_categories k ON k.id = j.category_id WHERE j.id = ?`, id);
+  if (!job) return bad("Job not found.", 404);
+  const [items, notes, sys, tasks, visits, photos, receipts] = await Promise.all([
+    all("SELECT name, qty FROM crm_job_items WHERE job_id = ? AND active = 1 ORDER BY sort, id", id),
+    all("SELECT body, author, created_at FROM crm_notes WHERE job_id = ? AND kind = 'note' ORDER BY id DESC LIMIT 25", id),
+    all("SELECT body FROM crm_notes WHERE job_id = ? AND kind = 'system' AND (body LIKE 'Checklist done:%' OR body LIKE 'Filled form:%' OR body LIKE 'Checked %') ORDER BY id DESC LIMIT 25", id),
+    all("SELECT title, done_at FROM crm_tasks WHERE job_id = ? AND audience = 'field' ORDER BY id", id),
+    all(`SELECT v.start_at, v.checked_in_at, v.checked_out_at, s.name AS staff FROM crm_visits v LEFT JOIN crm_staff s ON s.id = v.staff_id
+         WHERE v.job_id = ? AND v.active = 1 ORDER BY v.start_at`, id),
+    all("SELECT tag, COUNT(*) n FROM crm_files WHERE job_id = ? AND deleted_at IS NULL AND (mime LIKE 'image/%' OR tag IS NOT NULL) GROUP BY tag", id),
+    all("SELECT material, loads, cu_yds, tons FROM crm_receipts WHERE job_id = ? AND voided_at IS NULL", id),
+  ]);
+  const strip = (t) => String(t || "").replace(/\$\s?[\d,]+(\.\d+)?/g, "").replace(/\s+\(pit receipt [^)]*\)/gi, "").trim();
+  const facts = [
+    `Job #${job.job_no}${job.category ? ` (${job.category})` : ""} at ${job.site_address || "the customer's property"}.`,
+    job.description ? `What the customer asked for / the job description:\n${strip(job.description).slice(0, 2500)}` : "",
+    items.length ? `Line items on the job (names only):\n${items.map((i) => `- ${strip(i.name).slice(0, 300)}${i.qty && i.qty !== 1 ? ` × ${+Number(i.qty).toFixed(2)}` : ""}`).join("\n")}` : "",
+    tasks.length ? `Crew checklist:\n${tasks.map((t) => `- ${t.title}${t.done_at ? " (done)" : " (not ticked)"}`).join("\n")}` : "",
+    visits.length ? `Visits:\n${visits.map((v) => `- ${v.start_at.slice(0, 10)}${v.staff ? `, ${v.staff}` : ""}${v.checked_in_at ? `, on site ${v.checked_in_at.slice(11, 16)}–${(v.checked_out_at || "").slice(11, 16) || "?"}` : ""}`).join("\n")}` : "",
+    receipts.length ? `Material delivered (truck receipts): ${receipts.map((r) => [r.loads ? `${r.loads} load${r.loads == 1 ? "" : "s"}` : "", r.cu_yds ? `${r.cu_yds} cu yd` : "", r.tons ? `${r.tons} tons` : "", r.material || ""].filter(Boolean).join(" ")).join("; ")}` : "",
+    photos.length ? `Photos taken: ${photos.map((p) => `${p.n} ${p.tag || "untagged"}`).join(", ")}` : "",
+    notes.length ? `Crew and office notes (newest first):\n${notes.map((n) => `- ${strip(n.body).slice(0, 600)}`).join("\n")}` : "",
+    sys.length ? `Job log:\n${sys.map((x) => `- ${x.body.slice(0, 200)}`).join("\n")}` : "",
+    b.hint ? `What the tech says they did (most important, use it):\n${String(b.hint).slice(0, 2000)}` : "",
+    b.current ? `Current draft to improve (keep anything true in it):\n${String(b.current).slice(0, 3000)}` : "",
+  ].filter(Boolean).join("\n\n");
+  const system = `You write the "Work completed" section of a septic company's invoice (Septic Specialists LLC, Jacksonville / St. Augustine, Florida).
+Write for the homeowner: clear, professional, plain words, past tense, first person plural ("We pumped…").
+Use ONLY facts given. Never invent measurements, gallons, depths, part numbers, findings or recommendations that aren't in the facts. Leave out prices, money, receipt numbers, permits fees and internal office talk.
+Format: a short line of what the visit was, then 3–8 bullet points ("• ") of the work done, then (only if the notes mention it) one line starting "Notes:" with findings or recommendations for the customer.
+Keep it under 140 words. Plain text only, no markdown headings or asterisks.`;
+  let text;
+  try { text = await claudeText(env, system, `Facts from the job:\n\n${facts}\n\nWrite the completed work for the invoice.`, 600); }
+  catch (e) { return bad(String(e.message || e), 503); }
+  text = text.replace(/\*\*/g, "").replace(/^#+\s*/gm, "").trim();
+  return json({ draft: text });
+}
+
 // Delete a photo/file from a job's diary. The office (and anyone who can edit jobs) can delete any;
 // installers and techs can delete what they uploaded themselves. The file stays in storage, just off the job.
 async function deleteFile(env, user, id) {
@@ -1137,7 +1222,7 @@ async function checkInOut(env, user, id, which) {
   if (which === "checkin") await env.CRM_DB.prepare("UPDATE crm_visits SET checked_in_at = ? WHERE id = ?").bind(now, id).run();
   else await env.CRM_DB.prepare("UPDATE crm_visits SET checked_out_at = ?, checked_in_at = ifnull(checked_in_at, ?) WHERE id = ?").bind(now, now, id).run();
   await systemNote(env, v.job_id, user, which === "checkin" ? `Checked in (${now.slice(11, 16)})` : `Checked out (${now.slice(11, 16)})`);
-  return json({ ok: true, at: now });
+  return json({ ok: true, at: now, job_id: v.job_id, visit_id: v.id });
 }
 
 /* ------------------------------------------------------------------ customers */
@@ -1264,6 +1349,11 @@ async function saveSettings(request, env, user) {
   }
   if ("sms_notify_email" in b) { const e = clean(b.sms_notify_email, 160); if (e && !validEmail(e)) return bad("That email address doesn't look right."); await setSetting(env, "sms_notify_email", e || null); }
   if ("quote_terms" in b) await setSetting(env, "quote_terms", clean(b.quote_terms, 2000));
+  if ("photo_reminder_min" in b) {
+    const n = Math.round(Number(b.photo_reminder_min));
+    if (!Number.isFinite(n) || n < 0 || n > 240) return bad("The photo reminder has to be 0 (off) to 240 minutes.");
+    await setSetting(env, "photo_reminder_min", String(n));
+  }
   if ("default_deposit_pct" in b) {
     const n = Number(b.default_deposit_pct);
     if (!Number.isFinite(n) || n < 0 || n > 100) return bad("The deposit has to be a percent from 0 to 100.");

@@ -21,7 +21,7 @@
 import { fordPull } from "./fordpro.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
-import { handleCrm, syncChanges, boardData, retryUnsyncedItems } from "./crm.js";
+import { handleCrm, syncChanges, boardData, retryUnsyncedItems, runPhotoReminders } from "./crm.js";
 import { runDueAgents } from "./agents.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
 import { runCollections } from "./collections.js";
@@ -72,6 +72,8 @@ export default {
     if (event.cron === "*/5 * * * *") {
       if (env.CRM_DB) {
         ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
+        // "Take site photos" text to whoever checked in N minutes ago and hasn't added any photos yet.
+        ctx.waitUntil(runPhotoReminders(env, SITE_URL).then((r) => r.sent && console.log("photo reminders", JSON.stringify(r))).catch((e) => console.log("photo reminders error", String(e))));
         // Payment reminders (calls/texts/emails) to ticked customers, only inside the calling hours.
         ctx.waitUntil(runCollections(env, SITE_URL).then((r) => r.sent && console.log("collections", JSON.stringify(r))).catch((e) => console.log("collections error", String(e))));
         // Office agents whose time has come (one per tick).
