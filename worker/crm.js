@@ -1640,8 +1640,19 @@ async function itemSm8Body(env, job, v) {
   return {
     job_uuid: job.sm8_uuid, name: v.name, quantity: String(v.qty), price, cost,
     displayed_amount: price, displayed_amount_is_tax_inclusive: "false", displayed_cost: cost,
-    material_uuid: await idToUuid(env, "crm_materials", v.material_id), tax_rate_uuid: await idToUuid(env, "crm_tax_rates", v.tax_rate_id),
+    material_uuid: (await idToUuid(env, "crm_materials", v.material_id)) || (await fallbackMaterial(env, v.name)), tax_rate_uuid: await idToUuid(env, "crm_tax_rates", v.tax_rate_id),
   };
+}
+
+// ServiceM8 wants every line tied to a price-list item. A hand-typed line: use the item with the same name,
+// otherwise ServiceM8's own "Custom Amount" catch-all (the line keeps its own description and price).
+async function fallbackMaterial(env, name) {
+  const first = String(name || "").split(/\s*\(pit receipt/)[0].trim();
+  const same = first && await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_materials WHERE sm8_uuid IS NOT NULL AND lower(trim(name)) = lower(?) LIMIT 1").bind(first).first();
+  if (same) return same.sm8_uuid;
+  const any = await env.CRM_DB.prepare(`SELECT sm8_uuid FROM crm_materials WHERE sm8_uuid IS NOT NULL AND name IN ('Custom Amount', 'Septic miscellaneous services -', 'Custom Service UPDATE')
+      ORDER BY CASE name WHEN 'Custom Amount' THEN 0 WHEN 'Septic miscellaneous services -' THEN 1 ELSE 2 END LIMIT 1`).first();
+  return any ? any.sm8_uuid : "";
 }
 
 // Line items saved here that ServiceM8 didn't take (it was down, or turned one away): send them again.
