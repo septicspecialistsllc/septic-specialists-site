@@ -156,6 +156,7 @@ CREATE TABLE IF NOT EXISTS crm_files (
   mime TEXT, size INTEGER,
   uploaded_by TEXT,
   tag TEXT,                                     -- job camera tag (Septic tank, Well, Person…)
+  deleted_at TEXT, deleted_by TEXT,             -- deleted from the diary (kept in storage)
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS crm_files_job ON crm_files(job_id);

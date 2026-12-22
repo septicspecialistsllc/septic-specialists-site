@@ -640,3 +640,18 @@ main.hasbar{padding-bottom:110px}
 .uppill{white-space:nowrap;position:fixed;left:50%;transform:translateX(-50%);top:calc(10px + env(safe-area-inset-top,0px));z-index:220;background:#1F3D0C;color:#fff;font-weight:600;font-size:.9rem;padding:9px 16px;border-radius:999px;box-shadow:0 6px 20px #0004;display:flex;gap:8px;align-items:center;max-width:calc(100% - 24px)}
 .uppill.bad{background:#B3261E}.uppill button{background:#fff;color:#B3261E;border:0;border-radius:999px;padding:4px 10px;font-weight:700;cursor:pointer}
 .uppill .spin{width:14px;height:14px;border:2px solid #fff6;border-top-color:#fff;border-radius:50%;animation:upspin .8s linear infinite;flex:none}@keyframes upspin{to{transform:rotate(360deg)}}
+/* diary delete */
+.fdel{display:inline-flex;align-items:center;gap:4px;margin-top:6px;background:none;border:1px solid #E6C9C6;color:#B3261E;border-radius:999px;padding:4px 10px;font-size:.8rem;font-weight:600;cursor:pointer}.fdel svg{width:14px;height:14px}
+/* tap a job on My day */
+.tapv{cursor:pointer}.tapv:active{background:#F4F8EC}
+.navpick{display:grid;gap:10px}.navpick .btn.big{justify-content:center;padding:14px;font-size:1.05rem;width:100%}
+/* document scanner */
+.scan .smodes{display:flex;background:#ffffff22;border-radius:999px;padding:3px}.scan .smodes button{width:auto;height:auto;font-size:.9rem;font-weight:700;padding:7px 14px;border-radius:999px;color:#fff}.scan .smodes button.on{background:#8DC63F;color:#1F3D0C}
+.scan video{object-fit:contain}.scan .sline{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.scan .shint{position:absolute;left:50%;transform:translateX(-50%);top:12px;background:#000a;color:#fff;font-size:.85rem;padding:6px 12px;border-radius:999px;max-width:90%;text-align:center}
+.scan .sadj{position:absolute;inset:0;background:#111;display:flex;flex-direction:column;z-index:3}
+.scan .sstage{position:relative;flex:1;overflow:hidden;display:grid;place-items:center;touch-action:none}.scan .simg{position:absolute}.scan .squad{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+.scan .sprev{max-width:100%;max-height:100%;object-fit:contain;background:#fff;box-shadow:0 4px 18px #0008}.scan .swork{color:#fff;font-weight:600}
+.scan .sfoot{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:14px 16px calc(14px + env(safe-area-inset-bottom,0px));color:#ccc}
+.scan .sadj .ctop button{font-size:1rem;width:auto;padding:0 10px}.scan .sadj .smodes button{font-size:.9rem}
+.cam .crup{position:absolute;left:6px;top:6px;background:#000a;color:#fff;border:0;border-radius:50%;width:34px;height:34px;cursor:pointer;font-size:1rem}

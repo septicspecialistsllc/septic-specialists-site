@@ -318,6 +318,7 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/customers\/(\d+)\/collect\/now$/)) && method === "POST") return office() || collectNow(request, env, user, +m[1], url);
 
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
+    if ((m = path.match(/^\/files\/(\d+)$/)) && method === "DELETE") return deleteFile(env, user, +m[1]);
 
     if ((m = path.match(/^\/staff\/(\d+)$/)) && method === "PATCH") return admin() || saveStaff(request, env, +m[1]);
     if (path === "/staff" && method === "POST") return admin() || saveStaff(request, env, null);
@@ -526,7 +527,7 @@ async function getJob(env, user, id) {
     q("SELECT badge_id FROM crm_job_badges WHERE job_id = ?", id),
     q("SELECT v.*, s.name AS staff FROM crm_visits v LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.job_id = ? AND v.active = 1 ORDER BY v.start_at DESC", id),
     q("SELECT id, body, author, kind, created_at FROM crm_notes WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT 300", id),
-    q("SELECT id, name, mime, size, uploaded_by, created_at, tag, r2_key IS NOT NULL AS stored FROM crm_files WHERE job_id = ? ORDER BY created_at DESC, id DESC", id),
+    q("SELECT id, name, mime, size, uploaded_by, created_at, tag, r2_key IS NOT NULL AS stored FROM crm_files WHERE job_id = ? AND deleted_at IS NULL ORDER BY created_at DESC, id DESC", id),
     job.customer_id ? env.CRM_DB.prepare("SELECT id, name, email, phone, mobile, billing_address FROM crm_customers WHERE id = ?").bind(job.customer_id).first() : null,
   ]);
 
@@ -777,6 +778,21 @@ export async function saveJobContact(request, env, jobId, contactId) {
   return json({ ok: true, id: contactId, warnings });
 }
 
+// Delete a photo/file from a job's diary. The office (and anyone who can edit jobs) can delete any;
+// installers and techs can delete what they uploaded themselves. The file stays in storage, just off the job.
+async function deleteFile(env, user, id) {
+  const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ? AND deleted_at IS NULL").bind(id).first();
+  if (!f) return bad("That file is already gone.", 404);
+  if (f.job_id && !(await canSeeJob(env, user, f.job_id))) return bad("Not allowed.", 403);
+  if (!(isOffice(user) || can(user, "jobs_edit") || (f.uploaded_by && f.uploaded_by === user.name)))
+    return bad("You can delete photos you took. Ask the office to delete this one.", 403);
+  await env.CRM_DB.prepare("UPDATE crm_files SET deleted_at = datetime('now'), deleted_by = ? WHERE id = ?").bind(user.name, id).run();
+  const warnings = [];
+  if (f.sm8_uuid) { const r = await pushSM8(env, "DELETE", `attachment/${f.sm8_uuid}.json`); if (r && r.warning) warnings.push(r.warning); }
+  if (f.job_id) await systemNote(env, f.job_id, user, `Deleted ${/^image\//.test(f.mime || "") || /\.(jpe?g|png|heic|webp|avif)$/i.test(f.name) ? "photo" : "file"}: ${f.name}`);
+  return json({ ok: true, warnings });
+}
+
 export async function systemNote(env, jobId, user, body) {
   await env.CRM_DB.prepare("INSERT INTO crm_notes (job_id, body, author, kind) VALUES (?, ?, ?, 'system')").bind(jobId, body, user ? user.name : "System").run();
 }
@@ -831,7 +847,7 @@ async function uploadFiles(request, env, user, jobId) {
 
 async function getFile(env, user, id, url) {
   const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ?").bind(id).first();
-  if (!f) return bad("File not found.", 404);
+  if (!f || (f.deleted_at && !isOffice(user))) return bad("File not found.", 404);
   if (f.job_id && !(await canSeeJob(env, user, f.job_id))) return bad("Not allowed.", 403);
   if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
   // ServiceM8 attachment not copied yet: pull it in now and keep it.
@@ -966,7 +982,7 @@ async function myDashboard(env, user) {
     q(`SELECT n.id, n.job_id, n.body, n.created_at, j.job_no FROM crm_notes n LEFT JOIN crm_jobs j ON j.id = n.job_id
        WHERE n.kind = 'note' AND n.author = ? AND n.created_at >= ? ORDER BY n.id DESC LIMIT 30`, user.name, since),
     q(`SELECT f.id, f.job_id, f.name, f.mime, f.created_at, j.job_no FROM crm_files f LEFT JOIN crm_jobs j ON j.id = f.job_id
-       WHERE f.uploaded_by = ? AND f.created_at >= ? ORDER BY f.id DESC LIMIT 30`, user.name, since),
+       WHERE f.uploaded_by = ? AND f.created_at >= ? AND f.deleted_at IS NULL ORDER BY f.id DESC LIMIT 30`, user.name, since),
     q(`SELECT id, kind, receipt_no, job_id, receipt_date, supplier_name, loads, material, created_at FROM crm_receipts
        WHERE user_id = ? AND created_at >= ? ORDER BY id DESC LIMIT 30`, user.id, since),
   ]);
@@ -1470,7 +1486,7 @@ async function importPage(env, resource, cursor, since) {
           .bind(x.uuid, String(x.note).slice(0, 20000), sm8Date(x.create_date) || sm8Date(x.edit_date) || nyNowString(), x.related_object_uuid || ""));
         break;
       case "attachment": {
-        if (!active) break;
+        if (!active) { stmts.push(D.prepare("UPDATE crm_files SET deleted_at = COALESCE(deleted_at, datetime('now')), deleted_by = COALESCE(deleted_by, 'ServiceM8') WHERE sm8_uuid = ?").bind(x.uuid)); break; }
         const nm = x.attachment_name || "attachment";
         const ext = String(x.file_type || "").replace(/^\./, "").toLowerCase();
         const name = ext && !nm.toLowerCase().endsWith("." + ext) ? `${nm}.${ext}` : nm;
@@ -2223,7 +2239,7 @@ async function sendDoc(request, env, user, jobId, url, ctx) {
   if (ids.length) {
     if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
     let total = 0;
-    const rows2 = (await env.CRM_DB.prepare(`SELECT * FROM crm_files WHERE job_id = ? AND id IN (${ids.map(() => "?").join(",")})`).bind(jobId, ...ids).all()).results;
+    const rows2 = (await env.CRM_DB.prepare(`SELECT * FROM crm_files WHERE job_id = ? AND deleted_at IS NULL AND id IN (${ids.map(() => "?").join(",")})`).bind(jobId, ...ids).all()).results;
     for (const f of rows2) {
       let buf;
       if (f.r2_key) { const o = await env.CRM_FILES.get(f.r2_key); if (o) buf = await o.arrayBuffer(); }
@@ -2523,7 +2539,7 @@ async function sendJobEmail(request, env, user, jobId) {
   const attachments = [], names = [];
   let total = 0;
   for (const fid of ids) {
-    const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ? AND job_id = ?").bind(fid, jobId).first();
+    const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ? AND job_id = ? AND deleted_at IS NULL").bind(fid, jobId).first();
     if (!f) continue;
     const buf = await fileBytes(env, f);
     if (!buf) continue;

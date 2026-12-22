@@ -257,12 +257,12 @@
     const sm = d.summary, w = d.week || {}, hr = new Date().getHours();
     const kindTag = (v) => (v.kind && v.kind !== "job" ? `<span class="vkind ${esc(v.kind)}">${esc(vkLabel(v.kind))}</span> ` : "");
     const btns = (v) => `<div class="btns"><a class="btn small dark" href="#/job/${v.job_id}">Open job</a>
-        ${v.site_address ? `<a class="btn small ghost" target="_blank" rel="noopener" href="${mapLink(v.site_address)}">${I.pin} Directions</a>` : ""}
+        ${v.site_address ? `<button type="button" class="btn small ghost" data-vnavto="${v.id}">${I.pin} Navigate</button>` : ""}
         ${v.checked_out_at ? `<span class="pill st-completed">Done ${hm(v.checked_out_at)}</span>` : v.checked_in_at
           ? `<button class="btn small primary" data-out="${v.id}">Check out</button><span class="pill st-work-order">On site since ${hm(v.checked_in_at)}</span>`
           : `<button class="btn small primary" data-in="${v.id}">Check in</button>`}</div>`;
     const focus = sm.on_site || sm.next;
-    const focusHtml = focus ? `<div class="card mfocus ${sm.on_site ? "onsite" : ""}"><div class="lbl">${sm.on_site ? "On site now" : focus.start_at.slice(0, 10) === d.today ? "Next job" : "Next job · " + esc(dayLabel(focus.start_at.slice(0, 10), { weekday: "long", month: "short", day: "numeric" }))}</div>
+    const focusHtml = focus ? `<div class="card mfocus tapv ${sm.on_site ? "onsite" : ""}" data-vtap="${focus.id}"><div class="lbl">${sm.on_site ? "On site now" : focus.start_at.slice(0, 10) === d.today ? "Next job" : "Next job · " + esc(dayLabel(focus.start_at.slice(0, 10), { weekday: "long", month: "short", day: "numeric" }))}</div>
         <div class="t">${hm(focus.start_at)}–${hm(focus.end_at)} · ${kindTag(focus)}#${esc(focus.job_no)} ${esc(focus.customer || "")}</div>
         <div class="a">${esc(focus.site_address || "")}</div>${focus.description ? `<div class="mini">${esc(focus.description.slice(0, 220))}</div>` : ""}${focus.note ? `<div class="mini"><b>Note:</b> ${esc(focus.note)}</div>` : ""}
         ${btns(focus)}</div>` : `<div class="card mfocus"><div class="lbl">Next job</div><div class="t">Nothing else booked for you this week.</div></div>`;
@@ -272,7 +272,7 @@
     const byDay = {};
     for (const v of d.upcoming) (byDay[v.start_at.slice(0, 10)] ||= []).push(v);
     const daysHtml = Object.keys(byDay).sort().map((day) => `<h3 class="mday">${day === d.today ? "Today" : esc(dayLabel(day, { weekday: "long", month: "short", day: "numeric" }))}<span class="count">${byDay[day].length}</span></h3>
-      ${byDay[day].map((v) => `<div class="visit"><div class="when">${hm(v.start_at)}–${hm(v.end_at)} · ${kindTag(v)}#${esc(v.job_no)} ${esc(v.customer || "")}
+      ${byDay[day].map((v) => `<div class="visit tapv" data-vtap="${v.id}"><div class="when">${hm(v.start_at)}–${hm(v.end_at)} · ${kindTag(v)}#${esc(v.job_no)} ${esc(v.customer || "")}
         <small>${esc(v.site_address || "")}</small><small>${esc((v.description || "").slice(0, 160))}</small></div>${btns(v)}</div>`).join("")}`).join("");
     const AIC = { done: "check", in: "pin", note: "edit", photo: "cam", file: "file", receipt: "money" };
     const actHtml = d.activity.length ? d.activity.map((a) => `<${a.job_id ? `a href="#/job/${a.job_id}"` : "div"} class="mact"><span class="ic">${I[AIC[a.type]] || ""}</span>
@@ -283,9 +283,15 @@
         <div class="cols"><div><div class="card"><h3>My schedule<span class="count">${d.upcoming.length}</span></h3><div class="my">${daysHtml || `<div class="none">Nothing booked for you in the next 7 days.</div>`}</div></div></div>
         <div><div class="card"><h3>My activity<span class="mini" style="font-weight:400;margin-left:6px">last 2 weeks</span></h3><div class="macts">${actHtml}</div>
           <a class="btn small ghost" href="#/progress" style="margin-top:10px">${I.chart} My progress</a></div></div></div></div>`);
+    const allV = [...d.upcoming, ...(focus ? [focus] : [])], vById = (id) => allV.find((x) => String(x.id) === String(id));
+    $app.querySelectorAll("[data-vtap]").forEach((el) => el.addEventListener("click", (e) => {
+      if (e.target.closest("a,button")) return; const v = vById(el.dataset.vtap); if (v) visitChoice(v);
+    }));
+    $app.querySelectorAll("[data-vnavto]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); const v = vById(b.dataset.vnavto); if (v) navigateTo(v); }));
+    setTimeout(arrivalCheck, 1200);
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true;
-      try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); toast(b.dataset.in ? "Checked in" : "Checked out"); showMy(); }
+      try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); { const n = navGet(); if (n && b.dataset.in && String(n.visit_id) === String(b.dataset.in)) navSet(null); } toast(b.dataset.in ? "Checked in" : "Checked out"); showMy(); }
       catch (e) { toast(e.message); b.disabled = false; }
     }));
   }
@@ -517,7 +523,7 @@
     $app.querySelectorAll("[data-kbook]").forEach((b) => b.addEventListener("click", () => bookSheet({ job: { ...bj, kind: b.dataset.kbook } }, reload)));
     $app.querySelectorAll("[data-visit]").forEach((b) => b.addEventListener("click", () => { const vv = d.visits.find((v) => v.id === +b.dataset.visit); bookSheet({ visit: vv, job: bj, members: groupOf(vv, d.visits) }, reload); }));
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
-      try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); reload(); } catch (e) { toast(e.message); }
+      try { await api(`/visits/${b.dataset.in || b.dataset.out}/${b.dataset.in ? "checkin" : "checkout"}`, { method: "POST" }); if (b.dataset.in) { const n = navGet(); if (n && String(n.visit_id) === String(b.dataset.in)) navSet(null); } reload(); } catch (e) { toast(e.message); }
     }));
     if (d.billing) wireInvoice(j, d, reload);
     const ed = $app.querySelector("[data-edit]");
@@ -527,6 +533,15 @@
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
+    $app.querySelectorAll("[data-fdel]").forEach((b) => b.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const fid = b.dataset.fdel, img = b.dataset.fimg;
+      sheet(img ? "Delete this photo?" : "Delete this file?", `${img ? `<img src="/api/crm/files/${fid}" alt="" style="width:100%;max-height:260px;object-fit:contain;border-radius:12px;background:#f3f3f3">` : ""}
+        <p style="margin-bottom:0">${esc(b.dataset.fname)} comes off the job and its diary${d.job && d.job.sm8_uuid ? " (and ServiceM8)" : ""}.</p>`, {
+        submitLabel: img ? "Delete photo" : "Delete file", danger: true,
+        submit: async () => { const r = await api(`/files/${fid}`, { method: "DELETE" }); toast(r.warnings && r.warnings.length ? r.warnings[0] : "Deleted"); reload(); },
+      });
+    }));
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
     if (window.Receipts) {
       const rl = $app.querySelector("[data-rcptlist]");
@@ -590,9 +605,12 @@
       if (approved) cls += " approved";
       body = `<div class="body">${esc(it.body)}</div>`;
     } else if (it.type === "file") {
-      title = it.image ? "Photo" : / - job \d+ - \d{4}-\d{2}-\d{2}\.pdf$/.test(it.name) ? "Form" : "File";
+      title = it.image ? "Photo" : / - job \d+ - \d{4}-\d{2}-\d{2}\.pdf$/.test(it.name) ? "Form" : /^Scan /.test(it.name) ? "Scan" : "File";
+      const canDel = isOffice() || can("jobs_edit") || (S.me && it.by && it.by === S.me.name);
+
       body = it.image && !it.heic ? `<a href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener" class="ph"><img loading="lazy" src="/api/crm/files/${it.file_id}" alt="${esc(it.name)}"></a>${it.tag ? `<span class="phtag">${esc(it.tag)}</span> ` : ""}<div class="mini">${esc(it.name)}</div>`
         : `<a class="doc" href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener"><div class="ic">${esc((it.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</div><span class="name">${esc(it.name)}</span></a>`;
+      if (canDel) body += `<button type="button" class="fdel" data-fdel="${it.file_id}" data-fname="${esc(it.name)}" data-fimg="${it.image && !it.heic ? 1 : ""}">${I.trash} Delete</button>`;
     } else if (it.type === "booking") {
       title = "Booking";
       body = `<div class="body">${esc(it.staff || "Unassigned")} · ${esc(localWhen(it.start_at))}–${hm(it.end_at)}${it.done ? " · done" : ""}</div>`;
@@ -1654,7 +1672,7 @@
     };
     const card = (sel, then) => () => {
       const el = $app.querySelector(sel); if (!el) return toast("That isn't on this job.");
-      const f = el.closest(".fold"); if (f && f.classList.contains("folded")) { const h = f.querySelector("h3"); if (h) h.click(); }
+      const f = el.closest(".fold"); if (f && f.classList.contains("shut")) { const h = f.querySelector("h3"); if (h) h.click(); }
       el.scrollIntoView({ behavior: "smooth", block: "center" }); if (then) setTimeout(() => then(el), 350);
     };
     const nextVisit = () => { const mine = (Array.isArray(d.visits) ? d.visits : []).filter((v) => v && v.id && !v.checked_out_at).sort((a, b) => String(a.start_at || "").localeCompare(String(b.start_at || ""))); return mine.find((v) => v.checked_in_at) || mine[0] || null; };
@@ -1668,11 +1686,11 @@
       { k: "signoff", label: "Client sign-off", icon: "✍️", run: () => signoffSheet(j, reload) },
       { k: "checklist", label: "Checklist", icon: "☑️", run: card("[data-clist]") },
       { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
-      { k: "scan", label: "Document scanner", icon: "📄", run: upload("image/*,application/pdf", true, "Scan") },
+      { k: "scan", label: "Document scanner", icon: "📄", run: () => scanToJob(j, reload) },
       { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
       { k: "checkin", label: nv && nv.checked_in_at ? "Check out" : "Check in", icon: "📍", ok: !!nv, run: async () => {
-        try { await api(`/visits/${nv.id}/${nv.checked_in_at ? "checkout" : "checkin"}`, { method: "POST" }); toast(nv.checked_in_at ? "Checked out" : "Checked in"); reload(); } catch (e) { toast(e.message); } } },
-      { k: "directions", label: "Directions", icon: "🧭", ok: !!addr, run: () => window.open(mapLink(addr), "_blank", "noopener") },
+        try { await api(`/visits/${nv.id}/${nv.checked_in_at ? "checkout" : "checkin"}`, { method: "POST" }); if (!nv.checked_in_at) { const n = navGet(); if (n && String(n.visit_id) === String(nv.id)) navSet(null); } toast(nv.checked_in_at ? "Checked out" : "Checked in"); reload(); } catch (e) { toast(e.message); } } },
+      { k: "directions", label: "Navigate", icon: "🧭", ok: !!addr, run: () => navigateTo(nv ? { ...nv, job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng } : { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng }) },
       { k: "call", label: "Call customer", icon: "📞", ok: !!phone, run: () => { location.href = "tel:" + String(phone).replace(/[^\d+]/g, ""); } },
       { k: "asbuilt", label: "As-built site plan", icon: "🗺️", run: () => asBuiltPopup(j, reload).catch((x) => toast(x.message)) },
       { k: "receipt", label: "Truck receipt", icon: "🧾", ok: !!$app.querySelector("[data-rcpt]"), run: () => { const b = $app.querySelector("[data-rcpt]"); if (b) b.click(); } },
@@ -1863,6 +1881,111 @@
     for (const it of jobs.values()) if (location.hash === `#/job/${it.j.id}`) { it.reload(); break; }
   }
   window.addEventListener("beforeunload", (e) => { if (UPQ.length) { e.preventDefault(); e.returnValue = ""; } });
+
+  /* ---------- document scanner → one PDF on the job ---------- */
+  function scanToJob(j, reload) {
+    if (!window.DocScanner) return toast("The scanner didn't load. Close the CRM and open it again.");
+    window.DocScanner.open({ title: `Job #${j.job_no}`, onDone: async (pages) => {
+      try {
+        await loadScript("/crm/vendor/pdf-lib.min.js");
+        const { PDFDocument } = window.PDFLib, pdf = await PDFDocument.create();
+        for (const p of pages) {
+          const bytes = new Uint8Array(await p.blob.arrayBuffer());
+          const img = p.blob.type === "image/png" ? await pdf.embedPng(bytes) : await pdf.embedJpg(bytes);
+          const W = 612, H = Math.round((612 * p.h) / p.w); // letter width, height from the page's own shape
+          pdf.addPage([W, H]).drawImage(img, { x: 0, y: 0, width: W, height: H });
+        }
+        pdf.setTitle(`Scan, job #${j.job_no}`); pdf.setProducer("Septic Specialists CRM");
+        const stamp = new Date().toLocaleString("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).replace(/[\/:,]/g, "-").replace(/\s+/g, "");
+        const file = new File([await pdf.save()], `Scan ${j.job_no} ${stamp} (${pages.length} page${pages.length === 1 ? "" : "s"}).pdf`, { type: "application/pdf" });
+        photoUploads(j, [{ file, tag: "Document" }], reload);
+      } catch (e) { toast("Couldn't make the PDF: " + e.message); }
+    } });
+  }
+
+  /* ---------- navigate to a job, then offer check-in on arrival ---------- */
+  const NAV_KEY = "crmNav", NAV_APP = "crmNavApp", ARRIVE_M = 250;
+  const isApple = () => /iPhone|iPad|iPod|Macintosh/.test(navigator.userAgent) && "ontouchend" in document;
+  const navGet = () => { try { const n = JSON.parse(localStorage.getItem(NAV_KEY) || "null"); return n && Date.now() - n.at < 10 * 3600e3 ? n : null; } catch { return null; } };
+  const navSet = (n) => { try { n ? localStorage.setItem(NAV_KEY, JSON.stringify(n)) : localStorage.removeItem(NAV_KEY); } catch {} };
+  function navUrl(app, v) {
+    const ll = v.lat && v.lng ? `${v.lat},${v.lng}` : "", a = encodeURIComponent(v.site_address || "");
+    if (app === "apple") return `https://maps.apple.com/?daddr=${ll || a}&dirflg=d`;
+    if (app === "waze") return ll ? `https://waze.com/ul?ll=${ll}&navigate=yes` : `https://waze.com/ul?q=${a}&navigate=yes`;
+    return `https://www.google.com/maps/dir/?api=1&destination=${ll || a}&travelmode=driving`;
+  }
+  function navigateTo(v, app) {
+    let saved = null; try { saved = localStorage.getItem(NAV_APP); } catch {}
+    app = app || saved;
+    if (!app) {
+      const apps = [...(isApple() ? [["apple", "Apple Maps"]] : []), ["google", "Google Maps"], ["waze", "Waze"]];
+      sheet("Navigate with", `<div class="navpick">${apps.map(([k, l]) => `<button type="button" class="btn ghost big" data-napp="${k}">${l}</button>`).join("")}</div>
+        <label class="chk" style="margin-top:12px"><input type="checkbox" data-nrem checked> Always use this one</label>`, {
+        onOpen: (form, close) => form.querySelectorAll("[data-napp]").forEach((b) => b.addEventListener("click", () => {
+          if (form.querySelector("[data-nrem]").checked) { try { localStorage.setItem(NAV_APP, b.dataset.napp); } catch {} }
+          close(); navigateTo(v, b.dataset.napp);
+        })),
+      });
+      return;
+    }
+    if (v.id && !v.checked_in_at) navSet({ visit_id: v.id, job_id: v.job_id, job_no: v.job_no, customer: v.customer || "", site_address: v.site_address || "", lat: v.lat || null, lng: v.lng || null, at: Date.now(), snooze: 0 });
+    window.open(navUrl(app, v), "_blank", "noopener");
+    if (v.id && !v.checked_in_at) setTimeout(arrivalCheck, 4000);
+  }
+  // Tap a job on your schedule: open it, navigate there, or check in.
+  function visitChoice(v) {
+    const when = v.start_at ? `${hm(v.start_at)}–${hm(v.end_at)}` : "";
+    const done = v.checked_out_at, onsite = v.checked_in_at && !done;
+    sheet(`#${v.job_no} ${v.customer || ""}`, `<p style="margin-top:0">${esc(v.site_address || "No address on the job")}${when ? `<br><span class="mini">${esc(when)}</span>` : ""}</p>
+      <div class="navpick">
+        <a class="btn dark big" href="#/job/${v.job_id}" data-vopen>${I.file} Open job</a>
+        ${v.site_address ? `<button type="button" class="btn primary big" data-vnav>🧭 Navigate</button>` : ""}
+        ${!done && !onsite ? `<button type="button" class="btn ghost big" data-vin>📍 I'm here: check in</button>` : ""}
+        ${onsite ? `<button type="button" class="btn ghost big" data-vout>Check out</button>` : ""}
+      </div>${v.site_address ? `<button type="button" class="linkbtn mini" data-vapp style="margin-top:10px">Change maps app</button>` : ""}`, {
+      onOpen: (form, close) => {
+        const on = (sel, fn) => { const b = form.querySelector(sel); if (b) b.addEventListener("click", fn); };
+        on("[data-vopen]", () => close());
+        on("[data-vnav]", () => { close(); navigateTo(v); });
+        on("[data-vapp]", () => { try { localStorage.removeItem(NAV_APP); } catch {} close(); navigateTo(v); });
+        on("[data-vin]", async () => { try { await api(`/visits/${v.id}/checkin`, { method: "POST" }); navSet(null); close(); toast("Checked in"); location.hash = `#/job/${v.job_id}`; } catch (e) { toast(e.message); } });
+        on("[data-vout]", async () => { try { await api(`/visits/${v.id}/checkout`, { method: "POST" }); close(); toast("Checked out"); route(); } catch (e) { toast(e.message); } });
+      },
+    });
+  }
+  const meters = (a, b) => { const R = 6371000, r = Math.PI / 180, dLa = (b.lat - a.lat) * r, dLo = (b.lng - a.lng) * r; const h = Math.sin(dLa / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLo / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(h)); };
+  let arrivalOpen = false, arrivalTimer = 0;
+  function arrivalCheck() {
+    const n = navGet(); clearTimeout(arrivalTimer);
+    if (!n || !S.me || arrivalOpen || document.hidden) return;
+    if (n.snooze && Date.now() < n.snooze) { arrivalTimer = setTimeout(arrivalCheck, n.snooze - Date.now() + 500); return; }
+    const again = () => { arrivalTimer = setTimeout(arrivalCheck, 30000); };
+    if (n.lat && n.lng && navigator.geolocation) {
+      navigator.geolocation.getCurrentPosition((pos) => {
+        const d = meters({ lat: pos.coords.latitude, lng: pos.coords.longitude }, { lat: +n.lat, lng: +n.lng });
+        if (d <= ARRIVE_M + Math.min(150, pos.coords.accuracy || 0)) arrivePrompt(n, true); else again();
+      }, () => { if (Date.now() - n.at > 3 * 60e3) arrivePrompt(n, false); else again(); }, { enableHighAccuracy: true, timeout: 15000, maximumAge: 20000 });
+    } else if (Date.now() - n.at > 3 * 60e3) arrivePrompt(n, false); else again();
+  }
+  function arrivePrompt(n, near) {
+    if (arrivalOpen) return; arrivalOpen = true;
+    sheet(near ? "You're at the job" : "Did you make it to the job?", `<p style="margin-top:0"><b>#${esc(n.job_no)} ${esc(n.customer)}</b><br>${esc(n.site_address)}</p><p class="mini" style="margin-bottom:0">Check in so the office knows you're on site.</p>`, {
+      submitLabel: "Check in", extraFoot: `<button type="button" class="btn ghost" data-asnooze>Not yet</button><button type="button" class="btn ghost" data-astop>Stop asking</button>`,
+      onOpen: (form, close) => {
+        form.querySelector("[data-asnooze]").addEventListener("click", () => { navSet({ ...n, snooze: Date.now() + 5 * 60e3 }); arrivalOpen = false; close(); arrivalCheck(); });
+        form.querySelector("[data-astop]").addEventListener("click", () => { navSet(null); arrivalOpen = false; close(); });
+        const cancel = form.querySelector(".foot [data-close]"); if (cancel) cancel.remove();
+        const obs = new MutationObserver(() => { if (!document.body.contains(form)) { arrivalOpen = false; obs.disconnect(); } }); obs.observe(document.body, { childList: true, subtree: true });
+      },
+      submit: async () => {
+        try { await api(`/visits/${n.visit_id}/checkin`, { method: "POST" }); }
+        catch (e) { if (!/already/i.test(e.message)) throw e; }
+        navSet(null); arrivalOpen = false; toast("Checked in"); location.hash = `#/job/${n.job_id}`;
+      },
+    });
+  }
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) setTimeout(arrivalCheck, 800); });
+  window.addEventListener("focus", () => setTimeout(arrivalCheck, 800));
 
   function noteSheet(j, reload) {
     sheet(`Note · job #${j.job_no}`, `<textarea class="i" name="body" rows="6" placeholder="What happened, what you found, anything the office should know" required></textarea>`, {
