@@ -612,6 +612,7 @@
         <div id="permbox"></div>
         ${ed ? `<button class="btn primary" style="margin-top:10px">Save access</button>` : `<p class="note-info">${a.role === "admin" ? "Only an admin can change an admin's access." : self ? "Ask an admin to change your own access." : "Only an admin or a staff manager can change access."}</p>`}</form></div></div>
       <div><div class="card"><h3>Login</h3><div class="kv"><span>Email</span><b>${esc(d.user.email)}</b><span>Created</span><b>${esc(fmtDT(d.user.created_at))}</b></div>
+        ${manage() && (a.role !== "admin" || admin()) ? `<button class="btn ghost small" id="chgemail" style="margin-top:12px">Change email</button>` : ""}
         ${ed ? `<button class="btn ghost small" id="inv" style="margin-top:12px">Email a set-password link</button><p class="mini">Sends a link (good for 7 days) so they can choose a password. Use it for new people or if they're locked out.</p>` : ""}</div></div></div>`;
     const f = document.getElementById("af");
     // CRM permissions: checkboxes start from the role's bundle; ones changed for this person are marked.
@@ -635,6 +636,12 @@
       const apps = {}; S.opts.apps.forEach(({ key }) => { const c = f["app_" + key]; if (c && !c.disabled) apps[key] = c.checked; });
       try { await api(`/e/${d.user.id}/access`, { method: "PATCH", body: { role: f.role.value, active: f.active.checked, manage: f.manage && f.manage.checked, fleet_manage: f.fleet_manage && f.fleet_manage.checked, apps, perms } }); toast("Access saved"); reload(); } catch (x) { toast(x.message); }
     };
+    const ce = document.getElementById("chgemail");
+    if (ce) ce.onclick = () => sheet(`Change ${d.user.name}'s email`, `${field("New email", inp("email", "", 'type="email" required autocomplete="off"'))}
+      <p class="mini">They sign in with the new email from now on; their password doesn't change. Their CRM schedule entry gets the new email too, and both the old and new address get a notice.</p>`, {
+      submitLabel: "Change email",
+      submit: async (f) => { const r = await api(`/e/${d.user.id}/email`, { method: "PATCH", body: { email: f.email } }); toast("Email changed to " + r.email); reload(); },
+    });
     const inv = document.getElementById("inv");
     if (inv) inv.onclick = async () => { try { await api(`/e/${d.user.id}/invite`, { method: "POST" }); toast("Link sent to " + d.user.email); } catch (x) { toast(x.message); } };
   }

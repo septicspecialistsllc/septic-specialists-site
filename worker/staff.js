@@ -280,10 +280,10 @@ function normalizeTimecard(raw) {
       out: pick(p, /^OutTime$/i, /^Out$/i, /^TimeOut$/i, /^OutPunch/i) || "",
       in_date: toYmd(pick(p, /^InDate$/i)), out_date: toYmd(pick(p, /^OutDate$/i)),
       paycode: (() => { const c = pick(p, /^Paycode$/i, /^PayCode/i); return c == 6 ? "Break" : c == 7 ? "Lunch" : c == 1 || c === undefined ? "" : String(c); })(),
-      hours: hours(pick(p, /^Tot$/i, /^Total$/i, /^TotalHours$/i, /^Hours$/i, /^Regular/i)),
+      hours: hours(pick(p, /^TotalHours$/i, /^Tot$/i, /^Total$/i, /^Hours$/i, /^Regular/i)),
     })).filter((p) => p.in || p.out);
     return {
-      date: toYmd(pick(w, /^Date$/i, /^WorkDate$/i, /^PunchDate$/i, /^DayDate$/i, /date/i)),
+      date: toYmd(pick(w, /^Date$/i, /^WorkDate$/i, /^PunchDate$/i, /^DayDate$/i, /date/i)) || (pairs[0] && (pairs[0].in_date || pairs[0].out_date)) || null,
       label: pick(w, /^DayName$/i, /^Day$/i, /^Label$/i, /DayOfWeek/i) || "",
       total: hours(pick(w, /^Tot$/i, /^Total$/i, /^TotalHours$/i, /^DayTotal$/i, /^SumOfTotalHours$/i, /^Hours$/i)),
       pairs,
@@ -389,6 +389,7 @@ export async function handleStaff(request, env, ctx) {
       if (sub === "" && method === "GET") return summary(env, C, emp);
       if (sub === "/profile" && method === "PATCH") return saveProfile(request, env, C, emp);
       if (sub === "/access" && method === "GET") return acc.manage ? getAccess(env, emp) : bad("Not allowed.", 403);
+      if (sub === "/email" && method === "PATCH") return acc.manage ? changeEmail(request, env, C, emp) : bad("Only an admin or a staff manager can change a login email.", 403);
       if (sub === "/access" && method === "PATCH") return acc.manage ? saveAccess(request, env, C, emp) : bad("Only an admin or a staff manager can change access.", 403);
       if (sub === "/invite" && method === "POST") return acc.admin ? invite(env, C, emp) : bad("Only an admin can send invites.", 403);
       if (sub === "/timecard" && method === "GET") return timecard(env, C, emp, url);
@@ -580,6 +581,26 @@ async function summary(env, C, emp) {
     timeoff, discipline, training, stubs,
     to_sign: discipline.filter((d) => d.visible && !d.ack_at).length + training.filter((t) => !t.emp_signed_at).length,
   });
+}
+
+// New email provider: change the login email. Same password; the CRM schedule follows; both addresses get a notice.
+async function changeEmail(request, env, C, emp) {
+  const b = (await readJson(request)) || {};
+  const email = clean(b.email, 200).toLowerCase(), old = String(emp.user.email || "").toLowerCase(), uid = emp.user.id;
+  if (!validEmail(email)) return bad("Enter the new email address.");
+  if (email === old) return bad("That's already their email.");
+  if (emp.user.role === "admin" && !C.acc.admin) return bad("Only an admin can change an admin's email.", 403);
+  if (emp.user.role === "inspector") return bad("Inspector logins are managed in Permits → More → Logins.");
+  if (await env.DB.prepare("SELECT 1 FROM users WHERE lower(email) = ? AND id != ?").bind(email, uid).first()) return bad("Another login already uses that email.");
+  await env.DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email, uid).run();
+  if (env.CRM_DB) await env.CRM_DB.prepare("UPDATE crm_staff SET email = ? WHERE user_id = ? OR (email IS NOT NULL AND lower(email) = ?)").bind(email, uid, old).run().catch(() => {});
+  const by = C.user.id === uid ? "you" : C.user.name;
+  const paras = [`Hi ${String(emp.user.name).split(" ")[0]},`, `The email you sign in to the Septic Specialists team apps with was changed by ${by}. Your password stays the same; sign in with the new email from now on.`,
+    "If you didn't expect this, call the office right away at (904) 999-0087."];
+  const rows = [["Old email", old], ["New email", email]];
+  const mail = (to) => sendMail(env, { to, subject: "Your Septic Specialists login email was changed", html: mailHtml("Login email changed", rows, paras), text: mailText("Login email changed", rows, paras) }).catch((e) => console.log("email change notice", String(e)));
+  await Promise.all([mail(email), old ? mail(old) : null]);
+  return json({ ok: true, email });
 }
 
 async function saveProfile(request, env, C, emp) {
