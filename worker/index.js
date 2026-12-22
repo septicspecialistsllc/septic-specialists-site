@@ -21,7 +21,7 @@
 import { fordPull } from "./fordpro.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
-import { handleCrm, syncChanges, boardData } from "./crm.js";
+import { handleCrm, syncChanges, boardData, retryUnsyncedItems } from "./crm.js";
 import { runDueAgents } from "./agents.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
 import { runCollections } from "./collections.js";
@@ -83,7 +83,8 @@ export default {
       const mm = new Date().getUTCMinutes(); if (mm < 15 || mm > 19) return;
     }
     if (event.cron === "15 * * * *" || event.cron === "*/5 * * * *") {
-      ctx.waitUntil(syncChanges(env).then((r) => console.log("crm sync", JSON.stringify(r))).catch((e) => console.log("crm sync error", String(e))));
+      ctx.waitUntil(syncChanges(env).then((r) => console.log("crm sync", JSON.stringify(r))).catch((e) => console.log("crm sync error", String(e)))
+        .then(() => retryUnsyncedItems(env)).then((r) => r && r.tried && console.log("crm line retry", JSON.stringify(r))).catch((e) => console.log("crm line retry error", String(e))));
       // QuickBooks catch-up: anything invoiced/paid that didn't make it over (only when "send automatically" is on).
       if (env.CRM_DB) ctx.waitUntil(qboSyncPending(env).then((r) => console.log("qbo sync", JSON.stringify(r))).catch((e) => console.log("qbo sync error", String(e))));
       return;

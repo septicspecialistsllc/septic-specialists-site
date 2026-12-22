@@ -1632,11 +1632,30 @@ async function invoicing(env, url) {
   return json({ view, jobs: rows.results, sum: r2(sum) });
 }
 
+// ServiceM8 checks displayed_amount (the unit price shown on the invoice) against price, so send both,
+// ex-tax, the way the CRM keeps them.
 async function itemSm8Body(env, job, v) {
+  const price = String(Number(v.price) || 0), cost = v.cost === null || v.cost === undefined ? "" : String(v.cost);
   return {
-    job_uuid: job.sm8_uuid, name: v.name, quantity: String(v.qty), price: String(v.price), cost: v.cost === null || v.cost === undefined ? "" : String(v.cost),
+    job_uuid: job.sm8_uuid, name: v.name, quantity: String(v.qty), price, cost,
+    displayed_amount: price, displayed_amount_is_tax_inclusive: "false", displayed_cost: cost,
     material_uuid: await idToUuid(env, "crm_materials", v.material_id), tax_rate_uuid: await idToUuid(env, "crm_tax_rates", v.tax_rate_id),
   };
+}
+
+// Line items saved here that ServiceM8 didn't take (it was down, or turned one away): send them again.
+// Runs after the regular sync, a few at a time.
+export async function retryUnsyncedItems(env, limit = 25) {
+  if (!(await syncOn(env))) return { skipped: true };
+  const rows = (await env.CRM_DB.prepare(`SELECT i.*, j.sm8_uuid AS job_sm8 FROM crm_job_items i JOIN crm_jobs j ON j.id = i.job_id
+      WHERE i.active = 1 AND i.sm8_uuid IS NULL AND j.sm8_uuid IS NOT NULL AND i.created_at >= datetime('now', '-60 days') ORDER BY i.id LIMIT ?`).bind(limit).all()).results;
+  let sent = 0; const errors = [];
+  for (const it of rows) {
+    const r = await pushSM8(env, "POST", "jobmaterial.json", await itemSm8Body(env, { sm8_uuid: it.job_sm8 }, it));
+    if (r.ok && r.uuid) { await env.CRM_DB.prepare("UPDATE crm_job_items SET sm8_uuid = ? WHERE id = ? AND sm8_uuid IS NULL").bind(r.uuid, it.id).run(); sent++; }
+    else if (r.warning) errors.push(`#${it.id}: ${r.warning.slice(0, 120)}`);
+  }
+  return { tried: rows.length, sent, errors: errors.slice(0, 3) };
 }
 
 export async function saveItem(request, env, user, itemId, jobId, ctx) {

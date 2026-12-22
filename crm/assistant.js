@@ -101,7 +101,10 @@
           if (r && r.warnings) warn.push(...r.warnings);
           a.done_steps = k + 1;
         }
-        a.state = "done"; a.note = [a.new_no ? `Job #${a.new_no}` : "", ...new Set(warn)].filter(Boolean).join(" · ");
+        // ServiceM8 warnings: say it once, not once per line.
+        const sm8w = warn.filter((w) => /ServiceM8/.test(w)), other = [...new Set(warn.filter((w) => !/ServiceM8/.test(w)))];
+        const sm8note = sm8w.length ? `Saved here; ServiceM8 didn't take ${sm8w.length === 1 ? "the change" : sm8w.length + " of the changes"} yet (it'll be sent again automatically)` : "";
+        a.state = "done"; a.note = [a.new_no ? `Job #${a.new_no}` : "", ...other, sm8note].filter(Boolean).join(" · ");
       } catch (e) { a.state = "failed"; a.note = e.message + (a.done_steps ? ` (${a.done_steps} of ${(a.steps || []).length || 1} done; Try again finishes the rest)` : ""); }
       store(msgs); render();
     }
