@@ -526,6 +526,7 @@
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
+    jobActionBar(j, d, reload, { edit, J });
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
     if (window.Receipts) {
       const rl = $app.querySelector("[data-rcptlist]");
@@ -1633,6 +1634,128 @@
     form.querySelector("[data-paddr]").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); look(); } });
     if (ctl.get().parcel) { form.dataset.psave = ctl.isNew ? "1" : "0"; showInfo(); }
     else if (ctl.auto) look();
+  }
+
+  /* ---------- job action bar: 4 quick buttons (each person picks theirs) + ⋯ for every job action ---------- */
+  const BAR_DEFAULT = ["note", "camera", "email", "sms"];
+  const barKey = () => "crmJobBar:" + ((S.me && S.me.id) || "me");
+  function barPicks() { try { const v = JSON.parse(localStorage.getItem(barKey()) || "null"); if (Array.isArray(v) && v.length) return v.slice(0, 4); } catch {} return BAR_DEFAULT; }
+  function barSave(v) { try { localStorage.setItem(barKey(), JSON.stringify(v.slice(0, 4))); } catch {} }
+
+  function jobActions(j, d, reload, { edit, J }) {
+    const upload = (accept, capture, label) => () => {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = accept; inp.multiple = true; if (capture) inp.setAttribute("capture", "environment");
+      inp.addEventListener("change", async () => {
+        if (!inp.files.length) return; const fd = new FormData(); [...inp.files].forEach((f) => fd.append("file", f));
+        toast("Uploading…"); try { await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd }); toast(label + " added"); reload(); } catch (e) { toast(e.message); }
+      });
+      inp.click();
+    };
+    const card = (sel, then) => () => {
+      const el = $app.querySelector(sel); if (!el) return toast("That isn't on this job.");
+      const f = el.closest(".fold"); if (f && f.classList.contains("folded")) { const h = f.querySelector("h3"); if (h) h.click(); }
+      el.scrollIntoView({ behavior: "smooth", block: "center" }); if (then) setTimeout(() => then(el), 350);
+    };
+    const nextVisit = () => { const mine = (d.visits || []).filter((v) => !v.checked_out_at).sort((a, b) => a.start_at.localeCompare(b.start_at)); return mine.find((v) => v.checked_in_at) || mine[0] || null; };
+    const nv = nextVisit(), addr = j.site_address;
+    const phone = (d.contacts || []).map((c) => c.mobile || c.phone).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone));
+    const list = [
+      { k: "note", label: "Note", icon: "📝", run: () => noteSheet(j, reload) },
+      { k: "camera", label: "Camera", icon: "📷", run: upload("image/*", true, "Photo") },
+      { k: "email", label: "Send email", icon: "✉️", ok: J.texts, run: () => emailSheet(j, d, reload) },
+      { k: "sms", label: "Send text message", icon: "💬", ok: J.texts, run: () => smsSheet(j, d, reload) },
+      { k: "signoff", label: "Client sign-off", icon: "✍️", run: () => signoffSheet(j, reload) },
+      { k: "checklist", label: "Checklist", icon: "☑️", run: card("[data-clist]") },
+      { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
+      { k: "scan", label: "Document scanner", icon: "📄", run: upload("image/*,application/pdf", true, "Scan") },
+      { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
+      { k: "checkin", label: nv && nv.checked_in_at ? "Check out" : "Check in", icon: "📍", ok: !!nv, run: async () => {
+        try { await api(`/visits/${nv.id}/${nv.checked_in_at ? "checkout" : "checkin"}`, { method: "POST" }); toast(nv.checked_in_at ? "Checked out" : "Checked in"); reload(); } catch (e) { toast(e.message); } } },
+      { k: "directions", label: "Directions", icon: "🧭", ok: !!addr, run: () => window.open(mapLink(addr), "_blank", "noopener") },
+      { k: "call", label: "Call customer", icon: "📞", ok: !!phone, run: () => { location.href = "tel:" + String(phone).replace(/[^\d+]/g, ""); } },
+      { k: "asbuilt", label: "As-built site plan", icon: "🗺️", run: () => asBuiltPopup(j, reload).catch((x) => toast(x.message)) },
+      { k: "receipt", label: "Truck receipt", icon: "🧾", ok: !!$app.querySelector("[data-rcpt]"), run: () => { const b = $app.querySelector("[data-rcpt]"); if (b) b.click(); } },
+      { k: "materials", label: "Materials", icon: "🧰", ok: !!$app.querySelector("[data-mat-open]"), run: () => { const b = $app.querySelector("[data-mat-open]"); if (b) b.click(); } },
+      { k: "book", label: "Book a visit", icon: "🗓️", ok: !!J.schedule, run: () => { const b = $app.querySelector("[data-book]"); if (b) b.click(); } },
+      { k: "queue", label: "Send job to queue", icon: "📂", ok: !!edit, run: card('[data-fold="queue"]') },
+      { k: "diary", label: "Diary", icon: "📒", run: card('[data-fold="diary"]') },
+    ];
+    return list.filter((a) => a.ok === undefined || a.ok);
+  }
+
+  function jobActionBar(j, d, reload, ctx) {
+    const old = document.querySelector(".jobbar"); if (old) old.remove();
+    const acts = jobActions(j, d, reload, ctx), byK = Object.fromEntries(acts.map((a) => [a.k, a]));
+    const picks = barPicks().filter((k) => byK[k]);
+    const bar = document.createElement("nav"); bar.className = "jobbar"; bar.setAttribute("aria-label", "Job actions");
+    bar.innerHTML = picks.map((k) => `<button type="button" data-ja="${k}" title="${esc(byK[k].label)}" aria-label="${esc(byK[k].label)}"><span>${byK[k].icon}</span></button>`).join("")
+      + `<button type="button" data-jamore title="More job actions" aria-label="More job actions"><span class="dots">•••</span></button>`;
+    $app.appendChild(bar); $app.querySelector("main").classList.add("hasbar");
+    bar.querySelectorAll("[data-ja]").forEach((b) => b.addEventListener("click", () => byK[b.dataset.ja].run()));
+    bar.querySelector("[data-jamore]").addEventListener("click", () => jobActionsSheet(j, d, reload, ctx, acts));
+  }
+
+  function jobActionsSheet(j, d, reload, ctx, acts) {
+    let picks = barPicks().filter((k) => acts.some((a) => a.k === k)), editing = false;
+    const draw = (box) => {
+      box.innerHTML = `<p class="mini" style="margin-top:0">${editing ? "Tap up to 4 actions for the buttons at the bottom of every job, in the order you want them." : "Tap an action. <b>Customize</b> picks which ones sit on the bar at the bottom."}</p>
+        <div class="jagrid">${acts.map((a) => { const n = picks.indexOf(a.k) + 1; return `<button type="button" class="jaitem ${editing && n ? "on" : ""}" data-jk="${a.k}"><span class="ic">${a.icon}</span><span>${esc(a.label)}</span>${editing ? `<b class="pin">${n || ""}</b>` : n ? `<small class="mini">on bar</small>` : ""}</button>`; }).join("")}</div>
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">${editing ? `<button type="button" class="btn primary" data-jsave>Save buttons</button><button type="button" class="btn ghost" data-jreset>Back to Note, Camera, Email, Text</button>` : `<button type="button" class="btn ghost" data-jcust>Customize the bar</button>`}</div>`;
+      box.querySelectorAll("[data-jk]").forEach((b) => b.addEventListener("click", () => {
+        const k = b.dataset.jk;
+        if (!editing) { closeAll(); setTimeout(() => acts.find((a) => a.k === k).run(), 200); return; }
+        if (picks.includes(k)) picks = picks.filter((x) => x !== k); else if (picks.length < 4) picks.push(k); else toast("The bar holds 4: tap one to take it off first");
+        draw(box);
+      }));
+      const c = box.querySelector("[data-jcust]"); if (c) c.addEventListener("click", () => { editing = true; draw(box); });
+      const sv = box.querySelector("[data-jsave]"); if (sv) sv.addEventListener("click", () => { barSave(picks.length ? picks : BAR_DEFAULT); closeAll(); toast("Buttons saved"); jobActionBar(j, d, reload, ctx); });
+      const rs = box.querySelector("[data-jreset]"); if (rs) rs.addEventListener("click", () => { picks = [...BAR_DEFAULT].filter((k) => acts.some((a) => a.k === k)); draw(box); });
+    };
+    let closeAll = () => {};
+    sheet(`Job actions · #${j.job_no}`, `<div data-jabox></div>`, { noSubmit: true, onOpen: (form, close) => { closeAll = close; draw(form.querySelector("[data-jabox]")); } });
+  }
+
+  function noteSheet(j, reload) {
+    sheet(`Note · job #${j.job_no}`, `<textarea class="i" name="body" rows="6" placeholder="What happened, what you found, anything the office should know" required></textarea>`, {
+      submitLabel: "Add note", onOpen: (f) => setTimeout(() => f.querySelector("[name=body]").focus(), 250),
+      submit: async (f) => { await api(`/jobs/${j.id}/notes`, { method: "POST", body: { body: f.body } }); toast("Note added"); reload(); },
+    });
+  }
+
+  // Client sign-off: the customer signs on the screen; it's saved to the job as a picture with their name, the date and what they signed for.
+  function signoffSheet(j, reload) {
+    sheet(`Client sign-off · job #${j.job_no}`, `
+      <label class="f" style="margin-top:0">What they're signing for</label><input class="i" name="what" value="The work was completed and the site left clean." maxlength="200">
+      <label class="f">Customer's name</label><input class="i" name="name" required maxlength="80" autocomplete="off">
+      <label class="f">Signature</label><div class="sigwrap"><canvas data-sig></canvas><button type="button" class="btn small ghost" data-sigclear>Clear</button></div>
+      <p class="mini">The customer signs with a finger. It's saved to the job's photos and diary.</p>`, {
+      submitLabel: "Save sign-off",
+      onOpen: (form) => {
+        const cv = form.querySelector("[data-sig]"), ctx = cv.getContext("2d");
+        const size = () => { const r = cv.getBoundingClientRect(); cv.width = r.width * 2; cv.height = r.height * 2; ctx.scale(2, 2); ctx.lineWidth = 2.4; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#111"; };
+        setTimeout(size, 50); let drawing = false, any = false;
+        const pt = (e) => { const r = cv.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; };
+        cv.addEventListener("pointerdown", (e) => { drawing = true; any = true; cv.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pt(e)); e.preventDefault(); });
+        cv.addEventListener("pointermove", (e) => { if (!drawing) return; ctx.lineTo(...pt(e)); ctx.stroke(); e.preventDefault(); });
+        cv.addEventListener("pointerup", () => { drawing = false; });
+        form.querySelector("[data-sigclear]").addEventListener("click", () => { ctx.clearRect(0, 0, cv.width, cv.height); any = false; });
+        form._sig = () => (any ? cv : null);
+      },
+      submit: async (f, form) => {
+        const sig = form._sig && form._sig(); if (!sig) throw new Error("Have the customer sign first.");
+        const W = 1200, H = 600, out = document.createElement("canvas"); out.width = W; out.height = H; const c = out.getContext("2d");
+        c.fillStyle = "#fff"; c.fillRect(0, 0, W, H); c.fillStyle = "#1F3D0C"; c.font = "bold 36px sans-serif"; c.fillText(`Client sign-off · Job #${j.job_no}`, 40, 64);
+        c.fillStyle = "#333"; c.font = "26px sans-serif"; c.fillText(String(f.what || "").slice(0, 90), 40, 112);
+        c.drawImage(sig, 40, 140, W - 80, 330); c.strokeStyle = "#999"; c.beginPath(); c.moveTo(40, 480); c.lineTo(W - 40, 480); c.stroke();
+        c.fillStyle = "#111"; c.font = "28px sans-serif"; c.fillText(`${f.name} · ${new Date().toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" })}`, 40, 530);
+        c.fillStyle = "#666"; c.font = "22px sans-serif"; c.fillText(`Witnessed by ${(S.me && S.me.name) || ""} · ${j.site_address || ""}`.slice(0, 100), 40, 568);
+        const blob = await new Promise((r) => out.toBlob(r, "image/png"));
+        const fd = new FormData(); fd.append("file", new File([blob], `Client sign-off ${String(f.name).replace(/[^\w .-]/g, "")}.png`, { type: "image/png" }));
+        await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd });
+        await api(`/jobs/${j.id}/notes`, { method: "POST", body: { body: `Client sign-off: ${f.name} signed — "${f.what}"` } });
+        toast("Sign-off saved"); reload();
+      },
+    });
   }
 
   /* ---------- as-built site plan: the permit site plan redrawn as installed (installers, techs and the office) ---------- */
