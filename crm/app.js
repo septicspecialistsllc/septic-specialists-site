@@ -3018,7 +3018,7 @@
   function showMore() {
     $app.innerHTML = shell("more", `<div class="pagehead"><h1>More</h1></div>
       <div class="card more">
-        ${isOffice() && can("assistant") ? `<a class="row" href="#/agents"><span>Agents<br><small>Collections, bookkeeper, operations, CSR, office admin and accountant</small></span>›</a>` : ""}
+        ${isOffice() && can("assistant") ? `<a class="row" href="#/agents"><span>Agents<br><small>Office admin, collections, bookkeeper, operations, CSR, marketing and accountant</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
         ${isOffice() && can("texts") ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}

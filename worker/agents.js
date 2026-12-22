@@ -1,5 +1,7 @@
 /**
- * Office agents: Collections, Bookkeeper, Operations, CSR, Office Admin and Accountant.
+ * Office agents: Collections, Bookkeeper, Operations, CSR, Marketing, Accountant, and Office Admin, who oversees the rest:
+ * it reads their reports, closes duplicate agent tasks, withdraws proposals that clash and re-runs an agent that failed.
+ * It can never approve anything.
  *
  * Each agent has a work list (plain SQL below, so it always looks at the same things), a short job
  * description, and a schedule. On each run Claude reads the work list, looks up anything else it needs, then:
@@ -38,6 +40,9 @@ const J = `j.id AS job_id, j.job_no, c.id AS customer_id, c.name AS customer`;
 const FROM = "FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id";
 const INV = "date(COALESCE(j.invoice_date, j.completion_date))";
 const DUE = `j.active = 1 AND j.status = 'Completed' AND ${BAL} > 0.5`;
+const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
+// Marketing emails never go to anyone flagged Do Not Service or with "no marketing" in their customer notes.
+const MAY_EMAIL = `ifnull(c.notes,'') NOT LIKE '%no marketing%' AND NOT EXISTS (SELECT 1 FROM crm_job_badges jb JOIN crm_badges b ON b.id = jb.badge_id JOIN crm_jobs bj ON bj.id = jb.job_id WHERE bj.customer_id = c.id AND b.name LIKE '%do not service%')`;
 const PHONE = "COALESCE(NULLIF(c.mobile,''), NULLIF(c.phone,''))";
 
 const agingSql = `SELECT CASE WHEN ${INV} IS NULL THEN 'no date' WHEN julianday(?1) - julianday(${INV}) <= 30 THEN '0-30 days' WHEN julianday(?1) - julianday(${INV}) <= 60 THEN '31-60 days'
@@ -110,9 +115,30 @@ const LISTS = {
         WHERE v.active = 1 AND j.active = 1 AND v.start_at LIKE ? ORDER BY v.start_at LIMIT 40`, shift(t, 1) + "%"),
     };
   },
+  async marketing(env, t) {
+    const db = env.CRM_DB;
+    const count = (a, b) => q(db, `SELECT ifnull(k.name,'(no category)') AS category, COUNT(*) AS new_jobs, SUM(j.status IN ('Work Order','Completed')) AS won, SUM(j.status = 'Unsuccessful') AS lost, SUM(j.status = 'Quote') AS open_estimates,
+      round(SUM(CASE WHEN j.status IN ('Work Order','Completed') THEN ifnull(j.total,0) ELSE 0 END)) AS won_value FROM crm_jobs j LEFT JOIN crm_categories k ON k.id = j.category_id WHERE j.active = 1 AND j.job_date >= ? AND j.job_date < ? GROUP BY 1 ORDER BY 2 DESC`, a, b);
+    return {
+      new_jobs_by_month: await q(db, "SELECT substr(job_date,1,7) AS month, COUNT(*) AS new_jobs, SUM(status IN ('Work Order','Completed')) AS won, SUM(status = 'Unsuccessful') AS lost FROM crm_jobs WHERE active = 1 AND job_date >= ? GROUP BY 1 ORDER BY 1", shift(t, -365)),
+      last_30_days_by_category: await count(shift(t, -30), shift(t, 1)), the_30_days_before: await count(shift(t, -60), shift(t, -30)),
+      website_requests_last_30_days: await q(db, `SELECT ${J}, j.status, j.job_date, substr(j.description,1,200) AS description ${FROM} WHERE j.active = 1 AND j.job_date >= ? AND j.description LIKE '%Source:%septicspecialistsllc%' ORDER BY j.job_date DESC LIMIT 30`, shift(t, -30)),
+      booked_visits_next_14_days: await q(db, "SELECT substr(start_at,1,10) AS day, COUNT(*) AS visits, COUNT(DISTINCT staff_id) AS people FROM crm_visits WHERE active = 1 AND start_at >= ? AND start_at < ? GROUP BY 1 ORDER BY 1", t, shift(t, 15)),
+      review_request_candidates: await q(db, `SELECT ${J}, c.email, j.completion_date, k.name AS category, substr(j.description,1,140) AS description, (SELECT COUNT(*) FROM crm_messages m WHERE m.job_id = j.id AND m.direction = 'in') AS messages_from_customer ${FROM} LEFT JOIN crm_categories k ON k.id = j.category_id
+        WHERE j.active = 1 AND j.status = 'Completed' AND j.completion_date BETWEEN ? AND ? AND ifnull(c.email,'') <> '' AND ifnull(k.name,'') NOT IN ('Warranty','Meeting','Deposit') AND ${MAY_EMAIL}
+          AND NOT EXISTS (SELECT 1 FROM crm_messages m JOIN crm_jobs x ON x.id = m.job_id WHERE x.customer_id = c.id AND m.direction = 'out' AND m.body LIKE '%review%')
+        ORDER BY j.completion_date DESC LIMIT 25`, shift(t, -14), shift(t, -2)),
+      pump_outs_over_3_years_ago: await q(db, `SELECT ${J}, c.email, MAX(j.completion_date) AS last_pump_out ${FROM} JOIN crm_categories k ON k.id = j.category_id WHERE j.active = 1 AND j.status = 'Completed' AND k.name LIKE 'Pump%' AND ifnull(c.email,'') <> '' AND ${MAY_EMAIL}
+        GROUP BY j.customer_id HAVING last_pump_out < ? ORDER BY last_pump_out LIMIT 25`, shift(t, -1095)),
+      recent_post_drafts: await q(db, "SELECT title, detail, status, created_at FROM crm_agent_actions WHERE tool = 'draft_post' AND created_at >= datetime('now','-60 days') ORDER BY id DESC LIMIT 20"),
+    };
+  },
   async office(env, t) {
     const db = env.CRM_DB;
     return {
+      the_team: await teamStatus(env, t),
+      proposals_waiting_for_a_person: await q(db, "SELECT a.id AS action_id, a.agent, a.title, a.detail, a.reason, a.sends AS goes_to_customer, a.status, a.note, CAST((julianday('now') - julianday(a.created_at)) * 24 AS INTEGER) AS hours_waiting FROM crm_agent_actions a WHERE a.status IN ('pending','failed') AND a.created_at >= datetime('now','-7 days') ORDER BY a.id LIMIT 60"),
+      open_tasks_from_agents: await q(db, "SELECT t.id AS task_id, t.title, substr(t.notes,1,250) AS notes, t.due_at, s.name AS staff, j.job_no, t.job_id, t.created_by, t.created_at FROM crm_tasks t LEFT JOIN crm_staff s ON s.id = t.staff_id LEFT JOIN crm_jobs j ON j.id = t.job_id WHERE t.active = 1 AND t.done_at IS NULL AND t.created_by LIKE '% agent' ORDER BY t.id LIMIT 60"),
       open_tasks: await q(db, `SELECT t.id, t.title, t.due_at, s.name AS staff, j.job_no, t.job_id, t.created_by FROM crm_tasks t LEFT JOIN crm_staff s ON s.id = t.staff_id LEFT JOIN crm_jobs j ON j.id = t.job_id WHERE t.active = 1 AND t.done_at IS NULL ORDER BY t.due_at IS NULL, t.due_at LIMIT 50`),
       open_jobs_missing_details: await q(db, `SELECT ${J}, j.status, CASE WHEN j.customer_id IS NULL THEN 'customer, ' ELSE '' END || CASE WHEN ifnull(j.site_address,'') = '' THEN 'job address, ' ELSE '' END || CASE WHEN j.category_id IS NULL THEN 'category, ' ELSE '' END
         || CASE WHEN j.customer_id IS NOT NULL AND ${PHONE} IS NULL AND NOT EXISTS (SELECT 1 FROM crm_job_contacts x WHERE x.job_id = j.id AND x.active = 1 AND ifnull(x.mobile,'') || ifnull(x.phone,'') <> '') THEN 'phone, ' ELSE '' END AS missing
@@ -141,6 +167,19 @@ const LISTS = {
     };
   },
 };
+// How each of the other agents is doing: schedule, runs in the last few days, and any run it missed today.
+async function teamStatus(env, t) {
+  const cfg = await loadCfg(env), hm = nyNowString().slice(11, 16), dow = new Date(t + "T12:00:00Z").getUTCDay();
+  const runs = await q(env.CRM_DB, "SELECT agent, slot, status, headline, substr(report,1,1500) AS report, error, started_at FROM crm_agent_runs WHERE started_at >= datetime('now','-7 days') ORDER BY id DESC LIMIT 80");
+  // Only counts as missed once an agent has run on its schedule before (a newly switched on agent hasn't missed anything).
+  const seen = (await q(env.CRM_DB, "SELECT DISTINCT agent FROM crm_agent_runs WHERE slot IS NOT NULL AND slot < ?", t)).map((r) => r.agent);
+  return Object.keys(AGENTS).filter((k) => !AGENTS[k].lead).map((k) => {
+    const mine = runs.filter((r) => r.agent === k), c = cfg[k];
+    const due = c.on && seen.includes(k) && c.days.includes(dow) ? c.times.filter((x) => mins(x) + 15 < mins(hm)) : [];
+    return { agent: k, name: AGENTS[k].name, on: c.on, times: c.on ? c.times : [], missed_today: due.filter((x) => !mine.some((r) => r.slot === `${t} ${x}`)), latest: mine[0] || null,
+      earlier_this_week: mine.slice(1, 4).map((r) => ({ status: r.status, headline: r.headline, error: r.error, started_at: r.started_at })) };
+  });
+}
 function sameDayLastMonth(t) {
   const [y, m, d] = t.split("-").map(Number), last = new Date(Date.UTC(y, m - 1, 0));
   return `${last.toISOString().slice(0, 8)}${String(Math.min(d, last.getUTCDate())).padStart(2, "0")}`;
@@ -191,12 +230,29 @@ export const AGENTS = {
 - Follow up an estimate at most twice, a week apart.`,
   },
   office: {
-    name: "Office Admin", icon: "folder", blurb: "Keeps records tidy: missing details, overdue tasks, unlinked permits, duplicates.", days: WEEK, times: ["07:30"], on: false,
+    name: "Office Admin", icon: "folder", lead: true, blurb: "Oversees the other agents and gives you one morning summary. Also keeps records tidy.", days: WEEK, times: ["08:45"], on: true,
     tools: ["update_customer", "update_job"],
-    asks: ["Which jobs are missing details?", "What tasks are overdue?", "Installs with no permit linked"],
-    duties: `Keep the paperwork straight. Group small gaps into one task instead of one each. Put jobs with a visit coming up first.
+    asks: ["What do I need to deal with today?", "How are the other agents doing?", "Which jobs are missing details?"],
+    duties: `You lead the team of agents. You run after them each morning.
+1. Read the_team. Your report is the owners' one morning summary: the few things across ALL agents that matter most today, in order, saying which agent each came from. Don't repeat every agent's report.
+2. Check their work. If two agents disagree, a number looks wrong, or a claim matters, look it up in the CRM and say which is right.
+3. Clear clutter: close_agent_task for a duplicate, or one the CRM shows is already done; withdraw_proposal when it clashes with another, is out of date, or shouldn't be sent. Always give the reason. When unsure, leave it for a person.
+4. If a run failed or was missed, use rerun_agent once and say so. If an agent keeps failing, say that plainly.
+5. Say what's waiting for a person's OK and how long. You can't approve, send or change settings yourself. Suggest a settings change if an agent keeps getting something wrong.
+An agent that is off is a choice, not a problem.
+Then keep the paperwork straight, only if it matters today. Group small gaps into one task instead of one each. Put jobs with a visit coming up first.
 - Only propose filling in a detail you found elsewhere in the CRM, and say where.
 - Same-name customers may be different people or several properties; ask someone to check, never merge.`,
+  },
+  marketing: {
+    name: "Marketing", icon: "megaphone", blurb: "Tracks new work by service, writes your posts and drafts review requests.", days: [1], times: ["08:00"], on: true,
+    tools: ["draft_post", "send_email"],
+    asks: ["Write a Google post for this week", "Which services are growing or slowing?", "Who should we ask for a review?"],
+    duties: `Help the company get more of the right work. Each week: say what changed in new jobs, wins and losses by service; point at one thing to push (use quiet days on the schedule and the season in northeast Florida); draft 2 or 3 posts; propose review requests.
+- Posts (draft_post): for Google Business, Facebook, Instagram or Nextdoor. Useful and local: septic care tips, a real type of job done, seasonal advice, inspections before a home sale. Never use a customer's name, address or photo details. No invented reviews, discounts, awards, guarantees, prices or statistics. Don't repeat a recent draft.
+- Review requests (send_email): at most 5 a run, one short personal email each, only from review_request_candidates. Ask everyone the same neutral way: never ask only happy customers, ask for five stars, or offer anything in return. Skip anyone whose job or messages show an open problem. Use the review link from the owners' added instructions; if there isn't one, propose no review emails and add one task asking the owners for the link.
+- Marketing goes by email only, never by text: customers agreed to texts about their own service, not marketing. An opt-out line is added to every email automatically.
+- Lead sources are thin: many jobs have no category and only website requests are labelled. There is no ad spend, call tracking or website traffic data here. Never claim what an ad or channel returned; say what's missing.`,
   },
   accountant: {
     name: "Accountant", icon: "chart", blurb: "Weekly look at sales, cash in, what's owed and the trend. Reports only.", days: [1], times: ["07:00"], on: false,
@@ -216,6 +272,35 @@ const AUTO_TOOLS = [
     input_schema: { type: "object", properties: { job_no: { type: "number" }, text: { type: "string" } }, required: ["job_no", "text"] } },
 ];
 const S = { type: "string" }, N = { type: "number" };
+// Only for the agent that oversees the others. All of these take work away or repeat a report; none can approve or send.
+const LEAD_TOOLS = [
+  { name: "close_agent_task", description: "Close an open task that another agent (or you) made, because it's a duplicate or already done. Only tasks in open_tasks_from_agents.", input_schema: { type: "object", properties: { task_id: N, why: S }, required: ["task_id", "why"] } },
+  { name: "withdraw_proposal", description: "Withdraw a proposal that's waiting, because it clashes with another, is out of date or shouldn't go ahead.", input_schema: { type: "object", properties: { action_id: N, why: S }, required: ["action_id", "why"] } },
+  { name: "rerun_agent", description: "Run an agent again because its latest run failed or it missed its time today. It starts within about 5 minutes, after your report. Once per agent per day.", input_schema: { type: "object", properties: { agent: { type: "string", description: "The agent's key" }, why: S }, required: ["agent", "why"] } },
+];
+async function leadTool(env, name, x, bot, today) {
+  const db = env.CRM_DB, why = clean(x.why, 300); if (!why) return { error: "Say why." };
+  if (name === "close_agent_task") {
+    const t = await db.prepare("SELECT id, title, job_id FROM crm_tasks WHERE id = ? AND active = 1 AND done_at IS NULL AND created_by LIKE '% agent'").bind(intOrNull(x.task_id)).first();
+    if (!t) return { error: "That isn't an open task made by an agent." };
+    await db.prepare("UPDATE crm_tasks SET done_at = ?, done_by = ?, notes = substr(ifnull(notes,'') || char(10) || ?, 1, 2000), updated_at = datetime('now') WHERE id = ?").bind(nyNowString().slice(0, 19), bot.name, `Closed by the ${bot.name}: ${why}`, t.id).run();
+    return { ok: true, did: { kind: "closed", text: `${t.title} (${why})` } };
+  }
+  if (name === "withdraw_proposal") {
+    const a = await db.prepare("SELECT id, title FROM crm_agent_actions WHERE id = ? AND status = 'pending'").bind(intOrNull(x.action_id)).first();
+    if (!a) return { error: "That proposal isn't waiting any more." };
+    const r = await db.prepare("UPDATE crm_agent_actions SET status = 'dismissed', decided_by = ?, decided_at = datetime('now'), note = ? WHERE id = ? AND status = 'pending'").bind(bot.name, why, a.id).run();
+    return r.meta.changes ? { ok: true, did: { kind: "withdrew", text: `${a.title} (${why})` } } : { error: "Someone just dealt with it." };
+  }
+  const key = String(x.agent || "").toLowerCase(), a = Object.hasOwn(AGENTS, key) ? AGENTS[key] : null;
+  if (!a || a.lead) return { error: "Pick one of the other agents by its key." };
+  const s = (await teamStatus(env, today)).find((r) => r.agent === key);
+  if (!s.on) return { error: `${a.name} is switched off.` };
+  if (!s.missed_today.length && !(s.latest && s.latest.status === "failed")) return { error: `${a.name} hasn't failed or missed a run.` };
+  if (await db.prepare("SELECT id FROM crm_agent_runs WHERE agent = ? AND (status IN ('running','queued') OR (started_by = ? AND started_at >= datetime('now','-20 hours')))").bind(key, bot.name).first()) return { error: `${a.name} is already running or was re-run today.` };
+  await db.prepare("INSERT INTO crm_agent_runs (agent, started_by, status) VALUES (?, ?, 'queued')").bind(key, bot.name).run();
+  return { ok: true, did: { kind: "rerun", text: `${a.name} (${why})` } };
+}
 // Extra change tools for agents (used in runs and in an agent's chat). Like the others, a person has to approve each one.
 export const AGENT_WRITE_TOOLS = [
   { name: "send_reminder", description: "Send the standard payment reminder (amount owed plus a link to see and pay each invoice) to a customer, by text, email or automated call. Nothing goes out until a person approves.",
@@ -223,6 +308,8 @@ export const AGENT_WRITE_TOOLS = [
   { name: "send_email", description: "Email a customer about a job. to must be an address already on the job or customer. Nothing goes out until a person approves.",
     input_schema: { type: "object", properties: { job_no: N, to: S, subject: S, message: S }, required: ["job_no", "to", "subject", "message"] } },
 ];
+const POST_TOOL = { name: "draft_post", description: "Write a social post for a person to copy and publish. It is never posted automatically.",
+  input_schema: { type: "object", properties: { channel: { type: "string", enum: ["Google Business", "Facebook", "Instagram", "Nextdoor"] }, topic: { type: "string", description: "A few words" }, text: { type: "string", description: "The finished post" }, photo_idea: { type: "string", description: "What photo to take or use" } }, required: ["channel", "topic", "text"] } };
 const money = (n) => "$" + Number(n || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 async function contactsFor(env, jobId) {
@@ -233,7 +320,12 @@ async function contactsFor(env, jobId) {
 }
 
 // Turns a tool call into { method, path, body, title, detail } without doing it. Messages can only go to details on file.
-export async function proposeForAgent(env, name, x) {
+export async function proposeForAgent(env, name, x, key) {
+  if (name === "draft_post") {
+    const where = ["Google Business", "Facebook", "Instagram", "Nextdoor"].includes(x.channel) ? x.channel : "Google Business", body = clean(x.text, 3000);
+    if (!body) throw new Error("Write the post.");
+    return { body: { body }, title: `${where} post: ${clean(x.topic, 80) || "new post"}`, detail: x.photo_idea ? `Photo idea: ${clean(x.photo_idea, 200)}` : null };
+  }
   if (name === "send_reminder") {
     const c = await env.CRM_DB.prepare("SELECT id, name, collect_last, collect_stop_calls, collect_stop_texts FROM crm_customers WHERE id = ? AND active = 1").bind(intOrNull(x.customer_id)).first();
     if (!c) throw new Error("Customer not found.");
@@ -253,7 +345,15 @@ export async function proposeForAgent(env, name, x) {
     const to = String(x.to || "").trim(), subject = clean(x.subject, 200), body = clean(x.message, 6000);
     if (!validEmail(to) || !subject || !body) throw new Error("Give a valid address, a subject and a message.");
     if (!(await contactsFor(env, j.id)).emails.includes(to.toLowerCase())) throw new Error("That address isn't on the job or customer.");
-    return { method: "POST", path: `/jobs/${j.id}/email`, body: { to, subject, body }, sends: true, job_id: j.id, title: `Email ${j.customer || to} about job #${j.job_no}`, detail: `To: ${to}\nSubject: ${subject}` };
+    let text = body;
+    if (key === "marketing") {
+      const c = await env.CRM_DB.prepare(`SELECT c.id, ${MAY_EMAIL} AS ok, EXISTS (SELECT 1 FROM crm_agent_actions a WHERE a.agent = 'marketing' AND a.tool = 'send_email' AND a.customer_id = c.id AND a.status IN ('pending','working','done') AND a.created_at >= datetime('now','-60 days')) AS recent ${FROM} WHERE j.id = ?`).bind(j.id).first();
+      if (!c || !c.id) throw new Error("There's no customer on that job.");
+      if (!c.ok) throw new Error("This customer is marked Do Not Service or no marketing.");
+      if (c.recent) throw new Error("This customer already had a marketing email in the last 60 days.");
+      text += `\n\n${COMPANY.name}, 2615 Dawin Rd N, Jacksonville, FL 32207\nDon't want emails like this? Reply "no emails" and we'll stop.`;
+    }
+    return { method: "POST", path: `/jobs/${j.id}/email`, body: { to, subject, body: text }, sends: true, job_id: j.id, title: `Email ${j.customer || to} about job #${j.job_no}`, detail: `To: ${to}\nSubject: ${subject}` };
   }
   const a = await proposeAction(env, name, x);
   if (name === "send_text") {
@@ -262,7 +362,7 @@ export async function proposeForAgent(env, name, x) {
   }
   return a;
 }
-const toolsFor = (key) => [...WRITE_TOOLS, ...AGENT_WRITE_TOOLS].filter((t) => AGENTS[key].tools.includes(t.name));
+const toolsFor = (key) => [...WRITE_TOOLS, ...AGENT_WRITE_TOOLS, POST_TOOL].filter((t) => AGENTS[key].tools.includes(t.name));
 
 /* ------------------------------------------------------------------ settings */
 
@@ -293,7 +393,7 @@ const COMMON = `Facts about this CRM (these override anything above):
 export async function agentPersona(env, key) {
   const a = AGENTS[key]; if (!a) return null;
   const cfg = (await loadCfg(env))[key];
-  return { text: `\n\nIn this chat you are the company's ${a.name} agent. Stay in that role: ${a.blurb}\nYour duties:\n${a.duties}\n${cfg.extra ? `\nThe owners added: ${cfg.extra}\n` : ""}\n${COMMON}\nThe limits on number of tasks apply to your scheduled runs, not to this chat. You can't add tasks from this chat; say so if asked.`, tools: AGENT_WRITE_TOOLS };
+  return { text: `\n\nIn this chat you are the company's ${a.name} agent. Stay in that role: ${a.blurb}\nYour duties:\n${a.duties}\n${cfg.extra ? `\nThe owners added: ${cfg.extra}\n` : ""}\n${COMMON}\nThe limits on number of tasks apply to your scheduled runs, not to this chat. You can't add or close tasks, withdraw proposals, re-run agents or save post drafts from this chat; say so if asked. Write any post you're asked for straight into your reply after a line saying "Draft:".${a.lead ? `\n\nHow the other agents are doing right now:\n${JSON.stringify(await teamStatus(env, nyNowString().slice(0, 10))).slice(0, 25000)}\nTheir proposals are in crm_agent_actions (status 'pending' = waiting for a person) and their tasks in crm_tasks (created_by ends with " agent").` : ""}`, tools: AGENT_WRITE_TOOLS };
 }
 
 function runPrompt(key, cfg, schema, permitSchema) {
@@ -307,7 +407,7 @@ ${COMMON}
 
 What you can do:
 - Look things up with query_crm and query_permits (read-only).
-- Do right away: add_task and add_internal_note.
+- Do right away: add_task and add_internal_note.${a.lead ? " Also close_agent_task, withdraw_proposal and rerun_agent." : ""}
 ${a.tools.length ? `- Propose, for a person to approve: ${a.tools.join(", ")}. Always fill in "reason" with one plain sentence. A proposal is NOT done, so never report it as done. At most ${MAX_PROPOSALS}.` : "- You can't change anything else: this is a reporting role."}
 - Don't repeat open tasks, or proposals that are waiting or were dismissed; they're listed in the work list.
 - Doing nothing is fine when nothing needs doing. Fewer, better items beat a long list.
@@ -337,7 +437,7 @@ async function doRun(env, key, runId, deps) {
   const system = [{ type: "text", text: runPrompt(key, cfg, await schemaText(db, "crm"), await schemaText(env.DB, "permits")), cache_control: { type: "ephemeral" } }];
   const withReason = toolsFor(key).map((t) => ({ ...t, input_schema: { ...t.input_schema, properties: { ...t.input_schema.properties, reason: { type: "string", description: "Why, in one sentence, for the person approving" } }, required: [...(t.input_schema.required || []), "reason"] } }));
   const sel = (name, what) => ({ name, description: `Run one read-only SQLite SELECT on the ${what} tables. Up to 200 rows.`, input_schema: { type: "object", properties: { sql: S }, required: ["sql"] } });
-  const tools = [sel("query_crm", "CRM"), sel("query_permits", "permit"), ...AUTO_TOOLS, ...withReason];
+  const tools = [sel("query_crm", "CRM"), sel("query_permits", "permit"), ...AUTO_TOOLS, ...(a.lead ? LEAD_TOOLS : []), ...withReason];
   const messages = [{ role: "user", content: `It is ${new Date(today + "T12:00:00Z").toLocaleDateString("en-US", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric", year: "numeric" })}, ${now.slice(11, 16)} Jacksonville time (${today}).\n\nYour work list:\n${JSON.stringify(lists).slice(0, 90000)}` }];
   const did = []; let tasks = 0, notes = 0, proposals = 0, report = "";
   const jobByNo = (no) => db.prepare("SELECT id, job_no FROM crm_jobs WHERE job_no = ? AND active = 1").bind(intOrNull(no)).first();
@@ -366,16 +466,17 @@ async function doRun(env, key, runId, deps) {
       notes++; did.push({ kind: "note", text: text.slice(0, 160), job_id: job.id, job_no: job.job_no });
       return { ok: true };
     }
+    if (a.lead && LEAD_TOOLS.some((t) => t.name === name)) { const { did: d, ...r } = await leadTool(env, name, x, bot, today); if (d) did.push(d); return r; }
     if (a.tools.includes(name)) {
       if (proposals >= MAX_PROPOSALS) return { error: "That's the most proposals for one run. Put the rest in the report." };
-      const { reason, ...args } = x, p = await proposeForAgent(env, name, args);
+      const { reason, ...args } = x, p = await proposeForAgent(env, name, args, key);
       if (p.job_id && !p.customer_id) p.customer_id = ((await db.prepare("SELECT customer_id FROM crm_jobs WHERE id = ?").bind(p.job_id).first()) || {}).customer_id || null;
       // One message to a customer at a time, whichever agent or channel it comes from.
       if (p.sends && p.customer_id) {
         const other = await db.prepare("SELECT status FROM crm_agent_actions WHERE sends = 1 AND customer_id = ? AND (status IN ('pending','working') OR (status = 'done' AND decided_at >= datetime('now', '-3 days'))) LIMIT 1").bind(p.customer_id).first();
         if (other) return { skipped: `Another message to this customer is already ${other.status === "done" ? "sent" : "waiting"}.` };
       }
-      const same = await db.prepare("SELECT status FROM crm_agent_actions WHERE tool = ? AND ifnull(job_id,0) = ? AND (job_id IS NOT NULL OR ifnull(customer_id,0) = ?) AND (status IN ('pending','working') OR (sends = 1 AND status IN ('done','dismissed') AND created_at >= datetime('now', '-7 days'))) LIMIT 1")
+      const same = name === "draft_post" ? await db.prepare("SELECT status FROM crm_agent_actions WHERE tool = 'draft_post' AND title = ? AND created_at >= datetime('now','-60 days')").bind(p.title).first() : await db.prepare("SELECT status FROM crm_agent_actions WHERE tool = ? AND ifnull(job_id,0) = ? AND (job_id IS NOT NULL OR ifnull(customer_id,0) = ?) AND (status IN ('pending','working') OR (sends = 1 AND status IN ('done','dismissed') AND created_at >= datetime('now', '-7 days'))) LIMIT 1")
         .bind(name, p.job_id || 0, p.customer_id || 0).first();
       if (same) return { skipped: `A similar proposal is already ${same.status}.` };
       await db.prepare("INSERT INTO crm_agent_actions (agent, run_id, tool, title, detail, reason, job_id, customer_id, payload, sends) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
@@ -426,8 +527,13 @@ const tidyStuck = (env) => env.CRM_DB.batch([
 export async function runDueAgents(env, deps) {
   if (!env.ANTHROPIC_API_KEY) return {};
   await tidyStuck(env);
+  // Re-runs the Office Admin agent asked for go first.
+  const w = await env.CRM_DB.prepare("SELECT id, agent FROM crm_agent_runs WHERE status = 'queued' ORDER BY id LIMIT 1").first();
+  if (w && Object.hasOwn(AGENTS, w.agent)) {
+    const c = await env.CRM_DB.prepare("UPDATE crm_agent_runs SET status = 'running', started_at = datetime('now') WHERE id = ? AND status = 'queued'").bind(w.id).run();
+    if (c.meta.changes) return { ran: w.agent, ...(await runSafely(env, w.agent, w.id, deps)) };
+  }
   const cfg = await loadCfg(env), now = nyNowString(), today = now.slice(0, 10), hm = now.slice(11, 16), dow = new Date(today + "T12:00:00Z").getUTCDay();
-  const mins = (t) => +t.slice(0, 2) * 60 + +t.slice(3, 5);
   const due = Object.keys(AGENTS).flatMap((k) => (cfg[k].on && cfg[k].days.includes(dow) ? cfg[k].times.map((t) => [k, t]) : [])).filter(([, t]) => mins(hm) >= mins(t) && mins(hm) < mins(t) + 120).sort((a, b) => a[1].localeCompare(b[1]));
   for (const [key, t] of due) {
     const c = await env.CRM_DB.prepare("INSERT OR IGNORE INTO crm_agent_runs (agent, slot, started_by) VALUES (?, ?, 'Schedule')").bind(key, `${today} ${t}`).run();
@@ -450,7 +556,7 @@ export async function handleAgents(request, env, user, path, method, deps, ctx) 
     if (m[2] === "run" && method === "POST") {
       if (!env.ANTHROPIC_API_KEY) return bad("The agents need the ANTHROPIC_API_KEY secret in Cloudflare.", 503);
       await tidyStuck(env);
-      const s = await env.CRM_DB.prepare("SELECT SUM(status = 'running') AS busy, COUNT(*) AS n FROM crm_agent_runs WHERE agent = ? AND started_at >= datetime('now', '-1 day')").bind(key).first();
+      const s = await env.CRM_DB.prepare("SELECT SUM(status IN ('running','queued')) AS busy, COUNT(*) AS n FROM crm_agent_runs WHERE agent = ? AND started_at >= datetime('now', '-1 day')").bind(key).first();
       if (s.busy) return bad(`${AGENTS[key].name} is already working. Give it a minute.`, 409);
       if (s.n >= MAX_RUNS_A_DAY) return bad(`${AGENTS[key].name} has run ${s.n} times in the last day. Try again tomorrow.`, 429);
       const r = await env.CRM_DB.prepare("INSERT INTO crm_agent_runs (agent, started_by) VALUES (?, ?)").bind(key, user.name).run();
@@ -462,9 +568,9 @@ export async function handleAgents(request, env, user, path, method, deps, ctx) 
   return bad("Not found.", 404);
 }
 
-const view = (k, c) => { const a = AGENTS[k]; return { key: k, name: a.name, icon: a.icon, blurb: a.blurb, asks: a.asks, can_change: a.tools.length > 0, ...c }; };
+const view = (k, c) => { const a = AGENTS[k]; return { key: k, name: a.name, icon: a.icon, blurb: a.blurb, lead: !!a.lead, asks: a.asks, can_change: a.tools.length > 0, ...c }; };
 const ACT = "SELECT a.id, a.agent, a.tool, a.title, a.detail, a.reason, a.job_id, a.customer_id, a.sends, a.status, a.note, a.decided_by, a.decided_at, a.created_at, a.payload FROM crm_agent_actions a";
-const actView = ({ payload, ...a }) => { const b = parse(payload, {}).body || {}; return { ...a, message: ["send_text", "send_email"].includes(a.tool) ? b.body : null }; };
+const actView = ({ payload, ...a }) => { const b = parse(payload, {}).body || {}; return { ...a, message: ["send_text", "send_email", "draft_post"].includes(a.tool) ? b.body : null }; };
 
 async function listAgents(env, user) {
   await tidyStuck(env);
@@ -487,7 +593,7 @@ async function startAction(request, env, user, id) {
   const a = await env.CRM_DB.prepare("SELECT * FROM crm_agent_actions WHERE id = ?").bind(id).first();
   if (!a) return bad("That's gone.", 404);
   const p = parse(a.payload, null); if (!p) return bad("That can't be run any more.");
-  const need = crmPermFor(p.path, p.method), perms = user.perms || permsFor(user.role, user.access);
+  const need = p.path ? crmPermFor(p.path, p.method) : null, perms = user.perms || permsFor(user.role, user.access);
   if (need && !perms[need]) return bad("Your login can't do this one. Ask someone who can.", 403);
   if (a.tool === "send_text") {
     const h = +nyNowString().slice(11, 13);

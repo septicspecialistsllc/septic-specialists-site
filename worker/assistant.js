@@ -334,7 +334,7 @@ export async function officeAssistant(request, env, user, deps) {
             buildings: Array.isArray(buildings) ? buildings.length : null };
         }
         else if (changeTools.some((t) => t.name === c.name)) {
-          try { const a = await (persona ? proposeForAgent : proposeAction)(env, c.name, c.input || {}); if (persona && a.sends && a.body && a.body.body) a.detail += "\n" + a.body.body; a.id = "a" + (actions.length + 1); actions.push(a); r = { queued: true, card: a.id, shows: a.title + (a.detail ? " — " + a.detail : ""), note: "Waiting for the person to tap Do it. Not done yet." }; }
+          try { const a = await (persona ? proposeForAgent(env, c.name, c.input || {}, String(b.agent)) : proposeAction(env, c.name, c.input || {})); if (persona && a.sends && a.body && a.body.body) a.detail += "\n" + a.body.body; a.id = "a" + (actions.length + 1); actions.push(a); r = { queued: true, card: a.id, shows: a.title + (a.detail ? " — " + a.detail : ""), note: "Waiting for the person to tap Do it. Not done yet." }; }
           catch (e) { r = { error: e.message }; }
         } else r = { error: "Unknown tool." };
       } catch (e) { r = { error: String(e.message || e).slice(0, 300) }; }
