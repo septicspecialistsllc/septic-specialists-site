@@ -591,7 +591,7 @@
       body = `<div class="body">${esc(it.body)}</div>`;
     } else if (it.type === "file") {
       title = it.image ? "Photo" : / - job \d+ - \d{4}-\d{2}-\d{2}\.pdf$/.test(it.name) ? "Form" : "File";
-      body = it.image && !it.heic ? `<a href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener" class="ph"><img loading="lazy" src="/api/crm/files/${it.file_id}" alt="${esc(it.name)}"></a><div class="mini">${esc(it.name)}</div>`
+      body = it.image && !it.heic ? `<a href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener" class="ph"><img loading="lazy" src="/api/crm/files/${it.file_id}" alt="${esc(it.name)}"></a>${it.tag ? `<span class="phtag">${esc(it.tag)}</span> ` : ""}<div class="mini">${esc(it.name)}</div>`
         : `<a class="doc" href="/api/crm/files/${it.file_id}" target="_blank" rel="noopener"><div class="ic">${esc((it.name.split(".").pop() || "").slice(0, 4).toUpperCase())}</div><span class="name">${esc(it.name)}</span></a>`;
     } else if (it.type === "booking") {
       title = "Booking";
@@ -1645,8 +1645,9 @@
   function jobActions(j, d, reload, { edit, J }) {
     const upload = (accept, capture, label) => () => {
       const inp = document.createElement("input"); inp.type = "file"; inp.accept = accept; inp.multiple = true; if (capture) inp.setAttribute("capture", "environment");
+      inp.style.display = "none"; document.body.appendChild(inp);
       inp.addEventListener("change", async () => {
-        if (!inp.files.length) return; const fd = new FormData(); [...inp.files].forEach((f) => fd.append("file", f));
+        inp.remove(); if (!inp.files.length) return; const fd = new FormData(); [...inp.files].forEach((f) => fd.append("file", f));
         toast("Uploading…"); try { await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd }); toast(label + " added"); reload(); } catch (e) { toast(e.message); }
       });
       inp.click();
@@ -1661,7 +1662,7 @@
     const phone = (d.contacts || []).map((c) => c.mobile || c.phone).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone));
     const list = [
       { k: "note", label: "Note", icon: "📝", run: () => noteSheet(j, reload) },
-      { k: "camera", label: "Camera", icon: "📷", run: upload("image/*", true, "Photo") },
+      { k: "camera", label: "Camera", icon: "📷", run: () => jobCamera(j, reload) },
       { k: "email", label: "Send email", icon: "✉️", ok: J.texts, run: () => emailSheet(j, d, reload) },
       { k: "sms", label: "Send text message", icon: "💬", ok: J.texts, run: () => smsSheet(j, d, reload) },
       { k: "signoff", label: "Client sign-off", icon: "✍️", run: () => signoffSheet(j, reload) },
@@ -1713,6 +1714,109 @@
     };
     let closeAll = () => {};
     sheet(`Job actions · #${j.job_no}`, `<div data-jabox></div>`, { noSubmit: true, onOpen: (form, close) => { closeAll = close; draw(form.querySelector("[data-jabox]")); } });
+  }
+
+  /* ---------- job camera (ServiceM8-style): take several photos, tag them, then Save puts them all on the job ---------- */
+  const CAM_TAGS = ["Person", "Septic tank", "Dosing tank", "Pump tank", "Drain field", "Distribution box", "Lid / riser", "Baffle", "Effluent filter", "Pump", "Control panel / alarm", "Well", "Grease trap", "Lift station", "Pipe / line", "Before", "After", "Damage", "Site / property", "Inspection", "Truck / equipment"];
+  const camCustomKey = "crmCamTags";
+  function camTags() { let extra = []; try { extra = JSON.parse(localStorage.getItem(camCustomKey) || "[]"); } catch {} return [...CAM_TAGS, ...extra.filter((t) => !CAM_TAGS.includes(t))]; }
+  function camAddTag(t) { try { const v = JSON.parse(localStorage.getItem(camCustomKey) || "[]"); if (!v.includes(t)) { v.push(t); localStorage.setItem(camCustomKey, JSON.stringify(v.slice(-30))); } } catch {} }
+
+  async function jobCamera(j, reload) {
+    const shots = []; // { blob, url, tag }
+    let tag = null, stream = null, facing = "environment", saving = false;
+    const ov = document.createElement("div"); ov.className = "cam";
+    ov.innerHTML = `<div class="ctop"><button type="button" data-cx aria-label="Close camera">${I.x}</button><button type="button" data-ctag aria-label="Tag the next photos">🏷️</button><button type="button" data-cflip aria-label="Switch camera">🔄</button></div>
+      <div class="cview"><video playsinline autoplay muted></video><div class="cnone" hidden>Camera isn't available here. <button type="button" class="btn primary" data-cpick>Take or pick photos</button></div><span class="ctagchip" hidden></span><div class="cflash"></div></div>
+      <div class="cbot"><button type="button" class="cthumb" data-creview aria-label="Review photos"><img alt=""><b></b></button><button type="button" class="cshut" data-cshut aria-label="Take photo"></button><button type="button" class="csave" data-csave>Save</button></div>`;
+    document.body.appendChild(ov); document.body.style.overflow = "hidden";
+    const video = ov.querySelector("video"), chip = ov.querySelector(".ctagchip");
+    const stop = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); stream = null; };
+    const start = async () => {
+      stop();
+      try {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw new Error("none");
+        stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: facing }, width: { ideal: 2560 }, height: { ideal: 1920 } }, audio: false });
+        video.srcObject = stream; await video.play().catch(() => {});
+        ov.querySelector(".cnone").hidden = true; video.hidden = false;
+      } catch { video.hidden = true; ov.querySelector(".cnone").hidden = false; }
+    };
+    const paint = () => {
+      chip.hidden = !tag; chip.textContent = tag || "";
+      const th = ov.querySelector(".cthumb"), last = shots[shots.length - 1];
+      th.classList.toggle("has", !!last); th.querySelector("img").src = last ? last.url : ""; th.querySelector("b").textContent = shots.length || "";
+      ov.querySelector("[data-csave]").textContent = shots.length ? `Save ${shots.length}` : "Save";
+    };
+    const addBlob = (blob) => { shots.push({ blob, url: URL.createObjectURL(blob), tag }); paint(); };
+    const close = () => { stop(); shots.forEach((s) => URL.revokeObjectURL(s.url)); ov.remove(); if (!document.querySelector(".scrim")) document.body.style.overflow = ""; };
+    const pickFiles = () => {
+      const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.multiple = true; inp.style.display = "none"; document.body.appendChild(inp);
+      inp.addEventListener("change", () => { [...inp.files].forEach(addBlob); inp.remove(); }); inp.click();
+    };
+    const tagPicker = (current, onPick) => {
+      const box = document.createElement("div"); box.className = "ctagsheet";
+      box.innerHTML = `<div class="ctaghead"><b>Tag photos</b><button type="button" data-tx aria-label="Close">${I.x}</button></div>
+        <div class="ctaglist"><button type="button" class="${!current ? "on" : ""}" data-t="">No tag</button>${camTags().map((t) => `<button type="button" class="${t === current ? "on" : ""}" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+        <form class="ctagnew"><input class="i" placeholder="New tag" maxlength="40"><button class="btn small primary">Add</button></form>`;
+      ov.appendChild(box);
+      const done = (v) => { box.remove(); onPick(v); };
+      box.querySelector("[data-tx]").addEventListener("click", () => box.remove());
+      box.querySelectorAll("[data-t]").forEach((b) => b.addEventListener("click", () => done(b.dataset.t || null)));
+      box.querySelector("form").addEventListener("submit", (e) => { e.preventDefault(); const v = box.querySelector("input").value.trim(); if (!v) return; camAddTag(v); done(v); });
+    };
+    const review = () => {
+      if (!shots.length) return;
+      const box = document.createElement("div"); box.className = "ctagsheet creview";
+      const draw = () => {
+        if (!shots.length) { box.remove(); paint(); return; }
+        box.innerHTML = `<div class="ctaghead"><b>${shots.length} photo${shots.length === 1 ? "" : "s"} to save</b><button type="button" data-tx aria-label="Back to camera">${I.x}</button></div>
+          <div class="crgrid">${shots.map((s, i) => `<div class="crit"><img src="${s.url}" alt=""><button type="button" class="crtag" data-rt="${i}">🏷️ ${esc(s.tag || "Tag")}</button><button type="button" class="crdel" data-rd="${i}" aria-label="Delete photo">${I.trash}</button></div>`).join("")}</div>
+          <div style="display:flex;gap:8px;margin-top:12px"><button type="button" class="btn ghost" data-tx2>Take more</button><button type="button" class="btn primary" data-rsave>Save ${shots.length} to the job</button></div>`;
+        box.querySelector("[data-tx]").addEventListener("click", () => { box.remove(); paint(); });
+        box.querySelector("[data-tx2]").addEventListener("click", () => { box.remove(); paint(); });
+        box.querySelector("[data-rsave]").addEventListener("click", () => { box.remove(); save(); });
+        box.querySelectorAll("[data-rd]").forEach((b) => b.addEventListener("click", () => { const [s] = shots.splice(+b.dataset.rd, 1); URL.revokeObjectURL(s.url); draw(); }));
+        box.querySelectorAll("[data-rt]").forEach((b) => b.addEventListener("click", () => tagPicker(shots[+b.dataset.rt].tag, (v) => { shots[+b.dataset.rt].tag = v; draw(); })));
+      };
+      ov.appendChild(box); draw();
+    };
+    const save = async () => {
+      if (saving) return; if (!shots.length) return close();
+      saving = true; const btn = ov.querySelector("[data-csave]"); btn.disabled = true;
+      const stamp = new Date().toLocaleString("en-US", { year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false }).replace(/[\/:,]/g, "-").replace(/\s+/g, "");
+      try {
+        for (let i = 0; i < shots.length; i += 8) {
+          btn.textContent = `Saving ${Math.min(i + 8, shots.length)}/${shots.length}…`;
+          const fd = new FormData();
+          shots.slice(i, i + 8).forEach((s, k) => {
+            const ext = (s.blob.type || "image/jpeg").split("/")[1].replace("jpeg", "jpg");
+            const base = (s.tag || "Photo").replace(/[^\w .-]+/g, "").trim() || "Photo";
+            fd.append("file", new File([s.blob], s.blob.name && !s.tag ? s.blob.name : `${base} ${j.job_no} ${stamp}-${i + k + 1}.${ext}`, { type: s.blob.type || "image/jpeg" }));
+            fd.append("tag", s.tag || "");
+          });
+          await api(`/jobs/${j.id}/files`, { method: "POST", raw: fd });
+        }
+        toast(`${shots.length} photo${shots.length === 1 ? "" : "s"} saved to the diary`); close(); reload();
+      } catch (e) { toast(e.message); saving = false; btn.disabled = false; paint(); }
+    };
+    ov.querySelector("[data-cx]").addEventListener("click", () => {
+      if (shots.length && !confirmInline()) return; close();
+    });
+    // a second tap on ✕ within 3 seconds throws away unsaved photos (no browser dialogs)
+    let armed = 0; function confirmInline() { if (Date.now() - armed < 3000) return true; armed = Date.now(); toast(`Tap ✕ again to throw away ${shots.length} unsaved photo${shots.length === 1 ? "" : "s"}`); return false; }
+    ov.querySelector("[data-ctag]").addEventListener("click", () => tagPicker(tag, (v) => { tag = v; paint(); }));
+    ov.querySelector("[data-cflip]").addEventListener("click", () => { facing = facing === "environment" ? "user" : "environment"; start(); });
+    ov.querySelector("[data-cpick]").addEventListener("click", pickFiles);
+    ov.querySelector("[data-creview]").addEventListener("click", review);
+    ov.querySelector("[data-csave]").addEventListener("click", save);
+    ov.querySelector("[data-cshut]").addEventListener("click", () => {
+      if (!stream || !video.videoWidth) return pickFiles();
+      const c = document.createElement("canvas"); c.width = video.videoWidth; c.height = video.videoHeight;
+      c.getContext("2d").drawImage(video, 0, 0);
+      const fl = ov.querySelector(".cflash"); fl.classList.remove("go"); void fl.offsetWidth; fl.classList.add("go");
+      c.toBlob((b) => b && addBlob(b), "image/jpeg", 0.88);
+    });
+    paint(); start();
   }
 
   function noteSheet(j, reload) {

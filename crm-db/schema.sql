@@ -155,6 +155,7 @@ CREATE TABLE IF NOT EXISTS crm_files (
   r2_key TEXT,                                  -- null until the ServiceM8 copy is pulled in
   mime TEXT, size INTEGER,
   uploaded_by TEXT,
+  tag TEXT,                                     -- job camera tag (Septic tank, Well, Person…)
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
 );
 CREATE INDEX IF NOT EXISTS crm_files_job ON crm_files(job_id);

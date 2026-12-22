@@ -615,3 +615,25 @@ main.hasbar{padding-bottom:110px}
 .jaitem .pin{position:absolute;right:8px;top:8px;width:22px;height:22px;border-radius:50%;background:#8DC63F;color:#1F3D0C;display:grid;place-items:center;font-size:.8rem}.jaitem:not(.on) .pin{background:#eee}
 @media (max-width:600px){.jagrid{grid-template-columns:1fr 1fr}}
 .sigwrap{position:relative;border:1px dashed #9AAE86;border-radius:12px;background:#fff}.sigwrap canvas{display:block;width:100%;height:200px;touch-action:none}.sigwrap .btn{position:absolute;right:8px;top:8px}
+/* job camera */
+.cam{position:fixed;inset:0;z-index:200;background:#000;color:#fff;display:flex;flex-direction:column}
+.cam .ctop{display:flex;justify-content:space-between;align-items:center;padding:calc(10px + env(safe-area-inset-top,0px)) 14px 10px}
+.cam .ctop button,.cam .ctaghead button{background:none;border:0;color:#fff;font-size:26px;width:48px;height:48px;display:grid;place-items:center;cursor:pointer}.cam .ctop svg,.cam .ctaghead svg{width:26px;height:26px}
+.cam [hidden]{display:none!important}.cam .cview{position:relative;flex:1;overflow:hidden;display:grid;place-items:center}.cam video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.cam .cnone{padding:24px;text-align:center;display:grid;gap:14px;justify-items:center}
+.cam .ctagchip{position:absolute;right:14px;bottom:14px;background:#2F7CF6;color:#fff;font-weight:700;padding:6px 16px;border-radius:999px;font-size:1.05rem}
+.cam .cflash{position:absolute;inset:0;background:#fff;opacity:0;pointer-events:none}.cam .cflash.go{animation:camfl .25s}@keyframes camfl{from{opacity:.8}to{opacity:0}}
+.cam .cbot{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:18px 18px calc(18px + env(safe-area-inset-bottom,0px))}
+.cam .cthumb{justify-self:start;position:relative;width:62px;height:62px;border-radius:10px;border:2px solid #fff3;background:#222;padding:0;overflow:visible;cursor:pointer}.cam .cthumb img{width:100%;height:100%;object-fit:cover;border-radius:8px;display:none}.cam .cthumb.has img{display:block}
+.cam .cthumb b{position:absolute;right:-8px;top:-8px;background:#E5352B;color:#fff;border-radius:999px;min-width:24px;height:24px;display:grid;place-items:center;font-size:.85rem}.cam .cthumb:not(.has) b{display:none}
+.cam .cshut{width:76px;height:76px;border-radius:50%;background:#fff;border:5px solid #000;box-shadow:0 0 0 4px #fff;cursor:pointer}.cam .cshut:active{transform:scale(.94)}
+.cam .csave{justify-self:end;background:none;border:0;color:#fff;font-weight:800;font-size:1.15rem;cursor:pointer;padding:10px}.cam .csave:disabled{opacity:.6}
+.cam .ctagsheet{position:absolute;left:0;right:0;bottom:0;max-height:80%;overflow:auto;background:#fff;color:#1b1b1b;border-radius:20px 20px 0 0;padding:6px 16px calc(16px + env(safe-area-inset-bottom,0px))}
+.cam .creview{top:0;max-height:none;border-radius:0;padding-top:calc(6px + env(safe-area-inset-top,0px))}
+.cam .ctaghead{display:flex;justify-content:space-between;align-items:center;font-size:1.1rem}.cam .ctaghead button{color:#333}
+.cam .ctaglist{display:flex;flex-wrap:wrap;gap:8px}.cam .ctaglist button{border:1px solid var(--line,#ddd);background:#fff;border-radius:999px;padding:9px 14px;font-weight:600;cursor:pointer;color:inherit}.cam .ctaglist button.on{background:#2F7CF6;border-color:#2F7CF6;color:#fff}
+.cam .ctagnew{display:flex;gap:8px;margin-top:12px}
+.cam .crgrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(140px,1fr));gap:10px}.cam .crit{position:relative}.cam .crit img{width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:10px;display:block}
+.cam .crtag{position:absolute;left:6px;bottom:6px;background:#2F7CF6;color:#fff;border:0;border-radius:999px;padding:5px 10px;font-weight:700;font-size:.8rem;cursor:pointer}
+.cam .crdel{position:absolute;right:6px;top:6px;background:#000a;color:#fff;border:0;border-radius:50%;width:34px;height:34px;display:grid;place-items:center;cursor:pointer}.cam .crdel svg{width:18px;height:18px}
+.phtag{display:inline-block;background:#2F7CF6;color:#fff;font-weight:700;font-size:.75rem;border-radius:999px;padding:2px 9px;margin-top:4px}

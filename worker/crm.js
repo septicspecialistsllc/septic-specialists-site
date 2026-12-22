@@ -526,7 +526,7 @@ async function getJob(env, user, id) {
     q("SELECT badge_id FROM crm_job_badges WHERE job_id = ?", id),
     q("SELECT v.*, s.name AS staff FROM crm_visits v LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.job_id = ? AND v.active = 1 ORDER BY v.start_at DESC", id),
     q("SELECT id, body, author, kind, created_at FROM crm_notes WHERE job_id = ? ORDER BY created_at DESC, id DESC LIMIT 300", id),
-    q("SELECT id, name, mime, size, uploaded_by, created_at, r2_key IS NOT NULL AS stored FROM crm_files WHERE job_id = ? ORDER BY created_at DESC, id DESC", id),
+    q("SELECT id, name, mime, size, uploaded_by, created_at, tag, r2_key IS NOT NULL AS stored FROM crm_files WHERE job_id = ? ORDER BY created_at DESC, id DESC", id),
     job.customer_id ? env.CRM_DB.prepare("SELECT id, name, email, phone, mobile, billing_address FROM crm_customers WHERE id = ?").bind(job.customer_id).first() : null,
   ]);
 
@@ -812,16 +812,17 @@ async function uploadFiles(request, env, user, jobId) {
   try { form = await request.formData(); } catch { return bad("Upload failed. Please try again."); }
   const files = form.getAll("file").filter((f) => f && typeof f === "object" && f.size);
   if (!files.length) return bad("Pick a file or take a photo.");
-  const saved = [];
-  for (const f of files.slice(0, 20)) {
+  const saved = [], tags = form.getAll("tag").map((t) => clean(t, 40) || null);
+  for (const [i, f] of files.slice(0, 20).entries()) {
     if (f.size > MAX_FILE) return bad(`${f.name} is over 50 MB.`);
     const name = safeName(f.name);
     const key = `job-${jobId}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
     const mime = f.type || MIME[(name.split(".").pop() || "").toLowerCase()] || "application/octet-stream";
     await env.CRM_FILES.put(key, f.stream(), { httpMetadata: { contentType: mime } });
-    const r = await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)")
-      .bind(jobId, name, key, mime, f.size, user.name).run();
-    saved.push({ id: r.meta.last_row_id, name });
+    const tag = tags[i] || null;
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by, tag) VALUES (?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, name, key, mime, f.size, user.name, tag).run();
+    saved.push({ id: r.meta.last_row_id, name, tag });
   }
   const formName = clean(form.get("form_name"), 160);
   await systemNote(env, jobId, user, formName ? `Filled form: ${formName}` : `Added ${saved.length === 1 ? "file" : saved.length + " files"}: ${saved.map((s) => s.name).join(", ")}`);
@@ -2441,7 +2442,7 @@ async function buildDiary(env, job, { notes, files, visits, office, field }) {
     const sm8 = f.uploaded_by === "ServiceM8";
     const ext = (f.name.split(".").pop() || "").toLowerCase();
     const image = /^image\//.test(f.mime || "") || ["jpg", "jpeg", "png", "gif", "webp", "heic"].includes(ext);
-    items.push({ type: "file", at: at(sm8 ? nyToUtc(f.created_at) : f.created_at), by: f.uploaded_by, file_id: f.id, name: f.name, image, heic: ext === "heic" });
+    items.push({ type: "file", at: at(sm8 ? nyToUtc(f.created_at) : f.created_at), by: f.uploaded_by, file_id: f.id, name: f.name, tag: f.tag || null, image, heic: ext === "heic" });
   }
   for (const v of visits) {
     if (v.created_by !== "ServiceM8") continue; // CRM bookings already have a diary line
