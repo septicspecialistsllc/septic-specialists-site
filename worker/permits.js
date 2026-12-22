@@ -431,7 +431,15 @@ async function getPermit(env, user, id) {
     env.DB.prepare(`SELECT i.*, ins.name AS inspector_name, ins.kind AS inspector_kind, ins.email AS inspector_email
                     , ${msgCounts(user)} FROM inspections i LEFT JOIN inspectors ins ON ins.id = i.inspector_id WHERE i.permit_id = ? ORDER BY i.id DESC`).bind(id).all(),
   ]);
-  return json({ permit, notes: notes.results, docs: docs.results, inspections: inspections.results });
+  // The CRM job this permit is on (for the as-built site plan and "Open job").
+  let crm_job = null;
+  if (env.CRM_DB && isStaff(user)) {
+    try {
+      const j = await env.CRM_DB.prepare("SELECT j.id, j.job_no, p.asbuilt_at, p.asbuilt_by FROM crm_jobs j LEFT JOIN crm_parcels p ON p.job_id = j.id WHERE j.permit_id = ? AND j.active = 1 ORDER BY j.id DESC LIMIT 1").bind(id).first();
+      if (j) crm_job = j;
+    } catch (e) { console.log("permit crm job", String(e)); }
+  }
+  return json({ permit, notes: notes.results, docs: docs.results, inspections: inspections.results, crm_job });
 }
 
 const LABELS = {

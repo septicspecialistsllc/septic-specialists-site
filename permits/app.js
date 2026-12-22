@@ -514,6 +514,9 @@
       </div>
       <div class="cols"><div>
         <div class="card"><h3>Details ${isStaff() ? `<span class="act" style="display:flex;gap:6px">${S.meta.servicem8 ? `<button class="btn small ghost" data-act="sm8">ServiceM8</button>` : ""}<button class="btn small ghost" data-act="edit">${I.edit} Edit</button></span>` : ""}</h3><dl class="kv">${kv || "<dd>No details yet</dd>"}</dl></div>
+        ${isStaff() ? `<div class="card"><h3>As-built site plan</h3>${S.current.crm_job ? `<p class="mini" style="margin:0 0 10px">${S.current.crm_job.asbuilt_at ? `Last saved ${esc(when(S.current.crm_job.asbuilt_at))}${S.current.crm_job.asbuilt_by ? " by " + esc(S.current.crm_job.asbuilt_by) : ""}. ` : ""}Redraw the permit site plan as it was installed. The PDF is saved here under As-Built Site Plan and on job #${esc(S.current.crm_job.job_no)}.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn small primary" href="/crm/#/job/${S.current.crm_job.id}?asbuilt=1">${S.current.crm_job.asbuilt_at ? "Edit the as-built" : "Do the as-built"}</a><a class="btn small ghost" href="/crm/#/job/${S.current.crm_job.id}">Open job #${esc(S.current.crm_job.job_no)}</a></div>`
+          : `<p class="mini" style="margin:0">This permit isn't linked to a job in the CRM yet. Open the job in the CRM and use Permit → Find it and link it; then the as-built can be done from here or the job.</p>`}</div>` : ""}
         <div class="card"><h3>Documents <span class="count">${docs.length}</span></h3>${!S.meta.storage ? `<div class="note-info">File uploads turn on once R2 storage is enabled in Cloudflare. Existing Google Drive links still open.</div>` : ""}${docsHtml}</div>
       </div><div>
         <div class="card"><h3>Inspections <span class="count">${inspections.length}</span>${isStaff() ? `<button class="btn small ghost act" data-act="reqinsp">${I.plus} Request</button>` : ""}</h3>

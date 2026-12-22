@@ -874,7 +874,7 @@
     let sm8 = null;      // ServiceM8 job card + its files
     let parcel = d.parcel || null, plan = (parcel && parcel.plan) || null, lookedUp = false;
     const propHtml = `<div class="propbox${p && !parcel ? " closed" : ""}">
-      <div class="prophead"><b>Property from county records</b>${p && !parcel ? `<button type="button" class="btn small ghost" data-popen>Look up property & site plan</button>` : ""}</div>
+      <div class="prophead"><b>Property from county records</b><span style="display:flex;gap:6px;flex-wrap:wrap">${p && !parcel ? `<button type="button" class="btn small ghost" data-popen>Look up property & site plan</button>` : ""}<button type="button" class="btn small ghost" data-pasbuilt title="Redraw the site plan as it was installed">${d.asbuilt ? "Edit as-built" : "As-built site plan"}</button></span></div>
       <div class="propin">
         <div class="lookrow"><input class="i" data-paddr value="${esc((parcel && parcel.address) || v.address || j.site_address || "")}" placeholder="Property address, e.g. 1234 Main St, Jacksonville FL 32207">
           <button type="button" class="btn small dark" data-plook>${I.search} Look up</button></div>
@@ -910,6 +910,7 @@
       wide: true, submitLabel: "Save & back to job",
       onOpen: (form, close) => {
         const pend = form.querySelector("[data-pend]");
+        form.querySelector("[data-pasbuilt]").addEventListener("click", () => { close(); setTimeout(() => asBuiltPopup(j, done).catch((x) => toast(x.message)), 300); });
         propertyUi(form, {
           get: () => ({ parcel, plan }),
           set: (np, nplan, fresh) => { parcel = np; plan = nplan; if (fresh) lookedUp = true; },
@@ -3198,7 +3199,7 @@
     try {
       if (p === "/") return await showHome();
       if (p === "/more") return showMore();
-      if ((m = p.match(/^\/job\/(\d+)$/))) return await showJob(+m[1]);
+      if ((m = p.match(/^\/job\/(\d+)$/))) { await showJob(+m[1]); if (params && params.get && params.get("asbuilt") === "1") { history.replaceState(null, "", `#/job/${m[1]}`); const b = $app.querySelector("[data-asbuilt]"); if (b) b.click(); } return; }
       if (p === "/tasks") return await showTasks(params);
       if (p === "/progress") return showProgress();
       if (p === "/dispatch" || p === "/schedule") { if (can("schedule")) return await showSchedule(params); location.hash = "#/"; return; }
