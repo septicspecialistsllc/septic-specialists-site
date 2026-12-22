@@ -384,3 +384,14 @@ header.site .wrap{width:min(1400px,96vw)}
 .form label.sms-consent input{flex:0 0 auto;width:20px;height:20px;margin-top:.1rem;padding:0;accent-color:var(--forest-2)}
 .form label.sms-consent b{color:var(--forest)}
 .form label.sms-consent a{color:var(--forest-2);font-weight:600}
+
+/* ===== homepage top section: Florida yard background ===== */
+.hero-yard{padding:72px 0 92px;background:linear-gradient(90deg,rgba(18,36,8,.84) 0%,rgba(18,36,8,.68) 45%,rgba(18,36,8,.08) 100%),url(hero-yard.webp) center/cover no-repeat var(--forest)}
+.hero-yard::before{display:none}
+.hero-yard .eyebrow{color:var(--lime-bright)}
+.hero-yard h1{color:#fff}
+.hero-yard h1 em.accent{color:var(--lime-bright);background:none;padding:0}
+.hero-yard p.lede{color:#EDF4E4}
+.hero-yard .btn-ghost{border-color:rgba(255,255,255,.75);color:#fff}
+@media (max-width:1000px){.hero-yard{background-image:linear-gradient(180deg,rgba(18,36,8,.76),rgba(18,36,8,.6)),url(hero-yard.webp)}}
+@media (max-width:640px){.hero-yard{padding:48px 0 64px;background-image:linear-gradient(180deg,rgba(18,36,8,.76),rgba(18,36,8,.6)),url(hero-yard-m.webp)}}
