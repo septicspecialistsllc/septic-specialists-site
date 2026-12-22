@@ -256,7 +256,7 @@
     // The title block (written top-down from y; returns where it ended). Run once with no-op pens to measure it.
     const titleBlock = (y, text, line, scaleFt) => {
       const p = data.parcel, L0 = D.x0 + 10;
-      text([L0, y], "SITE PLAN", 15, { bold: true, anchor: "start" });
+      text([L0, y], plan.title === "AS-BUILT SITE PLAN" ? "AS-BUILT SITE PLAN" : "SITE PLAN", 15, { bold: true, anchor: "start" });
       text([D.x1 - 10, y], `SCALE: 1" = ${scaleFt}'`, 9, { bold: true, anchor: "end" });
       // Scale bar
       const sbFt = scaleFt * 2, sbx = D.x1 - 10 - 144, sby = y - 16;
@@ -275,7 +275,7 @@
       const dir = plan.app && plan.app.directions ? wrap(plan.app.directions, 7, D.x1 - L0 - 150).slice(0, 3) : [];
       if (dir.length) { text([L0, y], "Directions:", 8, { bold: true, anchor: "start" }); dir.forEach((l, i) => text([L0 + 138, y - i * 9.5], l, 7, { anchor: "start" })); y -= dir.length * 9.5 + 3; }
       if (agent) { text([L0, y], "Prepared by:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], [agent.name, agent.phone, agent.email].filter(Boolean).join("  ·  "), 8, { anchor: "start" }); y -= 12; }
-      text([L0, y], "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
+      text([L0, y], plan.title === "AS-BUILT SITE PLAN" ? "As-built date:" : "Date:", 8, { bold: true, anchor: "start" }); text([L0 + 138, y], date || "", 8, { anchor: "start" }); y -= 14;
       wrap(`Lot lines from the ${p.county || "county"} property appraiser parcel map (Florida statewide parcel data${p.tax_year ? ", " + p.tax_year + " roll" : ""}). Not a boundary survey; dimensions are approximate.${blds.length ? " Existing structures from FEMA building outlines (approximate)." : ""}`, 6.5, D.x1 - L0 - 10)
         .forEach((l) => { text([L0, y], l, 6.5, { anchor: "start" }); y -= 8.5; });
       return y;

@@ -278,6 +278,9 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/signature" && method === "GET") return office() || getSignature(env);
     if (path === "/signature" && method === "PUT") return isAdmin(user) ? saveSignature(request, env) : bad("Only an admin can do that.", 403);
     if ((m = path.match(/^\/jobs\/(\d+)\/parcel$/)) && method === "PUT") return office() || saveParcel(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/asbuilt$/)) && method === "GET") return getAsBuilt(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/asbuilt$/)) && method === "POST") return saveAsBuilt(request, env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/asbuilt\/lookup$/)) && method === "POST") return asBuiltLookup(request, env, user, +m[1], url);
     if (path === "/forms" && method === "GET") return listForms(env, url, user);
     if (path === "/forms" && method === "POST") return office() || uploadForm(request, env, user);
     if ((m = path.match(/^\/forms\/(\d+)$/)) && method === "PATCH") return office() || saveForm(request, env, +m[1]);
@@ -570,13 +573,14 @@ async function getJob(env, user, id) {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token", "qbo_invoice_id", "qbo_synced_total", "qbo_synced_at", "qbo_error"]) delete job[k];
   }
   const diary = await buildDiary(env, job, { notes, files, visits, office: isOffice(user) });
-  let parcel = null;
+  let parcel = null, asbuilt = null;
   try {
-    const pr = await env.CRM_DB.prepare("SELECT address, data, plan, created_at FROM crm_parcels WHERE job_id = ?").bind(id).first();
+    const pr = await env.CRM_DB.prepare("SELECT address, data, plan, created_at, asbuilt_at, asbuilt_by FROM crm_parcels WHERE job_id = ?").bind(id).first();
     if (pr) parcel = { address: pr.address, ...JSON.parse(pr.data), plan: pr.plan ? JSON.parse(pr.plan) : null, looked_up_at: pr.created_at };
+    if (pr && pr.asbuilt_at) asbuilt = { at: pr.asbuilt_at, by: pr.asbuilt_by };
   } catch (e) { console.log("crm parcel read", String(e)); }
   const sand = (await sandStatus(env, [id]).catch((e) => { console.log("sand status", String(e)); return {}; }))[id] || null;
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, permit, materials, billing, sand, can_edit: can(user, "jobs_edit"),
+  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes, files, diary, parcel, asbuilt, permit, materials, billing, sand, can_edit: can(user, "jobs_edit"),
     can: { edit: can(user, "jobs_edit"), schedule: can(user, "schedule"), billing: can(user, "billing"), payments: can(user, "payments"), texts: can(user, "texts"), all: isOffice(user) } });
 }
 
@@ -2880,6 +2884,75 @@ async function saveParcel(request, env, user, jobId) {
   await env.CRM_DB.prepare(`INSERT INTO crm_parcels (job_id, address, data, plan) VALUES (?, ?, ?, ?)
     ON CONFLICT(job_id) DO UPDATE SET address = excluded.address, data = excluded.data, plan = excluded.plan, updated_at = datetime('now')`).bind(jobId, clean(b.address, 200), data, plan).run();
   return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ as-built site plan */
+// Installers and techs booked on the job (and the office) redraw the permit site plan as it was really
+// installed. Same lot outline and items as the permit plan; saved separately, plus a PDF on the job and the permit.
+async function getAsBuilt(env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const job = await env.CRM_DB.prepare("SELECT id, job_no, site_address, permit_id FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  const pr = await env.CRM_DB.prepare("SELECT address, data, plan, asbuilt, asbuilt_at, asbuilt_by FROM crm_parcels WHERE job_id = ?").bind(jobId).first();
+  const parse = (t) => { try { return t ? JSON.parse(t) : null; } catch { return null; } };
+  return json({ job, parcel: pr ? { address: pr.address, ...parse(pr.data) } : null, permit_plan: pr ? parse(pr.plan) : null,
+    asbuilt: pr ? parse(pr.asbuilt) : null, asbuilt_at: pr ? pr.asbuilt_at : null, asbuilt_by: pr ? pr.asbuilt_by : null });
+}
+
+// No permit site plan on the job yet: look the property up so the as-built has a lot to draw on.
+async function asBuiltLookup(request, env, user, jobId, url) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const b = (await readJson(request)) || {};
+  const address = clean(b.address, 200);
+  if (!address) return bad("Type the property address.");
+  const res = await propertyLookup(env, new URL(`${url.origin}/x?address=${encodeURIComponent(address)}`));
+  if (!res.ok) return res;
+  const r = await res.json();
+  const data = JSON.stringify({ parcel: r.parcel, ring: r.ring, buildings: Array.isArray(r.buildings) ? r.buildings.slice(0, 20) : [], buildings_failed: !!r.buildings_failed, point: r.point || null, street: clean(r.street, 120), matched: clean(r.matched, 200) });
+  if (data.length > 400000) return bad("That property outline is too detailed to save.");
+  // Keep any permit site plan that is already there; only fill in the property if there's none.
+  await env.CRM_DB.prepare(`INSERT INTO crm_parcels (job_id, address, data) VALUES (?, ?, ?)
+    ON CONFLICT(job_id) DO UPDATE SET address = excluded.address, data = excluded.data, updated_at = datetime('now') WHERE crm_parcels.plan IS NULL`).bind(jobId, address, data).run();
+  return getAsBuilt(env, user, jobId);
+}
+
+async function saveAsBuilt(request, env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  let form; try { form = await request.formData(); } catch { return bad("That didn't come through. Try again."); }
+  let plan; try { plan = JSON.parse(String(form.get("plan") || "")); } catch { return bad("The as-built drawing didn't come through."); }
+  const planText = JSON.stringify(plan);
+  if (planText.length > 60000) return bad("That drawing is too detailed to save.");
+  const pr = await env.CRM_DB.prepare("SELECT job_id FROM crm_parcels WHERE job_id = ?").bind(jobId).first();
+  if (!pr) return bad("Look up the property first.");
+  await env.CRM_DB.prepare("UPDATE crm_parcels SET asbuilt = ?, asbuilt_at = datetime('now'), asbuilt_by = ?, updated_at = datetime('now') WHERE job_id = ?").bind(planText, user.name, jobId).run();
+  // The PDF: on the job's files, and in the permit's documents under As-Built Site Plan.
+  const pdf = form.get("file");
+  const saved = { job_file: null, permit_doc: null };
+  if (pdf && typeof pdf === "object" && pdf.size) {
+    if (pdf.size > MAX_FILE) return bad("The PDF is over 50 MB.");
+    const job = await env.CRM_DB.prepare("SELECT job_no, permit_id FROM crm_jobs WHERE id = ?").bind(jobId).first();
+    const name = safeName(`As-built site plan job ${job.job_no || jobId} ${nyNowString().slice(0, 10)}.pdf`);
+    const buf = await pdf.arrayBuffer();
+    if (env.CRM_FILES) {
+      const key = `job-${jobId}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+      await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: "application/pdf" } });
+      const r = await env.CRM_DB.prepare("INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, ?, ?, ?)").bind(jobId, name, key, "application/pdf", buf.byteLength, user.name).run();
+      saved.job_file = r.meta.last_row_id;
+    }
+    if (job.permit_id && env.DOCS) {
+      try {
+        const key = `permit-${job.permit_id}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+        await env.DOCS.put(key, buf, { httpMetadata: { contentType: "application/pdf" } });
+        const r = await env.DB.prepare("INSERT INTO documents (permit_id, category, name, r2_key, mime, size, uploaded_by) VALUES (?, 'asbuilt', ?, ?, 'application/pdf', ?, ?)")
+          .bind(job.permit_id, name, key, buf.byteLength, user.name).run();
+        await env.DB.prepare("INSERT INTO notes (permit_id, author, body, kind) VALUES (?, ?, ?, 'system')").bind(job.permit_id, user.name, `As-built site plan saved: ${name}`).run().catch(() => {});
+        await env.DB.prepare("UPDATE permits SET updated_at = datetime('now') WHERE id = ?").bind(job.permit_id).run();
+        saved.permit_doc = r.meta.last_row_id;
+      } catch (e) { console.log("as-built to permit", String(e)); }
+    }
+  }
+  await systemNote(env, jobId, user, `As-built site plan saved${saved.permit_doc ? " (also on the permit)" : ""}`);
+  return json({ ok: true, ...saved });
 }
 
 /* ------------------------------------------------------------------ suggestions (team portal) */

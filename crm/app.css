@@ -597,3 +597,4 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .ag-strip.sum{background:var(--lime-soft)}
 .ag-btns{flex-wrap:wrap}
 .asst [hidden]{display:none!important}
+.abrow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}.abrow .mini{flex:1;min-width:160px}

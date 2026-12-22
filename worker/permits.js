@@ -33,6 +33,7 @@ export const PERMIT_OPTIONS = {
     { id: "maintenance_agreement", label: "Maintenance Agreement" },
     { id: "deed_restrictions", label: "Deed of Restrictions" },
     { id: "abandonment_letter", label: "Abandonment Letter" },
+    { id: "asbuilt", label: "As-Built Site Plan" },
     { id: "final", label: "Final" },
     { id: "other", label: "Other / Photos" },
   ],

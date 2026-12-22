@@ -399,13 +399,16 @@
         <b>${esc([c.first, c.last].filter(Boolean).join(" ") || "—")}</b>
         <div class="mini">${[tel(c.mobile), tel(c.phone), c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : ""].filter(Boolean).join(" · ")}</div></div>
         ${edit ? `<button class="iconbtn" data-contact="${c.id}" aria-label="Edit">${I.edit}</button>` : ""}</div>`).join("") : `<div class="none">No contacts.</div>`;
+    const ab = d.asbuilt, abLine = `<div class="abrow"><button type="button" class="btn small ${ab ? "ghost" : "primary"}" data-asbuilt>${ab ? `${I.edit} As-built site plan` : `${I.plus} As-built site plan`}</button>
+      <span class="mini">${ab ? `Saved ${esc(when(ab.at))}${ab.by ? " by " + esc(ab.by) : ""}` : "Draw what was really installed (after the install)."}</span></div>`;
     const permitCard = d.permit
-      ? `<div class="card linkcard${edit ? " click" : ""}" ${edit ? "data-permit-open" : ""}><h3>Permit${edit ? `<button class="btn small ghost act" data-permit-open>${I.edit} Open</button>` : ""}</h3>
+      ? `<div class="card linkcard${edit ? " click" : ""}" ${edit ? "data-permit-open" : ""}><h3>Permit<span class="act" style="display:flex;gap:6px"><button class="btn small ghost" data-asbuilt>As-built</button>${edit ? `<button class="btn small ghost" data-permit-open>${I.edit} Open</button>` : ""}</span></h3>
           <dl class="kv"><dt>Permit #</dt><dd>${esc(d.permit.permit_no || "—")}</dd><dt>Status</dt><dd>${esc(d.permit.status || "—")}</dd>
           <dt>Inspection</dt><dd>${esc(d.permit.inspection_stage || "—")}</dd><dt>System</dt><dd>${esc(d.permit.system_type || "—")}${d.permit.county ? ` · ${esc(d.permit.county)}` : ""}</dd></dl>
-          ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}</div>`
+          ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}${abLine}</div>`
       : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit on this job yet. Start one from this job: it looks the property up in the county records and draws the site plan.</div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Start permit</button></div></div>` : "";
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Start permit</button></div>${abLine}</div>`
+      : `<div class="card linkcard"><h3>Site plan<button class="btn small ghost act" data-asbuilt>As-built</button></h3>${abLine}</div>`;
     const mats = d.materials || (edit ? { lists: [], pulls: [] } : null);
     const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
         ${mats.lists.length ? mats.lists.map((l) => `<div class="mini">List: <b>${esc(l.title || "Material list")}</b> · ${esc(l.status)}</div>`).join("") : `<div class="none">No material list yet.${!j.sm8_uuid ? " (Needs the job to be in ServiceM8.)" : ""}</div>`}
@@ -515,6 +518,7 @@
     $app.querySelectorAll("[data-contact]").forEach((b) => b.addEventListener("click", () => contactSheet(id, d.contacts.find((c) => c.id === +b.dataset.contact), reload)));
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
+    $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
     if (window.Receipts) {
       const rl = $app.querySelector("[data-rcptlist]");
@@ -1196,6 +1200,11 @@
     function showInfo() {
       const { parcel: pc } = ctl.get(); if (!pc) { info.innerHTML = ""; planBox.innerHTML = ""; return; }
       const a = pc.parcel, ag = agentInfo();
+      if (ctl.asbuilt) { // as-built: the property is only shown; the drawing is the work
+        info.innerHTML = `<dl class="kv prop">${kv("Property", a.site_address)}${kv("Owner", a.owner)}${kv("County", a.county)}${kv("Parcel ID", a.parcel_id)}
+          ${kv("Lot size", a.lot_sqft ? `${Number(a.lot_sqft).toLocaleString()} sq ft · ${(a.lot_sqft / 43560).toFixed(2)} acres` : "")}</dl>`;
+        drawPlan(); return;
+      }
       info.innerHTML = `<div class="grid2 ownerrow"><div><label class="f">Applicant (owner of record)</label><input class="i" data-own="owner" value="${esc(a.owner || "")}"></div>
           <div><label class="f">Owner mailing address</label><input class="i" data-own="owner_address" value="${esc(a.owner_address || "")}"></div></div>
         <div class="mini">${a.owner_source ? `Owner from the ${esc(a.owner_source)}${a.owner_roll && a.owner_roll !== a.owner ? ` · the ${a.tax_year || ""} state roll still shows ${esc(a.owner_roll)}` : ""}.` : `Owner from the ${a.tax_year || "yearly"} state tax roll; if the lot sold since, type the new owner here.`} Changes here go on the application and site plan.</div>
@@ -1287,7 +1296,7 @@
       planBox.innerHTML = `<label class="f">Site plan</label>
         <div class="planctl">
           ${nb ? `<label class="check"><input type="checkbox" data-pe ${pl.show_existing !== false ? "checked" : ""}> Show the ${nb} existing building${nb > 1 ? "s" : ""}</label>` : pc.buildings_failed ? `<span class="mini">Building outlines didn't load (FEMA's map was slow). Tap Look up again to retry, or place the house yourself.</span>` : `<span class="mini">No buildings on record for this lot.</span>`}
-          <label class="check"><input type="checkbox" data-pp ${pr.on ? "checked" : ""}> Place a proposed house</label>
+          <label class="check"><input type="checkbox" data-pp ${pr.on ? "checked" : ""}> ${ctl.asbuilt ? "Draw the house (new, or missing from the county map)" : "Place a proposed house"}</label>
           <button type="button" class="btn small ghost" data-pturn title="Use when the road is on a different side">Street is on another side</button></div>
         <div class="grid4 ${pr.on ? "" : "hidden"}" data-pdims>
           <div><label class="f">Width (ft)</label><input class="i" type="number" min="5" step="1" data-pw value="${pr.width || 40}"></div>
@@ -1319,7 +1328,7 @@
           <button type="button" class="btn small ghost" data-zdraw>Fit drawing</button><button type="button" class="btn small ghost" data-zfit>Whole page</button><button type="button" class="btn small ghost" data-pprint>${I.file} Print site plan</button>
           <span class="mini">Pinch or Ctrl + scroll to zoom. Drag an empty spot to move around.</span></div>
         <div class="planprev"></div>
-        <label class="check" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
+        <label class="check ${ctl.asbuilt ? "hidden" : ""}" style="margin-top:8px"><input type="checkbox" data-psave ${form.dataset.psave === "0" ? "" : "checked"}> Save the application packet (filled DEP 4015 + site plan) to the permit and the job when I save</label>`;
       const q = (sel) => planBox.querySelector(sel);
       let sides = 4, frame = null, area = null, view = null, shapeEdit = null, lastL = null;
       const PW = 612, PH = 792;
@@ -1474,7 +1483,7 @@
           const cur = ctl.get(), p2 = cur.plan || defaultPlan(cur.parcel);
           const L = window.SitePlan.layout(cur.parcel, p2, agentInfo(), ctl.date());
           const { PDFLib } = await pdfLibs();
-          const doc = await PDFLib.PDFDocument.create(); doc.setTitle("Site plan " + ((cur.parcel.parcel && cur.parcel.parcel.site_address) || ""));
+          const doc = await PDFLib.PDFDocument.create(); doc.setTitle((ctl.asbuilt ? "As-built site plan " : "Site plan ") + ((cur.parcel.parcel && cur.parcel.parcel.site_address) || ""));
           await window.SitePlan.toPdf(PDFLib, doc, L);
           const url = URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" }));
           if (w) w.location.href = url;
@@ -1573,6 +1582,7 @@
       if (!addr) { info.innerHTML = `<div class="none">Type the property address, then Look up.</div>`; return; }
       info.innerHTML = `<div class="mini">Looking up ${esc(addr)} in the county parcel records…</div>`; planBox.innerHTML = "";
       try {
+        if (ctl.lookup) { const pc = await ctl.lookup(addr); ctl.set(pc, ctl.startPlan(pc), true); showInfo(); return; }
         const r = await api(`/property?address=${encodeURIComponent(addr)}`);
         const pc = { address: addr, parcel: r.parcel, ring: r.ring, buildings: r.buildings, buildings_failed: !!r.buildings_failed, point: r.point, street: r.street, matched: r.matched, others: r.others };
         const prevKind = ctl.get().plan && ctl.get().plan.app && ctl.get().plan.app.kind;
@@ -1584,6 +1594,54 @@
     form.querySelector("[data-paddr]").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); look(); } });
     if (ctl.get().parcel) { form.dataset.psave = ctl.isNew ? "1" : "0"; showInfo(); }
     else if (ctl.auto) look();
+  }
+
+  /* ---------- as-built site plan: the permit site plan redrawn as installed (installers, techs and the office) ---------- */
+  async function asBuiltPopup(j, done) {
+    const r = await api(`/jobs/${j.id}/asbuilt`);
+    const copy = (x) => JSON.parse(JSON.stringify(x));
+    const startPlan = (pc) => { const p0 = r.permit_plan ? copy(r.permit_plan) : defaultPlan(pc); p0.title = "AS-BUILT SITE PLAN"; return p0; };
+    let parcel = r.parcel, plan = r.asbuilt ? r.asbuilt : parcel ? startPlan(parcel) : null;
+    const asOf = () => mdY(today());
+    sheet(`As-built site plan · job #${j.job_no}`, `
+      <div class="note-info" style="margin-top:0">${r.asbuilt ? `Last saved ${esc(when(r.asbuilt_at))}${r.asbuilt_by ? " by " + esc(r.asbuilt_by) : ""}. Change anything that's different and save again; each save keeps a dated PDF.`
+        : r.permit_plan ? "This starts from the permit site plan. Move each item to where it was really installed (drag it, or type the measured distances), add anything new, and save."
+        : "There's no permit site plan on this job. Look the property up, then draw what was installed."}</div>
+      ${r.asbuilt && r.permit_plan ? `<button type="button" class="btn small ghost" data-abrestart style="margin-bottom:8px">Start over from the permit site plan</button>` : ""}
+      <div class="propbox"><div class="propin">
+        <div class="lookrow ${parcel ? "hidden" : ""}" data-ablook><input class="i" data-paddr value="${esc((parcel && parcel.address) || j.site_address || "")}" placeholder="Property address, e.g. 1234 Main St, Jacksonville FL 32207">
+          <button type="button" class="btn small dark" data-plook>${I.search} Look up</button></div>
+        <div data-pinfo></div><div data-plan></div></div></div>
+      <p class="mini" style="margin-top:8px">Saving puts a PDF of the as-built on this job${j.permit_id ? " and on the permit (As-Built Site Plan)" : ""}.</p>`, {
+      wide: true, submitLabel: "Save as-built",
+      onOpen: (form) => {
+        const ctl = {
+          get: () => ({ parcel, plan }),
+          set: (np, nplan) => { parcel = np; plan = nplan; },
+          date: asOf, asbuilt: true, auto: false, isNew: false, onParcel: () => {},
+          startPlan,
+          lookup: async (addr) => { const x = await api(`/jobs/${j.id}/asbuilt/lookup`, { method: "POST", body: { address: addr } }); r.permit_plan = x.permit_plan; form.querySelector("[data-ablook]").classList.add("hidden"); return x.parcel; },
+        };
+        propertyUi(form, ctl);
+        const rs = form.querySelector("[data-abrestart]");
+        if (rs) rs.addEventListener("click", () => {
+          if (!confirm("Throw away the saved as-built changes and start again from the permit site plan?")) return;
+          plan = startPlan(parcel); form.querySelector("[data-plan]").innerHTML = ""; propertyUi(form, ctl); rs.remove();
+        });
+      },
+      submit: async () => {
+        if (!parcel) throw new Error("Look the property up first.");
+        const p2 = plan || startPlan(parcel); p2.title = "AS-BUILT SITE PLAN";
+        const { PDFLib } = await pdfLibs();
+        const doc = await PDFLib.PDFDocument.create(); doc.setTitle("As-built site plan " + ((parcel.parcel && parcel.parcel.site_address) || ""));
+        await window.SitePlan.toPdf(PDFLib, doc, window.SitePlan.layout(parcel, p2, agentInfo(), asOf()));
+        const fd = new FormData();
+        fd.append("plan", JSON.stringify(p2));
+        fd.append("file", new Blob([await doc.save()], { type: "application/pdf" }), "as-built.pdf");
+        const res = await api(`/jobs/${j.id}/asbuilt`, { method: "POST", raw: fd });
+        toast(res.permit_doc ? "As-built saved to the job and the permit" : "As-built saved to the job"); done();
+      },
+    });
   }
 
   /* ---------- materials pop-up (Inventory job list, tied to this job) ---------- */
