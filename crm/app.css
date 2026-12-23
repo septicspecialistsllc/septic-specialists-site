@@ -698,3 +698,15 @@ table.mats td.pic{width:52px;padding-right:4px}
 .psnum{display:flex;gap:10px;padding-left:30px}.psnum label{font-size:.8rem;color:var(--muted);flex:1;max-width:160px}.psnum .i{margin-top:2px}
 .psline .linkbtn,.pschk{margin:8px 0 0 30px}.pschk{color:#6b4a00;font-size:.88rem}
 .pstotal{display:flex;justify-content:space-between;padding:12px 0;font-size:1.05rem}
+
+/* margin & labor on the estimate (office only) */
+.lm{font-size:.78rem;color:var(--muted);margin-top:2px}.lm.need{color:var(--red);font-weight:600}
+.mbox{background:var(--paper);border:1px solid var(--line);border-radius:12px;padding:12px;margin-top:12px}
+.mhead{display:flex;align-items:center;flex-wrap:wrap;gap:4px 10px;margin-bottom:8px}.mhead .btn{margin-left:auto}
+.mgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:10px}.mgrid b{display:block;font-size:1.15rem;color:var(--forest)}.mgrid span{font-size:.8rem;color:var(--muted)}
+.mneed{color:var(--red);font-size:.88rem;font-weight:600;margin-top:10px}.mneedt{color:var(--red)}.mset{margin-top:10px}
+.mch{list-style:none;margin-top:10px;font-size:.88rem}.mch li{display:flex;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:6px 0}.mch b{white-space:nowrap}
+.crewt{display:grid;grid-template-columns:1fr 84px 120px;gap:8px;align-items:center}.crewt label{font-weight:600}
+.grid3{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:0 10px}
+.check input[type=radio]{border-radius:50%}
+.pstarget{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 4px}.pstarget .i{width:92px}.psm{padding-left:30px;margin-top:6px;font-size:.82rem;color:var(--muted)}

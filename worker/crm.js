@@ -28,6 +28,7 @@ import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
+import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import { handleAgents, agentNotifications } from "./agents.js";
 import { permsFor, crmPermFor, jobOfPath, PERMS } from "./perms.js";
@@ -255,6 +256,8 @@ export async function handleCrm(request, env, ctx) {
 
     if (path === "/invoicing" && method === "GET") return office() || invoicing(env, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1], ctx);
+    if ((m = path.match(/^\/jobs\/(\d+)\/pricing$/)) && method === "PUT") return office() || savePricing(request, env, user, +m[1], ctx);
+    if (path === "/crew-rates" && method === "PUT") return office() || saveRates(request, env, setSetting);
     if ((m = path.match(/^\/items\/(\d+)$/))) {
       if (method === "PATCH") return office() || saveItem(request, env, user, +m[1], null, ctx);
       if (method === "DELETE") return office() || deleteItem(env, user, +m[1], ctx);
@@ -365,7 +368,7 @@ async function meta(env, user) {
     q("SELECT id, name, color, active FROM crm_badges ORDER BY active DESC, name"),
     q("SELECT * FROM crm_queues ORDER BY active DESC, sort, name"),
     can(user, "jobs_edit") ? q("SELECT id, name, category_id, description FROM crm_templates WHERE active = 1 ORDER BY name") : [],
-    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout','photo_reminder_min')"),
+    q("SELECT key, value FROM crm_settings WHERE key IN ('mode','last_sync','imported_at','invoice_terms','quote_terms','sms_notify_email','agent','doc_layout','photo_reminder_min','crew_rates')"),
   ]);
   const taxRates = await q("SELECT id, name, rate, active FROM crm_tax_rates ORDER BY active DESC, name").catch(() => []);
   const me = await myStaff(env, user);
@@ -377,7 +380,7 @@ async function meta(env, user) {
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
-    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role, default_deposit_pct: DEP.pct,
+    sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role, default_deposit_pct: DEP.pct, crew_rates: can(user, "billing") ? parseRates(s.crew_rates) : null,
     stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") ? await qboSummary(env) : null,
     unread_texts: isOffice(user) && can(user, "texts") ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
@@ -583,15 +586,18 @@ async function getJob(env, user, id) {
   let billing = null;
   if (can(user, "billing") || can(user, "payments")) {
     const [items, payments] = await Promise.all([
-      q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, i.cost, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
-         FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
+      q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, ${priceLocked(job) ? "i.cost" : "CASE WHEN ifnull(i.cost, 0) = 0 AND i.no_cost = 0 AND mt.cost > 0 THEN mt.cost ELSE i.cost END AS cost"}, i.price_mode, i.margin, i.no_cost, i.kind, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
+         FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id LEFT JOIN crm_materials mt ON mt.id = i.material_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
       q("SELECT id, amount, method, note, paid_at, recorded_by, stripe_id IS NOT NULL AS online, qbo_id, qbo_error FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
     ]);
-    billing = { items, payments, totals: totalsOf(items, payments, job),
+    billing = { items, payments, totals: totalsOf(items, payments, job), pricing: can(user, "billing") ? parsePricing(job.pricing) : null, price_locked: priceLocked(job),
       qbo: { invoice_id: job.qbo_invoice_id || null, synced_at: job.qbo_synced_at || null, error: job.qbo_error || null, stale: !!job.qbo_invoice_id && Math.abs((job.qbo_synced_total || 0) - (job.total || 0)) > 0.005 } };
   } else {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token", "qbo_invoice_id", "qbo_synced_total", "qbo_synced_at", "qbo_error"]) delete job[k];
   }
+  delete job.pricing;
+  // Without estimate rights (payments only): no costs or margins.
+  if (billing && !can(user, "billing")) for (const i of billing.items) for (const k of ["cost", "margin", "price_mode", "no_cost"]) delete i[k];
   // Installers / service techs (no estimate or payment rights): a plain list of the work, no prices, agreements or permits.
   const field = !can(user, "billing") && !can(user, "payments");
   let work_items = null;
@@ -1839,7 +1845,40 @@ export async function retryUnsyncedItems(env, limit = 25) {
   return { tried: rows.length, sent, errors: errors.slice(0, 3) };
 }
 
-export async function saveItem(request, env, user, itemId, jobId, ctx) {
+// Margin, crew days and how labor is charged on this estimate; then every line that follows a margin is repriced.
+async function savePricing(request, env, user, jobId, ctx) {
+  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job) return bad("Job not found.", 404);
+  const b = await readJson(request);
+  if (priceLocked(job) && !b.force) return bad("This estimate is already approved or invoiced, so its prices weren't changed.", 409);
+  const { p, error } = pricingFrom(b, parsePricing(job.pricing));
+  if (error) return bad(error);
+  await env.CRM_DB.prepare("UPDATE crm_jobs SET pricing = ?, updated_at = datetime('now') WHERE id = ?").bind(JSON.stringify(p), jobId).run();
+  const warnings = [], fake = (body) => new Request("https://x", { method: "POST", body: JSON.stringify(body) });
+  const keep = async (res) => { const d = await res.json(); if (!res.ok) throw new Error(d.error || "labor line"); if (d.warnings) warnings.push(...d.warnings); };
+  await syncLaborLine(env, jobId, p, {
+    save: async (id, body) => keep(await saveItem(fake(body), env, user, id, jobId, ctx, { reprice: false })),
+    remove: async (id) => keep(await deleteItem(env, user, id, ctx, { reprice: false })),
+  });
+  await fillCosts(env, jobId);
+  const r = await repriceJob(env, jobId, p, pushItem(env, job));
+  const totals = await recalc(env, jobId);
+  qboAfterItemsChanged(env, ctx, jobId);
+  return json({ ok: true, pricing: p, changed: r.changed, totals, warnings: [...new Set([...warnings, ...r.warnings])] });
+}
+// Send a line whose price changed to ServiceM8 (when both are running).
+const pushItem = (env, job) => async (it) => {
+  if (!job.sm8_uuid || !it.sm8_uuid) return null;
+  return (await pushSM8(env, "POST", `jobmaterial/${it.sm8_uuid}.json`, await itemSm8Body(env, job, it))).warning || null;
+};
+async function repriceAfter(env, jobId) {
+  const job = await env.CRM_DB.prepare("SELECT * FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  if (!job || !job.pricing || priceLocked(job)) return [];
+  await fillCosts(env, jobId);
+  return (await repriceJob(env, jobId, parsePricing(job.pricing), pushItem(env, job))).warnings;
+}
+
+export async function saveItem(request, env, user, itemId, jobId, ctx, { reprice = true } = {}) {
   const b = await readJson(request);
   let old = null;
   if (itemId) {
@@ -1856,7 +1895,16 @@ export async function saveItem(request, env, user, itemId, jobId, ctx) {
     price: "price" in b ? numOrNull(b.price) : old?.price,
     cost: "cost" in b ? numOrNull(b.cost) : old?.cost ?? null,
     tax_rate_id: "tax_rate_id" in b ? intOrNull(b.tax_rate_id) : old?.tax_rate_id ?? null,
+    price_mode: ["job", "margin", "manual"].includes(b.price_mode) ? b.price_mode : old?.price_mode ?? null,
+    margin: "margin" in b ? numOrNull(b.margin) : old?.margin ?? null,
+    no_cost: "no_cost" in b ? (b.no_cost ? 1 : 0) : old?.no_cost ?? 0,
+    kind: old ? old.kind : b.kind === "labor" ? "labor" : null,
   };
+  if (v.cost !== null && v.cost !== undefined && v.cost < 0) return bad("The cost can't be less than zero.");
+  if (v.price_mode === "margin" && !(v.margin >= 0 && v.margin <= 95)) return bad("The margin has to be from 0 to 95 percent.");
+  if (v.price_mode !== "margin") v.margin = null;
+  // A price typed somewhere that doesn't know about margins counts as a manual price.
+  if (old && !("price_mode" in b) && "price" in b && v.price !== old.price) { v.price_mode = "manual"; v.margin = null; }
   // Picked from the price list: fill in what wasn't given.
   if (v.material_id && !old) {
     const mat = await env.CRM_DB.prepare("SELECT * FROM crm_materials WHERE id = ?").bind(v.material_id).first();
@@ -1867,20 +1915,20 @@ export async function saveItem(request, env, user, itemId, jobId, ctx) {
       if (!("tax_rate_id" in b)) v.tax_rate_id = mat.tax_rate_id;
     }
   }
+  if (v.price_mode === "margin" && v.cost > 0) v.price = globalThis.CrmPricing.priceFor(v.cost, v.margin);
   if (!v.name) return bad("Enter what the line is for.");
   if (v.qty === null || v.qty === undefined) v.qty = 1;
   if (v.price === null || v.price === undefined) return bad("Enter a price.");
   let id = itemId;
   if (itemId) {
-    await env.CRM_DB.prepare("UPDATE crm_job_items SET material_id=?, name=?, qty=?, price=?, cost=?, tax_rate_id=? WHERE id = ?")
-      .bind(v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, itemId).run();
+    await env.CRM_DB.prepare("UPDATE crm_job_items SET material_id=?, name=?, qty=?, price=?, cost=?, tax_rate_id=?, price_mode=?, margin=?, no_cost=? WHERE id = ?")
+      .bind(v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, v.price_mode, v.margin, v.no_cost, itemId).run();
   } else {
     const sort = ((await env.CRM_DB.prepare("SELECT MAX(sort) n FROM crm_job_items WHERE job_id = ?").bind(jobId).first()) || {}).n || 0;
-    const r = await env.CRM_DB.prepare("INSERT INTO crm_job_items (job_id, material_id, name, qty, price, cost, tax_rate_id, sort) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .bind(jobId, v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, sort + 1).run();
+    const r = await env.CRM_DB.prepare("INSERT INTO crm_job_items (job_id, material_id, name, qty, price, cost, tax_rate_id, sort, price_mode, margin, no_cost, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .bind(jobId, v.material_id, v.name, v.qty, v.price, v.cost, v.tax_rate_id, sort + 1, v.price_mode, v.margin, v.no_cost, v.kind).run();
     id = r.meta.last_row_id;
   }
-  const totals = await recalc(env, jobId);
   const warnings = [];
   if (job.sm8_uuid) {
     const body = await itemSm8Body(env, job, v);
@@ -1888,17 +1936,27 @@ export async function saveItem(request, env, user, itemId, jobId, ctx) {
     if (r.uuid && !(old && old.sm8_uuid)) await env.CRM_DB.prepare("UPDATE crm_job_items SET sm8_uuid = ? WHERE id = ?").bind(r.uuid, id).run();
     if (r.warning) warnings.push(r.warning);
   }
+  if (reprice) warnings.push(...await repriceAfter(env, jobId));
+  const totals = await recalc(env, jobId);
   qboAfterItemsChanged(env, ctx, jobId);
   return json({ ok: true, id, totals, warnings });
 }
 
-async function deleteItem(env, user, id, ctx) {
+async function deleteItem(env, user, id, ctx, { reprice = true } = {}) {
   const it = await env.CRM_DB.prepare("SELECT * FROM crm_job_items WHERE id = ? AND active = 1").bind(id).first();
   if (!it) return bad("That line is gone.", 404);
   await env.CRM_DB.prepare("UPDATE crm_job_items SET active = 0 WHERE id = ?").bind(id).run();
-  const totals = await recalc(env, it.job_id);
   const warnings = [];
   if (it.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobmaterial/${it.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
+  if (reprice) {
+    // Taking the labor line off takes the crew days off too.
+    if (it.kind === "labor") {
+      const j = await env.CRM_DB.prepare("SELECT pricing FROM crm_jobs WHERE id = ?").bind(it.job_id).first();
+      await env.CRM_DB.prepare("UPDATE crm_jobs SET pricing = ? WHERE id = ?").bind(JSON.stringify({ ...parsePricing(j && j.pricing), labor: [] }), it.job_id).run();
+    }
+    warnings.push(...await repriceAfter(env, it.job_id));
+  }
+  const totals = await recalc(env, it.job_id);
   qboAfterItemsChanged(env, ctx, it.job_id);
   return json({ ok: true, totals, warnings });
 }

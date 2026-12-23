@@ -110,7 +110,7 @@
   }
 
   function review(ctx, { r, packet, job, fromJob }) {
-    const { sheet, esc, I, money, api, apiP, S, opts, toast } = ctx, f = r.fields, M = r.matches;
+    const { sheet, esc, I, money, api, apiP, S, opts, toast, PR } = ctx, f = r.fields, M = r.matches;
     const bill = ctx.can("billing");
     const cats = S.meta.categories.filter((c) => c.active);
     const catRe = r.system === "ATU" ? [/atu.*install/i, /install/i] : /Repair|Modif/.test(r.system) ? [/repair/i] : [/^septic install/i, /install/i];
@@ -122,7 +122,8 @@
     const openJobs = M.jobs.filter((j) => /Quote|Work Order/.test(j.status));
     const pre = job ? job.id : openJobs.length ? openJobs[0].id : "new";
     const jl = (s) => (s === "Quote" ? "Estimate" : s);
-    let lines = [], linesReady = !bill;
+    let lines = [], linesReady = !bill, target = null;
+    const p1 = (m) => (m === null ? "" : `${(+m).toFixed(1).replace(/\.0$/, "")}%`);
     const state = { jobId: null, permitId: null, done: {} }; // what has saved, so trying again never makes a second job
 
     sheet("Check the permit", `
@@ -167,21 +168,33 @@
         const dup = () => { const t = form.querySelector("[name=target]:checked") || form.querySelector("[name=target]"); const m = M.jobs.find((x) => String(x.id) === t.value); return job && +t.value === job.id ? job.lines || 0 : m ? m.lines : 0; };
         function paintDup() { if (!box || !lines.length) return; const n = dup(); lines.forEach((l) => (l.on = !n && l.price !== null)); paint(); }
         const total = () => lines.filter((l) => l.on).reduce((t, l) => t + (l.qty || 0) * (l.price || 0), 0);
+        // Margin per line and for the ticked lines together (crew labor is added on the job card).
+        const lm = (l) => (l.cost > 0 ? `Cost ${money(l.cost)}${l.price > 0 ? ` · ${p1(PR.marginOf(l.price, l.cost))} margin` : ""}` : l.price > 0 ? "No cost in Materials, so no margin yet" : "");
+        const gm = () => { const on = lines.filter((l) => l.on), s = PR.summary(on.map((l) => ({ ...l, qty: l.qty || 0, price: l.price || 0 })), {}); return !on.length ? "" : s.missing.length ? `Margin can't be worked out yet: ${s.missing.length} ticked line${s.missing.length === 1 ? " has" : "s have"} no cost. Add costs and crew days on the job card.` : `Margin before labor: ${p1(s.margin)}. Add crew days on the job card.`; };
         function paint() {
           const n = dup();
           box.innerHTML = `${n ? `<div class="note-info">This job already has ${n} estimate line${n === 1 ? "" : "s"}, so nothing is ticked. Tick any you want to add.</div>` : `<p class="mini">Suggested from your price list. Untick or change anything before you save.</p>`}
+            <div class="pstarget"><label for="pstg">Gross margin %</label><input class="i" id="pstg" inputmode="decimal" data-target value="${target ?? ""}" placeholder="e.g. 35"><button type="button" class="btn small ghost" data-applyt>Set prices</button></div>
             ${lines.map((l, i) => `<div class="psline ${l.on ? "" : "off"}"><label class="check"><input type="checkbox" data-on="${i}" ${l.on ? "checked" : ""}><span>${esc(l.name)}<small>${esc(l.why)}</small></span></label>
               <div class="psnum"><label>Qty<input class="i" inputmode="decimal" data-qty="${i}" value="${esc(l.qty)}"></label><label>Price each<input class="i" inputmode="decimal" data-price="${i}" value="${l.price === null ? "" : esc(l.price)}" placeholder="Enter price"></label></div>
               ${l.last_price !== null && l.last_price !== l.price ? `<button type="button" class="linkbtn" data-last="${i}">Use ${money(l.last_price)}, charged on #${esc(l.last_job)}</button>` : l.list_price !== null && l.list_price !== l.price ? `<button type="button" class="linkbtn" data-listp="${i}">Use price list ${money(l.list_price)}</button>` : ""}
+              <div class="psm" data-lm="${i}">${lm(l)}</div>
               ${l.check ? `<div class="pschk">Check: ${esc(l.check)}</div>` : ""}${l.price === null ? `<div class="pschk">No price on file. Enter one to add this line.</div>` : ""}</div>`).join("")}
-            <div class="pstotal"><span>Estimate total</span><b data-tot>${money(total())}</b></div>`;
-          const upd = () => (box.querySelector("[data-tot]").textContent = money(total()));
+            <div class="pstotal"><span>Estimate total</span><b data-tot>${money(total())}</b></div><div class="mini" data-gm>${gm()}</div>`;
+          const upd = () => { box.querySelector("[data-tot]").textContent = money(total()); box.querySelector("[data-gm]").textContent = gm(); box.querySelectorAll("[data-lm]").forEach((e) => (e.textContent = lm(lines[+e.dataset.lm]))); };
           const val = (s) => { const t = String(s).replace(/[$,\s]/g, ""); return t === "" || !isFinite(t) ? null : +t; };
           box.querySelectorAll("[data-on]").forEach((e) => e.addEventListener("change", () => { lines[+e.dataset.on].on = e.checked; e.closest(".psline").classList.toggle("off", !e.checked); upd(); }));
           box.querySelectorAll("[data-qty]").forEach((e) => e.addEventListener("input", () => { lines[+e.dataset.qty].qty = val(e.value); upd(); }));
-          box.querySelectorAll("[data-price]").forEach((e) => e.addEventListener("input", () => { lines[+e.dataset.price].price = val(e.value); upd(); }));
-          box.querySelectorAll("[data-last]").forEach((e) => e.addEventListener("click", () => { const l = lines[+e.dataset.last]; l.price = l.last_price; paint(); }));
-          box.querySelectorAll("[data-listp]").forEach((e) => e.addEventListener("click", () => { const l = lines[+e.dataset.listp]; l.price = l.list_price; paint(); }));
+          box.querySelectorAll("[data-price]").forEach((e) => e.addEventListener("input", () => { const l = lines[+e.dataset.price]; l.price = val(e.value); l.mode = "manual"; upd(); }));
+          box.querySelectorAll("[data-last]").forEach((e) => e.addEventListener("click", () => { const l = lines[+e.dataset.last]; l.price = l.last_price; l.mode = "manual"; paint(); }));
+          box.querySelectorAll("[data-listp]").forEach((e) => e.addEventListener("click", () => { const l = lines[+e.dataset.listp]; l.price = l.list_price; l.mode = "manual"; paint(); }));
+          box.querySelector("[data-applyt]").addEventListener("click", () => {
+            const m = val(box.querySelector("[data-target]").value);
+            if (!PR.okMargin(m)) return toast(`Enter a margin from 0 to ${PR.MAX}.`);
+            const c = lines.filter((l) => l.cost > 0 && l.mode !== "manual");
+            target = m; c.forEach((l) => { l.price = PR.priceFor(l.cost, m); l.mode = "job"; });
+            toast(c.length ? `${c.length} line${c.length === 1 ? "" : "s"} priced at ${p1(m)} margin` : "None of these lines has a cost in Materials yet."); paint();
+          });
         }
         if (box) api("/permit-scan/estimate", { method: "POST", body: { summary: r.summary, system: r.system } })
           .then((e) => { linesReady = true; if (state.jobId) return; lines = e.lines; if (lines.length) paintDup(); else box.innerHTML = `<div class="none">No suggestions. Add lines on the job card.</div>`; })
@@ -240,12 +253,14 @@
             await step("plan", "Saving the site plan…", () => toPermit("application", plan, sname));
             await step("planjob", "Saving the site plan…", () => toJob(plan, sname));
           }
-          // 4) the estimate
+          // 4) the estimate (a job that already had lines keeps its own margin; these get theirs)
+          const hadLines = (M.jobs.find((x) => x.id === id) || {}).lines > 0 || !!(job && job.id === id && job.lines);
           for (const [i, l] of on.entries()) if (!l.saved) {
             btn.textContent = `Adding estimate line ${i + 1} of ${on.length}…`;
-            await api(`/jobs/${id}/items`, { method: "POST", body: { material_id: l.material_id, name: l.name, qty: l.qty, price: l.price } });
+            await api(`/jobs/${id}/items`, { method: "POST", body: { material_id: l.material_id, name: l.name, qty: l.qty, price: l.price, price_mode: l.mode === "job" ? (hadLines ? "margin" : "job") : "manual", margin: l.mode === "job" && hadLines ? target : null } });
             l.saved = true;
           }
+          if (target !== null && !hadLines && on.length) await step("margin", "Setting the margin…", () => api(`/jobs/${id}/pricing`, { method: "PUT", body: { target } }));
           if (!state.made) await step("note", "Finishing…", () => api(`/jobs/${id}/notes`, { method: "POST", body: { body: r.summary } }));
           toast(`${state.made ? "Job made" : "Saved to the job"} · permit${planPages.size ? ", site plan" : ""}${on.length ? ` and ${on.length} estimate line${on.length === 1 ? "" : "s"}` : ""} added`, 5000);
           ctx.goJob(id);

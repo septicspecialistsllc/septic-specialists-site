@@ -367,7 +367,7 @@
   /* ---------- upload a permit: new job card + estimate (crm/permitscan.js) ---------- */
   const permitBtn = () => (can("jobs_edit") ? `<button class="btn ghost" data-permitup>${I.file} Upload permit</button>` : "");
   function permitScan(preset) {
-    window.PermitScan.open({ sheet, esc, I, money, api, apiP, S, opts, toast, can, today, pdfLibs, customerPicker, wireCustomerPicker,
+    window.PermitScan.open({ sheet, esc, I, money, api, apiP, S, opts, toast, can, today, pdfLibs, customerPicker, wireCustomerPicker, PR: window.CrmPricing,
       goJob: (id) => { if (location.hash === `#/job/${id}`) route(); else location.hash = `#/job/${id}`; } }, preset);
   }
   function newJob(preset = {}) {
@@ -2267,7 +2267,7 @@
     const appr = j.approved_at ? `<div class="apprline">✓ Estimate approved and signed by <b>${esc(j.approved_name)}</b> on ${esc(new Date(String(j.approved_at).replace(" ", "T") + "Z").toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" }))}${j.approved_total !== null && Math.abs(j.approved_total - t.total) > 0.005 ? ` (was ${money(j.approved_total)}, now ${money(t.total)})` : ""}</div>` : "";
     return `<div class="card inv"><h3>Estimate & invoice ${state}<span class="act" style="display:flex;gap:6px">${bill ? `<button class="btn small ghost" data-item-add>${I.plus} Line</button>` : ""}</span></h3>${appr}
       ${b.items.length ? `<table class="t lines"><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr>
-        ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
+        ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}${bill ? lineMargin(i, b) : ""}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
         : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
@@ -2277,6 +2277,7 @@
           <td class="n">${t.deposit ? money(t.deposit) : ""}</td></tr>
         ${b.payments.map((p) => `<tr ${pay ? `data-pay="${p.id}" class="click"` : ""}><td class="mini">Paid ${esc(p.paid_at)} · ${esc(p.method || "")}${p.online ? " · <b>online</b>" : ""}${p.note ? " · " + esc(p.note) : ""}${qboOn() ? (p.qbo_id ? ` <span title="In QuickBooks" style="color:var(--forest-2)">✓ QB</span>` : p.qbo_error ? ` <span title="${esc(p.qbo_error)}" style="color:#B4382B">⚠ QB</span>` : "") : ""}</td><td class="n">−${money(p.amount)}</td></tr>`).join("")}
         ${b.payments.length ? `<tr class="big ${t.balance > 0.005 ? "owe" : ""}"><td>Balance due</td><td class="n">${money(Math.max(0, t.balance))}</td></tr>` : ""}</table>
+      ${bill ? marginBox(b) : ""}
       <div class="invbtns">
         ${bill ? `<button class="btn small ghost" data-send="quote">Email estimate</button>
         <button class="btn small primary" data-send="invoice">Email invoice</button>
@@ -2288,6 +2289,93 @@
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>` : ""}
       </div>${qboOn() && j.status !== "Quote" ? qboLine(b.qbo, t) : ""}</div>`;
   }
+  /* ---------- margin, markup and crew labor (never on what the customer sees) ---------- */
+  const PR = window.CrmPricing;
+  const mPct = (v) => (v === null || v === undefined ? "—" : `${(+v).toFixed(1).replace(/\.0$/, "")}%`);
+  const numIn = (v) => { const t = String(v ?? "").replace(/[$,%\s]/g, ""); return t === "" || !isFinite(t) ? null : +t; };
+  function lineMargin(i, b) {
+    if (PR.missing(i)) return `<div class="lm need">No cost entered</div>`;
+    if (!PR.hasCost(i)) return "";
+    const m = PR.marginOf(i.price, i.no_cost ? 0 : i.cost), own = i.price_mode === "margin" ? " · own margin" : i.price_mode === "manual" ? " · your price" : "";
+    return `<div class="lm ${m !== null && m < 0 ? "need" : ""}">Cost ${money(i.no_cost ? 0 : i.cost)} · ${mPct(m)} margin${own}</div>`;
+  }
+  function numbersHtml(s) {
+    return `<div class="mgrid"><div><b>${mPct(s.margin)}</b><span>Gross margin</span></div><div><b>${money(s.profit)}</b><span>Gross profit</span></div><div><b>${money(s.cost)}</b><span>Cost${s.labor ? ` (labor ${money(s.labor)})` : ""}</span></div><div><b>${mPct(s.markup)}</b><span>Markup</span></div></div>`;
+  }
+  const missNote = (n) => (n ? `<div class="mneed">${n} line${n === 1 ? " has" : "s have"} no cost, so the real margin is lower than this. Tap the line to add it.</div>` : "");
+  function marginBox(b) {
+    if (!b.pricing) return "";
+    const s = PR.summary(b.items, b.pricing), p = b.pricing;
+    return `<div class="mbox"><div class="mhead"><b>Your margin</b><span class="mini">Only the office sees this</span><button type="button" class="btn small ${p.target === null ? "primary" : "ghost"}" data-margin>${p.target === null && !p.labor.length ? "Set margin & labor" : "Change"}</button></div>
+      ${b.items.length ? numbersHtml(s) + missNote(s.missing.length) : `<div class="mini">Add lines, then set your margin and crew days.</div>`}
+      ${p.target !== null || p.labor.length ? `<div class="mini mset">${[p.target !== null ? `Target ${mPct(p.target)}` : "", ...p.labor.map((l) => `${l.crew} man crew, ${l.days} day${l.days === 1 ? "" : "s"} at ${money(l.rate)}`), p.labor.length ? (p.labor_mode === "spread" ? "labor spread into the lines" : "labor on its own line") : ""].filter(Boolean).map(esc).join(" · ")}</div>` : ""}</div>`;
+  }
+  // Margin % and markup % boxes that keep each other in step.
+  function linkPct(mg, mk, onChange) {
+    const f1 = (v) => (v === null ? "" : String(+(+v).toFixed(2)));
+    mg.addEventListener("input", () => { mk.value = f1(PR.toMarkup(numIn(mg.value))); onChange(); });
+    mk.addEventListener("input", () => { mg.value = f1(PR.toMargin(numIn(mk.value))); onChange(); });
+    return (m) => { mg.value = f1(m); mk.value = m === null ? "" : f1(PR.toMarkup(m)); };
+  }
+  function pricingSheet(j, b, reload) {
+    const p = b.pricing, rates = S.meta.crew_rates || {}, had = Object.fromEntries(p.labor.map((l) => [l.crew, l]));
+    const anyRate = [1, 2, 3].some((k) => rates[k]);
+    sheet("Margin & labor", `
+      ${b.price_locked ? `<div class="note-info" style="margin-top:0">The customer already approved this estimate, or it's been invoiced. Saving can change the prices they agreed to.</div>` : ""}
+      <div class="grid2"><div><label class="f" for="pg">Gross margin %</label><input class="i" id="pg" data-mg inputmode="decimal" value="${esc(p.target ?? "")}" placeholder="e.g. 35"></div>
+        <div><label class="f" for="pk">Same as markup %</label><input class="i" id="pk" data-mk inputmode="decimal" value="${p.target === null ? "" : +PR.toMarkup(p.target).toFixed(2)}"></div></div>
+      <p class="mini" style="margin-top:6px">Prices every line that has a cost. Lines with their own margin or a price you typed stay as they are. Leave it blank to keep all prices.</p>
+      <label class="f">Crew labor</label>
+      <div class="crewt"><span></span><span class="mini">Days</span><span class="mini">Daily cost</span>
+        ${[1, 2, 3].map((k) => `<label for="cd${k}">${k} man crew</label><input class="i" id="cd${k}" data-cd="${k}" inputmode="decimal" value="${esc(had[k] ? had[k].days : "")}" placeholder="0"><input class="i" data-cr="${k}" aria-label="${k} man crew daily cost" inputmode="decimal" value="${esc(had[k] ? had[k].rate : rates[k] || "")}" placeholder="$ per day">`).join("")}</div>
+      ${can("settings") ? `<label class="check"><input type="checkbox" data-keep ${anyRate ? "" : "checked"}> Remember these daily costs for new estimates</label>` : ""}
+      <label class="f">Charge labor as</label>
+      <label class="check"><input type="radio" name="lm" value="line" ${p.labor_mode !== "spread" ? "checked" : ""}> Its own "Installation labor" line</label>
+      <label class="check"><input type="radio" name="lm" value="spread" ${p.labor_mode === "spread" ? "checked" : ""}> Spread into the other lines, so the customer sees no labor line</label>
+      <div data-prev></div>`, {
+      submitLabel: "Save prices",
+      onOpen: (form) => {
+        const mg = form.querySelector("[data-mg]"), mk = form.querySelector("[data-mk]"), prev = form.querySelector("[data-prev]");
+        const read = () => ({ target: numIn(mg.value), labor_mode: form.querySelector("[name=lm]:checked").value, labor: [1, 2, 3].map((k) => ({ crew: k, days: numIn(form.querySelector(`[data-cd="${k}"]`).value) || 0, rate: numIn(form.querySelector(`[data-cr="${k}"]`).value) })).filter((l) => l.days > 0) });
+        const draw = () => {
+          const np = read(), L = PR.laborCost(np);
+          let items = b.items.map((i) => ({ ...i }));
+          const li = items.find((i) => i.kind === "labor");
+          if (np.labor_mode === "line" && L > 0) { if (li) { li.cost = L; li.qty = 1; } else items.push({ id: "labor", name: "Installation labor", kind: "labor", qty: 1, cost: L, price: PR.priceFor(L, np.target ?? 0), price_mode: "job" }); }
+          else items = items.filter((i) => i.kind !== "labor");
+          PR.reprice(items, np).forEach((c) => (items.find((i) => i.id === c.id).price = c.price));
+          const s = PR.summary(items, np), old = new Map(b.items.map((i) => [i.id, i.price])), ch = items.filter((i) => old.get(i.id) === undefined || Math.abs(old.get(i.id) - i.price) > 0.004);
+          const stuck = np.labor_mode === "spread" && L > 0 && np.target !== null && !items.some((i) => (!i.price_mode || i.price_mode === "job") && i.cost > 0);
+          prev.innerHTML = `<div class="mbox"><div class="mhead"><b>New total ${money(s.sell)}</b><span class="mini">was ${money(b.items.reduce((t, i) => t + i.qty * i.price, 0))}, before tax</span></div>${numbersHtml(s)}${missNote(s.missing.length)}
+            ${stuck ? `<div class="mneed">No line can take the labor yet. Add a cost to a line, or put labor on its own line.</div>` : ""}
+            ${ch.length ? `<ul class="mch">${ch.map((i) => `<li><span>${esc(i.name.slice(0, 60))}</span><b>${old.has(i.id) ? `${money(old.get(i.id))} → ` : "new "}${money(i.price)}</b></li>`).join("")}</ul>` : `<div class="mini mset">No prices change.</div>`}</div>`;
+        };
+        linkPct(mg, mk, draw);
+        form.addEventListener("input", (e) => { if (e.target.dataset.cd || e.target.dataset.cr) draw(); });
+        form.addEventListener("change", (e) => { if (e.target.name === "lm") draw(); });
+        form._read = read; draw();
+      },
+      submit: async (f, form) => {
+        const body = form._read();
+        if (form.querySelector("[data-mg]").value.trim() && !PR.okMargin(body.target)) throw new Error(`The margin has to be a number from 0 to ${PR.MAX}.`);
+        const noRate = body.labor.find((l) => !(l.rate > 0)); if (noRate) throw new Error(`Enter the daily cost for the ${noRate.crew} man crew.`);
+        if (b.price_locked) { if (!confirm("The customer already approved this estimate, or it's been invoiced. Change the prices anyway?")) return false; body.force = true; }
+        const keep = form.querySelector("[data-keep]");
+        if (keep && keep.checked) {
+          const r = { ...rates }; [1, 2, 3].forEach((k) => { const v = numIn(form.querySelector(`[data-cr="${k}"]`).value); if (v > 0) r[k] = v; });
+          S.meta.crew_rates = (await api("/crew-rates", { method: "PUT", body: r })).crew_rates;
+        }
+        const r = await api(`/jobs/${j.id}/pricing`, { method: "PUT", body });
+        toast(`Saved · new total ${money(r.totals.total)}`); reload();
+      },
+    });
+  }
+  function crewRatesSheet() {
+    const r = S.meta.crew_rates || {};
+    sheet("Crew labor cost", `<p class="mini" style="margin-top:0">What each crew costs you for one day: wages, payroll taxes, insurance, and the truck if you want it counted. Estimates that already have crew days keep the cost they were made with.</p>
+      ${[1, 2, 3].map((k) => `<label class="f" for="rr${k}">${k} man crew, per day</label><input class="i" id="rr${k}" name="r${k}" inputmode="decimal" value="${esc(r[k] || "")}" placeholder="$">`).join("")}`, {
+      submit: async (f) => { S.meta.crew_rates = (await api("/crew-rates", { method: "PUT", body: { 1: f.r1, 2: f.r2, 3: f.r3 } })).crew_rates; toast("Crew costs saved"); } });
+  }
   const qboOn = () => !!(S.meta.qbo && S.meta.qbo.connected);
   function qboLine(q, t) {
     q = q || {};
@@ -2298,19 +2386,50 @@
       ${t.total > 0 ? `<button class="btn small ghost" data-qbo>${q.invoice_id && !q.stale && !q.error ? "Send again" : "Send to QuickBooks"}</button>` : ""}</div>`;
   }
   const matPic = (m, cls = "matpic") => (m.photo ? `<img class="${cls}" src="/api/crm/materials/${m.id}/photo?v=${encodeURIComponent(m.photo)}" alt="" loading="lazy">` : "");
-  function itemSheet(j, item, done) {
-    const it = item || { qty: 1 };
+  function itemSheet(j, item, done, pricing) {
+    const it = item || { qty: 1 }, target = pricing ? pricing.target : null, labor = it.kind === "labor";
+    let mode = it.price_mode || (target !== null ? "job" : "manual"), matCost = null;
     sheet(item ? "Edit line" : "Add a line", `
       ${item ? "" : `<label class="f">From your materials</label><div class="search"><span>${I.search}</span><input class="i" data-mat-q placeholder="Search materials (or type your own below)" autocomplete="off"></div><div data-mat-res style="margin-top:6px"></div><input type="hidden" name="material_id">`}
       <label class="f">Description</label><input class="i" name="name" value="${esc(it.name || "")}" required>
       <div class="grid2"><div><label class="f">Qty</label><input class="i" name="qty" inputmode="decimal" value="${esc(it.qty ?? 1)}"></div>
+        <div><label class="f">Cost each</label><input class="i" name="cost" inputmode="decimal" value="${esc(it.no_cost ? 0 : it.cost || "")}" placeholder="${labor ? "" : "Your cost"}" ${labor ? "readonly" : ""}></div></div>
+      ${labor ? `<p class="mini" style="margin-top:4px">Labor cost comes from the crew days. Change it under Your margin.</p>` : `<label class="check" data-savecost hidden><input type="checkbox" name="save_cost" checked> Save this cost in Materials too</label>
+      <label class="check"><input type="checkbox" name="no_cost" ${it.no_cost ? "checked" : ""}> This line has no cost to us</label>`}
+      <label class="f">How this line is priced</label><select class="i" data-mode><option value="job" ${mode === "job" ? "selected" : ""}>${target !== null ? `Job margin (${mPct(target)})` : "Job margin (not set yet)"}</option><option value="margin" ${mode === "margin" ? "selected" : ""}>Its own margin or markup</option><option value="manual" ${mode === "manual" ? "selected" : ""}>A price I type in</option></select>
+      <div class="grid3"><div><label class="f">Margin %</label><input class="i" data-mg inputmode="decimal"></div><div><label class="f">Markup %</label><input class="i" data-mk inputmode="decimal"></div>
         <div><label class="f">Price each</label><input class="i" name="price" inputmode="decimal" value="${esc(it.price ?? "")}" placeholder="0.00"></div></div>
+      <div class="mini" data-lineinfo style="margin-top:6px"></div>
       <label class="f">Tax</label><select class="i" name="tax_rate_id">${opts(S.meta.tax_rates.filter((t) => t.active || t.id === it.tax_rate_id).map((t) => ({ id: t.id, name: `${t.name} (${t.rate}%)` })), it.tax_rate_id || "", "No tax")}</select>`, {
       submitLabel: item ? "Save" : "Add line",
       extraFoot: item ? `<button type="button" class="btn danger" data-del>${I.trash}</button>` : "",
       onOpen: (form, close) => {
         const del = form.querySelector("[data-del]");
         if (del) del.addEventListener("click", async () => { try { await api(`/items/${item.id}`, { method: "DELETE" }); close(); done(); } catch (e) { toast(e.message); } });
+        // Cost, margin, markup and price follow each other; typing in one picks how the line is priced.
+        const $ = (s) => form.querySelector(s), cost = $("[name=cost]"), price = $("[name=price]"), mg = $("[data-mg]"), mk = $("[data-mk]"), md = $("[data-mode]"), nc = $("[name=no_cost]"), info = $("[data-lineinfo]"), sc = $("[data-savecost]"), qty = $("[name=qty]");
+        const C = () => (nc && nc.checked ? 0 : numIn(cost.value)), L = pricing ? PR.laborCost(pricing) : 0;
+        const say = () => {
+          const c = C(), pr = numIn(price.value), m = c !== null && (c > 0 || (nc && nc.checked)) ? PR.marginOf(pr, c) : null, q2 = numIn(qty.value) || 0;
+          info.innerHTML = m === null ? (pr > 0 ? `<span class="mneedt">Enter your cost to see the margin.</span>` : "") : `Margin <b>${mPct(m)}</b> · profit <b>${money((pr - c) * q2)}</b> on this line${mode === "job" && L > 0 && pricing.labor_mode === "spread" && !labor ? ". Labor gets spread in when you save, so the price can go up." : ""}`;
+          if (sc) sc.hidden = !(can("settings") && ((item && item.material_id) || ($("[name=material_id]") && $("[name=material_id]").value)) && c > 0 && c !== matCost);
+        };
+        const setPct = linkPct(mg, mk, () => { mode = md.value = "margin"; const m = numIn(mg.value); if (PR.okMargin(m) && C() > 0) price.value = PR.priceFor(C(), m); say(); });
+        const fromCost = () => {
+          const m = mode === "job" ? target : mode === "margin" ? numIn(mg.value) : null, spread = mode === "job" && L > 0 && pricing.labor_mode === "spread";
+          if (m !== null && PR.okMargin(m) && C() > 0 && !(spread && item)) price.value = PR.priceFor(C(), m);
+          if (mode !== "margin") setPct(C() !== null && numIn(price.value) > 0 && (C() > 0 || (nc && nc.checked)) ? Math.max(0, PR.marginOf(numIn(price.value), C())) : null);
+          say();
+        };
+        cost.addEventListener("input", fromCost); qty.addEventListener("input", say);
+        if (nc) nc.addEventListener("change", () => { cost.disabled = nc.checked; fromCost(); });
+        if (nc && nc.checked) cost.disabled = true;
+        price.addEventListener("input", () => { mode = md.value = "manual"; fromCost(); });
+        md.addEventListener("change", () => { mode = md.value; fromCost(); });
+        form._mode = () => mode;
+        matCost = item ? it.cost || null : null;
+        if (mode === "margin") setPct(it.margin); fromCost0();
+        function fromCost0() { if (mode !== "margin") setPct(it.cost > 0 && it.price > 0 ? Math.max(0, PR.marginOf(it.price, it.cost)) : null); say(); }
         const q = form.querySelector("[data-mat-q]"); if (!q) return;
         const res = form.querySelector("[data-mat-res]"); let t;
         q.addEventListener("input", () => {
@@ -2321,15 +2440,21 @@
             res.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
               const m = d.materials.find((x) => x.id === +b.dataset.m);
               form.querySelector("[name=material_id]").value = m.id; form.querySelector("[name=name]").value = m.name;
-              form.querySelector("[name=price]").value = m.price ?? ""; form.querySelector("[name=tax_rate_id]").value = m.tax_rate_id || "";
+              matCost = m.cost > 0 ? m.cost : null; cost.value = matCost ?? ""; price.value = m.price ?? "";
+              mode = md.value = target !== null && matCost ? "job" : "manual"; fromCost(); form.querySelector("[name=tax_rate_id]").value = m.tax_rate_id || "";
               res.innerHTML = `<span class="pill st-completed">✓ ${esc(m.name)}</span>`; form.querySelector("[name=qty]").focus();
             }));
           }, 200);
         });
       },
-      submit: async (f) => {
-        const body = { name: f.name, qty: f.qty, price: f.price, tax_rate_id: f.tax_rate_id || null };
+      submit: async (f, form) => {
+        const mode = form._mode(), m = numIn(form.querySelector("[data-mg]").value);
+        const body = { name: f.name, qty: f.qty, price: f.price, tax_rate_id: f.tax_rate_id || null, price_mode: mode, margin: mode === "margin" ? m : null };
+        if (!labor) { body.no_cost = !!f.no_cost; body.cost = f.no_cost ? null : f.cost || null; }
+        if (mode === "margin" && !(PR.okMargin(m) && numIn(f.cost) > 0)) throw new Error("Enter your cost and a margin from 0 to 95 percent, or type the price instead.");
         if (f.material_id) body.material_id = f.material_id;
+        const mid = f.material_id || (item && item.material_id), box = form.querySelector("[data-savecost]");
+        if (mid && box && !box.hidden && f.save_cost && !f.no_cost && numIn(f.cost) > 0) await api(`/materials/${mid}`, { method: "PATCH", body: { cost: f.cost } });
         if (item) await api(`/items/${item.id}`, { method: "PATCH", body }); else await api(`/jobs/${j.id}/items`, { method: "POST", body });
         done();
       },
@@ -2338,8 +2463,9 @@
   function wireInvoice(j, d, reload) {
     const b = d.billing;
     const card = $app.querySelector(".card.inv"); if (!card) return;
-    { const ia = card.querySelector("[data-item-add]"); if (ia) ia.addEventListener("click", () => itemSheet(j, null, reload)); }
-    if ((S.jobCan || {}).billing !== false) card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload)));
+    { const ia = card.querySelector("[data-item-add]"); if (ia) ia.addEventListener("click", () => itemSheet(j, null, reload, b.pricing)); }
+    { const mb = card.querySelector("[data-margin]"); if (mb) mb.addEventListener("click", () => pricingSheet(j, b, reload)); }
+    if ((S.jobCan || {}).billing !== false) card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload, b.pricing)));
     card.querySelectorAll("[data-pay]").forEach((r) => r.addEventListener("click", () => {
       const p = b.payments.find((x) => x.id === +r.dataset.pay);
       sheet("Remove payment?", `<p>${money(p.amount)} · ${esc(p.method || "")} · ${esc(p.paid_at)}${p.recorded_by ? ` · recorded by ${esc(p.recorded_by)}` : ""}</p>`, {
@@ -3721,6 +3847,7 @@
         ${can("settings") ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         <a class="row" href="#/tasks"><span>Tasks & reminders<br><small>To-dos, reminders, repeating</small></span>›</a>
         ${can("settings") ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
+        ${can("settings") && can("billing") ? `<button type="button" class="row" data-crewrates><span>Crew labor cost<br><small>${[1, 2, 3].some((k) => (S.meta.crew_rates || {})[k]) ? [1, 2, 3].filter((k) => S.meta.crew_rates[k]).map((k) => `${k} man ${money(S.meta.crew_rates[k])}`).join(" · ") + " a day" : "Daily cost of a 1, 2 and 3 man crew"}</small></span>›</button>` : ""}
         ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
         ${can("settings") ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
@@ -3729,6 +3856,7 @@
         ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Pit runs, pump-outs and receipts</small></span>›</a>` : ""}
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
       </div>`);
+    { const cr = $app.querySelector("[data-crewrates]"); if (cr) cr.addEventListener("click", crewRatesSheet); }
     $app.querySelector("[data-logout]").addEventListener("click", async () => { await api("/auth/logout", { method: "POST", auth: true }).catch(() => {}); S.me = null; authScreen("login"); });
   }
 
