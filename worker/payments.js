@@ -10,6 +10,10 @@
  *   More → Payments & QuickBooks → Connect. Invoices sent from the CRM become QuickBooks invoices (customer created
  *   if needed), and every payment recorded in the CRM (Stripe, check, cash…) becomes a QuickBooks payment against it.
  *   Payments land in Undeposited Funds, like QuickBooks' own "Receive payment".
+ *
+ * READ-ONLY MODE (setting qbo_mode, default "read"): nothing is ever created, changed or deleted in QuickBooks.
+ *   Every non-GET call is refused in qbo() itself, and the automatic invoice/payment sending is off.
+ *   What it's used for: customer balances, and the financial reports (More → QuickBooks reports).
  */
 import { json, bad, clean, randomToken, sendMail, mailHtml, mailText } from "./permits.js";
 import { getSetting, setSetting, nyNowString, systemNote, recordPayment, jobTotals, docData, COMPANY, dueNow } from "./crm.js";
@@ -342,7 +346,7 @@ export async function payLink(env, jobId, url, ensureToken) {
 const QBO_AUTH = "https://appcenter.intuit.com/connect/oauth2";
 const QBO_TOKEN = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
 const QBO_REVOKE = "https://developer.api.intuit.com/v2/oauth2/tokens/revoke";
-const qboBase = (env) => (env.QBO_SANDBOX ? "https://sandbox-quickbooks.api.intuit.com" : "https://quickbooks.api.intuit.com");
+const qboBase = (env) => env.QBO_API_BASE || (env.QBO_SANDBOX ? "https://sandbox-quickbooks.api.intuit.com" : "https://quickbooks.api.intuit.com");
 const qboKeys = (env) => !!(env.QBO_CLIENT_ID && env.QBO_CLIENT_SECRET);
 const basic = (env) => "Basic " + btoa(`${env.QBO_CLIENT_ID}:${env.QBO_CLIENT_SECRET}`);
 const redirectUri = (origin) => `${origin}/api/crm/public/qbo/callback`;
@@ -355,8 +359,8 @@ async function qboCfg(env) {
 
 export async function qboSummary(env) {
   try {
-    const [t, c] = await Promise.all([qboTokens(env), qboCfg(env)]);
-    return { keys: qboKeys(env), connected: !!(t && t.realm_id), company: t && t.company, auto: !!c.auto, ready: !!(t && t.realm_id && c.item_id) };
+    const [t, c, ro] = await Promise.all([qboTokens(env), qboCfg(env), qboReadOnly(env)]);
+    return { keys: qboKeys(env), connected: !!(t && t.realm_id), company: t && t.company, auto: !!c.auto && !ro, ready: !!(t && t.realm_id && c.item_id), readonly: ro };
   } catch { return { keys: qboKeys(env), connected: false }; }
 }
 
@@ -381,7 +385,9 @@ async function accessToken(env, force) {
   return nt;
 }
 
+export const qboReadOnly = async (env) => ((await getSetting(env, "qbo_mode", "read")) || "read") !== "write";
 async function qbo(env, method, path, body, retried) {
+  if (method !== "GET" && (await qboReadOnly(env))) throw new Error("QuickBooks is connected read-only: nothing is sent to it.");
   const t = await accessToken(env);
   const sep = path.includes("?") ? "&" : "?";
   const res = await fetch(`${qboBase(env)}/v3/company/${t.realm_id}/${path}${sep}minorversion=75`, {
@@ -460,7 +466,7 @@ export async function paymentsSetup(env, url) {
   return json({
     stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: /^(sk|rk)_test_/.test(String(env.STRIPE_SECRET_KEY || "")), webhook_url: `${url.origin}/api/crm/public/stripe/webhook`,
       pk: !!env.STRIPE_PUBLISHABLE_KEY, surcharge: await surchargeCfg(env) },
-    qbo: { keys: qboKeys(env), sandbox: !!env.QBO_SANDBOX, connected: !!(t && t.realm_id), company: t && t.company, connected_at: t && t.connected_at, connected_by: t && t.connected_by,
+    qbo: { keys: qboKeys(env), sandbox: !!env.QBO_SANDBOX, connected: !!(t && t.realm_id), company: t && t.company, connected_at: t && t.connected_at, connected_by: t && t.connected_by, readonly: await qboReadOnly(env),
       redirect_uri: redirectUri(url.origin), cfg,
       waiting_invoices: await q1(`SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND invoice_sent = 1 AND ifnull(total,0) > 0 AND ifnull(invoice_date, '') >= '${start}'
         AND (qbo_invoice_id IS NULL OR abs(ifnull(qbo_synced_total,0) - total) > 0.005)`),
@@ -616,6 +622,7 @@ async function deleteQboPayment(env, p) {
 /* ---- automatic hooks, called from crm.js (only when QuickBooks is connected and "Send automatically" is on) */
 
 async function autoOn(env) {
+  if (await qboReadOnly(env)) return null;
   const t = await qboTokens(env).catch(() => null);
   if (!t || !t.realm_id || !qboKeys(env)) return null;
   const cfg = await qboCfg(env);
@@ -650,6 +657,7 @@ export function qboAfterPaymentDeleted(env, ctx, p) {
 
 // "Send to QuickBooks" on a job: invoice plus any payments not sent yet.
 export async function qboSyncJob(env, jobId) {
+  if (await qboReadOnly(env)) return bad("QuickBooks is connected read-only, so nothing is sent to it.");
   if (!(await qboSummary(env)).connected) return bad("QuickBooks isn't connected (More → Payments & QuickBooks).", 400);
   try {
     await syncInvoice(env, jobId);
@@ -661,6 +669,7 @@ export async function qboSyncJob(env, jobId) {
 
 // Catch-up: everything invoiced since the start date that isn't in QuickBooks yet (button + hourly cron).
 export async function qboSyncPending(env, { manual } = {}) {
+  if (await qboReadOnly(env)) return { skipped: true, readonly: true };
   const cfg = manual ? await qboCfg(env) : await autoOn(env);
   if (!cfg || !cfg.start) return { skipped: true };
   if (!(await qboTokens(env))) return { skipped: true };
@@ -674,4 +683,80 @@ export async function qboSyncPending(env, { manual } = {}) {
        AND (j.qbo_invoice_id IS NOT NULL OR p.paid_at >= ?) ${manual ? "" : "AND p.qbo_error IS NULL"} ORDER BY p.id LIMIT 30`).bind(cfg.start).all()).results;
   for (const p of pays) { try { await syncPayment(env, p.id); out.payments++; } catch { out.failed++; } }
   return out;
+}
+
+
+/* ================================================================== QuickBooks: read-only views (reports and balances) */
+
+// The financial reports the QuickBooks Reports API offers, with the options each one takes.
+export const QB_REPORTS = [
+  { id: "ProfitAndLoss", label: "Profit and Loss", group: "Business overview", range: true, method: true, cols: true },
+  { id: "ProfitAndLossDetail", label: "Profit and Loss Detail", group: "Business overview", range: true, method: true },
+  { id: "BalanceSheet", label: "Balance Sheet", group: "Business overview", range: true, method: true, cols: true },
+  { id: "CashFlow", label: "Statement of Cash Flows", group: "Business overview", range: true, cols: true },
+  { id: "TrialBalance", label: "Trial Balance", group: "For my accountant", range: true, method: true },
+  { id: "GeneralLedger", label: "General Ledger", group: "For my accountant", range: true, method: true },
+  { id: "JournalReport", label: "Journal", group: "For my accountant", range: true },
+  { id: "TransactionList", label: "Transaction List by Date", group: "For my accountant", range: true },
+  { id: "AgedReceivables", label: "A/R Aging Summary (who owes us)", group: "Who owes you", asof: true },
+  { id: "AgedReceivableDetail", label: "A/R Aging Detail", group: "Who owes you", asof: true },
+  { id: "CustomerBalance", label: "Customer Balance Summary", group: "Who owes you", asof: true },
+  { id: "CustomerBalanceDetail", label: "Customer Balance Detail", group: "Who owes you", asof: true },
+  { id: "CustomerSales", label: "Sales by Customer", group: "Sales", range: true, method: true, cols: true },
+  { id: "ItemSales", label: "Sales by Product/Service", group: "Sales", range: true, method: true, cols: true },
+  { id: "CustomerIncome", label: "Income by Customer", group: "Sales", range: true, method: true },
+  { id: "TaxSummary", label: "Sales Tax Summary", group: "Sales", range: true },
+  { id: "AgedPayables", label: "A/P Aging Summary (what we owe)", group: "What you owe", asof: true },
+  { id: "AgedPayableDetail", label: "A/P Aging Detail", group: "What you owe", asof: true },
+  { id: "VendorBalance", label: "Vendor Balance Summary", group: "What you owe", asof: true },
+  { id: "VendorExpenses", label: "Expenses by Vendor", group: "Expenses", range: true, method: true, cols: true },
+];
+const isDay = (s) => /^\d{4}-\d{2}-\d{2}$/.test(s || "");
+
+export async function qbReport(env, url) {
+  const name = url.searchParams.get("name"), def = QB_REPORTS.find((r) => r.id === name);
+  if (!def) return bad("Pick a report.");
+  const q = new URLSearchParams();
+  const start = url.searchParams.get("start"), end = url.searchParams.get("end");
+  if (def.range) { if (isDay(start)) q.set("start_date", start); if (isDay(end)) q.set("end_date", end); }
+  if (def.asof && isDay(end)) q.set("report_date", end);
+  const m = url.searchParams.get("method");
+  if (def.method && (m === "Cash" || m === "Accrual")) q.set("accounting_method", m);
+  const cols = url.searchParams.get("cols");
+  if (def.cols && ["Total", "Month", "Quarter", "Year", "Week", "Days"].includes(cols)) q.set("summarize_column_by", cols);
+  try {
+    const d = await qbo(env, "GET", `reports/${name}${q.toString() ? "?" + q : ""}`);
+    return json({ report: d, def });
+  } catch (e) { return bad(String(e.message || e), /connected/i.test(String(e.message)) ? 409 : 502); }
+}
+
+// Open customer balances straight from QuickBooks, matched to CRM customers where we can.
+export async function qbBalances(env) {
+  let rows = [];
+  try {
+    for (let start = 1; start < 10000; start += 1000) {
+      const r = await qboQuery(env, `select Id, DisplayName, CompanyName, Balance, PrimaryEmailAddr, PrimaryPhone from Customer where Balance > '0' startposition ${start} maxresults 1000`);
+      const list = r.Customer || []; rows.push(...list); if (list.length < 1000) break;
+    }
+  } catch (e) { return bad(String(e.message || e), /connected/i.test(String(e.message)) ? 409 : 502); }
+  const crm = (await env.CRM_DB.prepare("SELECT id, name, qbo_id FROM crm_customers WHERE active = 1").all()).results;
+  const byQ = new Map(crm.filter((c) => c.qbo_id).map((c) => [String(c.qbo_id), c.id]));
+  const byN = new Map(crm.map((c) => [String(c.name || "").trim().toLowerCase(), c.id]));
+  const out = rows.map((c) => ({ qbo_id: c.Id, name: c.DisplayName, company: c.CompanyName || null, balance: r2(c.Balance), email: c.PrimaryEmailAddr && c.PrimaryEmailAddr.Address, phone: c.PrimaryPhone && c.PrimaryPhone.FreeFormNumber,
+    crm_id: byQ.get(String(c.Id)) || byN.get(String(c.DisplayName || "").trim().toLowerCase()) || null })).sort((a, b) => b.balance - a.balance);
+  return json({ customers: out, total: r2(out.reduce((t, c) => t + c.balance, 0)), at: utcNow() });
+}
+
+// One CRM customer's QuickBooks balance (customer page).
+export async function qbCustomerBalance(env, customerId) {
+  const t = await qboTokens(env).catch(() => null);
+  if (!t || !t.realm_id) return json({ connected: false });
+  const c = await env.CRM_DB.prepare("SELECT id, name, qbo_id FROM crm_customers WHERE id = ?").bind(customerId).first();
+  if (!c) return bad("Not found", 404);
+  try {
+    let q = c.qbo_id ? (await qboQuery(env, `select Id, DisplayName, Balance from Customer where Id = '${qq(c.qbo_id)}'`)).Customer : null;
+    if (!q || !q.length) q = (await qboQuery(env, `select Id, DisplayName, Balance from Customer where DisplayName = '${qq(c.name || "")}'`)).Customer;
+    const x = q && q[0];
+    return json({ connected: true, found: !!x, qbo_id: x && x.Id, name: x && x.DisplayName, balance: x ? r2(x.Balance) : null });
+  } catch (e) { return json({ connected: true, error: String(e.message || e) }); }
 }

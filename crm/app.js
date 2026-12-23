@@ -2509,11 +2509,15 @@
           <p class="mini" style="margin-top:6px">Card rules: Visa must be notified 30 days before you start (ask Stripe support to register this account for surcharging); refunds must include the fee.</p></form>` : ""}</div>
       <div class="card"><h3>QuickBooks Online</h3>
         ${!q.keys ? `<p>${off("Not set up")}</p><ol class="mini" style="padding-left:18px;line-height:1.6">
-            <li>Sign in at <b>developer.intuit.com</b> with the QuickBooks admin login → Dashboard → <b>Create an app</b> → QuickBooks Online and Payments → scope <b>Accounting</b>.</li>
+            <li>Sign in at <b>developer.intuit.com</b> with the QuickBooks admin login → Dashboard → <b>Create an app</b> → QuickBooks Online and Payments → scope <b>Accounting</b>. (Intuit has no read-only scope; the CRM keeps itself read-only.)</li>
             <li>In the app's <b>Production</b> settings → Redirect URIs, add <code>${esc(q.redirect_uri)}</code>. (Intuit asks a few compliance questions before production keys show.)</li>
             <li>Copy the Production <b>Client ID</b> and <b>Client Secret</b> into the Cloudflare secrets <code>QBO_CLIENT_ID</code> and <code>QBO_CLIENT_SECRET</code>, then come back here.</li></ol>`
         : !q.connected ? `<p>${off("Not connected")}${q.sandbox ? " (sandbox)" : ""}</p><a class="btn primary" href="/api/crm/qbo/connect">Connect to QuickBooks</a>
             <p class="mini">Redirect URI in the Intuit app must be <code>${esc(q.redirect_uri)}</code>.</p>`
+        : q.readonly ? `<p>${on("Connected")} <b>${esc(q.company || "")}</b>${q.sandbox ? " (sandbox)" : ""} <span class="pill">Read-only</span> <span class="mini">· by ${esc(q.connected_by || "")} ${esc(when(q.connected_at || ""))}</span></p>
+          <p class="mini">The CRM only reads from QuickBooks: reports and customer balances. Nothing is created, changed or deleted in QuickBooks.</p>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:10px"><a class="btn primary" href="#/qb">QuickBooks reports</a><a class="btn ghost" href="#/qb?tab=balances">Customer balances</a>
+            <button type="button" class="btn ghost danger" data-qdisc>Disconnect</button></div>`
         : `<p>${on("Connected")} <b>${esc(q.company || "")}</b>${q.sandbox ? " (sandbox)" : ""} <span class="mini">· by ${esc(q.connected_by || "")} ${esc(when(q.connected_at || ""))}</span></p>
           <form id="qcfg">
             <label class="f">Product/service for invoice lines</label>
@@ -2539,6 +2543,9 @@
       try { await api("/payments/surcharge", { method: "PUT", body: { enabled: !!fd.get("enabled"), pct: Number(fd.get("pct")) } }); toast("Saved"); showPayments(new URLSearchParams()); }
       catch (err) { toast(err.message, 7000); }
     });
+    const qd = $app.querySelector("[data-qdisc]");
+    if (qd) qd.addEventListener("click", () => sheet("Disconnect QuickBooks?", `<p>Reports and balances stop until you connect again. Nothing in QuickBooks changes.</p>`, {
+      submitLabel: "Disconnect", danger: true, submit: async () => { await api("/qbo/disconnect", { method: "POST" }); await loadMeta(); showPayments(new URLSearchParams()); } }));
     const f = document.getElementById("qcfg");
     if (!f) return;
     api("/qbo/items").then((r) => {
@@ -2562,6 +2569,100 @@
     });
     f.querySelector("[data-disc]").addEventListener("click", () => sheet("Disconnect QuickBooks?", `<p>Nothing more goes to QuickBooks until you connect again. What's already there stays.</p>`, {
       submitLabel: "Disconnect", danger: true, submit: async () => { await api("/qbo/disconnect", { method: "POST" }); await loadMeta(); showPayments(new URLSearchParams()); } }));
+  }
+
+  /* ---------- QuickBooks (read-only): financial reports and customer balances ---------- */
+  const qbIso = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  function qbRange(k) {
+    const n = new Date(), y = n.getFullYear(), m = n.getMonth(), qs = Math.floor(m / 3) * 3;
+    const R = { tm: [new Date(y, m, 1), n], lm: [new Date(y, m - 1, 1), new Date(y, m, 0)], tq: [new Date(y, qs, 1), n], lq: [new Date(y, qs - 3, 1), new Date(y, qs, 0)],
+      ytd: [new Date(y, 0, 1), n], ly: [new Date(y - 1, 0, 1), new Date(y - 1, 11, 31)], l12: [new Date(y, m - 11, 1), n] }[k];
+    return R ? R.map(qbIso) : null;
+  }
+  const money2 = (v) => { const x = Number(String(v).replace(/,/g, "")); return isFinite(x) && String(v).trim() !== "" ? (x < 0 ? "-" : "") + "$" + Math.abs(x).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : esc(v); };
+  // QuickBooks report JSON → an indented table (sections, data rows, totals).
+  function qbTable(rep) {
+    const cols = ((rep.Columns && rep.Columns.Column) || []).map((c) => c.ColTitle || ""), money = ((rep.Columns && rep.Columns.Column) || []).map((c) => c.ColType === "Money");
+    const csv = [cols], out = [];
+    const cells = (cd, cls, depth) => {
+      csv.push(cd.map((c) => c.value || ""));
+      return `<tr class="${cls}">${cd.map((c, i) => `<td${i === 0 ? ` style="padding-left:${10 + depth * 16}px"` : ` class="num"`}>${i && money[i] ? money2(c.value || "") : esc(c.value || "")}</td>`).join("")}</tr>`;
+    };
+    const walk = (rows, depth) => (rows || []).forEach((r) => {
+      if (r.Header && r.Header.ColData) out.push(cells(r.Header.ColData, "sec", depth));
+      if (r.ColData) out.push(cells(r.ColData, "", depth));
+      if (r.Rows && r.Rows.Row) walk(r.Rows.Row, depth + 1);
+      if (r.Summary && r.Summary.ColData) out.push(cells(r.Summary.ColData, "tot", depth));
+    });
+    walk(rep.Rows && rep.Rows.Row, 0);
+    const h = rep.Header || {};
+    return { csv, html: `<div class="qbhead"><b>${esc(h.ReportName || "")}</b><span class="mini">${esc(h.StartPeriod ? `${h.StartPeriod} to ${h.EndPeriod}` : h.EndPeriod ? `As of ${h.EndPeriod}` : "")}${h.ReportBasis ? " · " + esc(h.ReportBasis) + " basis" : ""}${h.Currency ? " · " + esc(h.Currency) : ""}</span></div>
+      <div class="tw"><table class="qbt"><thead><tr>${cols.map((c, i) => `<th${i ? ` class="num"` : ""}>${esc(c)}</th>`).join("")}</tr></thead><tbody>${out.join("") || `<tr><td colspan="${cols.length || 1}" class="none">Nothing in this report for these dates.</td></tr>`}</tbody></table></div>` };
+  }
+  const csvDl = (rows, name) => { const t = rows.map((r) => r.map((c) => `"${String(c ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n"); const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([t], { type: "text/csv" })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); };
+  async function showQB(params) {
+    const tab = params.get("tab") || "reports";
+    $app.innerHTML = shell("more", loading());
+    const meta = await api("/qb/reports");
+    const q = meta.qbo || {};
+    const head = `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>QuickBooks</h1>${q.connected ? `<span class="pill">${esc(q.company || "Connected")} · read-only</span>` : ""}</div>
+      <div class="seg" style="margin-bottom:12px"><a href="#/qb" class="${tab === "reports" ? "on" : ""}">Reports</a><a href="#/qb?tab=balances" class="${tab === "balances" ? "on" : ""}">Customer balances</a></div>`;
+    if (!q.connected) { $app.innerHTML = shell("more", `${head}<div class="card"><p>QuickBooks isn't connected yet.</p>${isAdmin() ? `<a class="btn primary" href="#/payments">Set up QuickBooks</a>` : `<p class="mini">Ask an admin to connect it under More → Payments &amp; QuickBooks.</p>`}</div>`); return; }
+    if (tab === "balances") {
+      $app.innerHTML = shell("more", `${head}<div class="card"><div id="qbb">${loading()}</div></div>`, { wide: true });
+      try {
+        const r = await api("/qb/balances");
+        const draw = (f) => {
+          const list = r.customers.filter((c) => !f || `${c.name} ${c.company || ""} ${c.email || ""}`.toLowerCase().includes(f));
+          document.getElementById("qbl").innerHTML = list.map((c) => `<tr><td>${c.crm_id ? `<a href="#/customer/${c.crm_id}">${esc(c.name)}</a>` : esc(c.name)}${c.company && c.company !== c.name ? `<div class="mini">${esc(c.company)}</div>` : ""}</td>
+            <td class="mini">${esc(c.phone || "")}${c.email ? `<br>${esc(c.email)}` : ""}</td><td class="num"><b>${money2(c.balance)}</b></td></tr>`).join("") || `<tr><td colspan="3" class="none">No one matches.</td></tr>`;
+        };
+        document.getElementById("qbb").innerHTML = `<div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-bottom:10px"><div><b style="font-size:1.4rem">${money2(r.total)}</b><div class="mini">owed by ${r.customers.length} customer${r.customers.length === 1 ? "" : "s"}, straight from QuickBooks</div></div>
+          <input class="i" id="qbf" placeholder="Search name, company or email" style="max-width:280px;margin-left:auto"><button type="button" class="btn ghost small" id="qbcsv">Download CSV</button></div>
+          <div class="tw"><table class="qbt"><thead><tr><th>Customer</th><th>Contact</th><th class="num">Balance</th></tr></thead><tbody id="qbl"></tbody></table></div>
+          <p class="mini">Names in green link to the customer in the CRM. For how old each balance is, run <a href="#/qb?r=AgedReceivables">A/R Aging</a>.</p>`;
+        draw("");
+        document.getElementById("qbf").addEventListener("input", (e) => draw(e.target.value.trim().toLowerCase()));
+        document.getElementById("qbcsv").addEventListener("click", () => csvDl([["Customer", "Company", "Email", "Phone", "Balance"], ...r.customers.map((c) => [c.name, c.company, c.email, c.phone, c.balance])], "QuickBooks customer balances.csv"));
+      } catch (e) { document.getElementById("qbb").innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+      return;
+    }
+    const reps = meta.reports, groups = [...new Set(reps.map((r) => r.group))];
+    let st = { name: params.get("r") || "ProfitAndLoss", preset: "ytd", method: "Accrual", cols: "Total" };
+    try { st = { ...st, ...JSON.parse(localStorage.getItem("crmQB") || "{}"), ...(params.get("r") ? { name: params.get("r") } : {}) }; } catch {}
+    const rr = qbRange(st.preset) || [st.start, st.end];
+    $app.innerHTML = shell("more", `${head}<form class="card qbform" id="qbform">
+        <div><label class="f" style="margin-top:0">Report</label><select class="i" name="name">${groups.map((g) => `<optgroup label="${esc(g)}">${reps.filter((r) => r.group === g).map((r) => `<option value="${r.id}" ${r.id === st.name ? "selected" : ""}>${esc(r.label)}</option>`).join("")}</optgroup>`).join("")}</select></div>
+        <div><label class="f" style="margin-top:0">Dates</label><select class="i" name="preset">${[["tm", "This month"], ["lm", "Last month"], ["tq", "This quarter"], ["lq", "Last quarter"], ["ytd", "This year to date"], ["ly", "Last year"], ["l12", "Last 12 months"], ["custom", "Custom…"]].map(([k, l]) => `<option value="${k}" ${k === st.preset ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div data-dates><label class="f" style="margin-top:0" data-dlab>From – to</label><div style="display:flex;gap:6px"><input class="i" type="date" name="start" value="${esc(rr[0] || "")}"><input class="i" type="date" name="end" value="${esc(rr[1] || "")}"></div></div>
+        <div data-meth><label class="f" style="margin-top:0">Basis</label><select class="i" name="method">${["Accrual", "Cash"].map((k) => `<option ${k === st.method ? "selected" : ""}>${k}</option>`).join("")}</select></div>
+        <div data-cols><label class="f" style="margin-top:0">Columns</label><select class="i" name="cols">${[["Total", "Total only"], ["Month", "By month"], ["Quarter", "By quarter"], ["Year", "By year"]].map(([k, l]) => `<option value="${k}" ${k === st.cols ? "selected" : ""}>${l}</option>`).join("")}</select></div>
+        <div style="display:flex;gap:6px;align-items:flex-end"><button class="btn primary">Run report</button></div>
+      </form><div class="card qbout" id="qbout"><p class="mini">Pick a report and press Run.</p></div>`, { wide: true });
+    const f = document.getElementById("qbform"), out = document.getElementById("qbout");
+    const sync = () => {
+      const def = reps.find((r) => r.id === f.name.value) || {};
+      f.querySelector("[data-meth]").hidden = !def.method; f.querySelector("[data-cols]").hidden = !def.cols;
+      f.start.hidden = !!def.asof; f.querySelector("[data-dlab]").textContent = def.asof ? "As of" : "From – to";
+      const r = qbRange(f.preset.value); if (r) { f.start.value = r[0]; f.end.value = r[1]; }
+    };
+    f.name.addEventListener("change", sync); f.preset.addEventListener("change", sync);
+    [f.start, f.end].forEach((i) => i.addEventListener("change", () => { f.preset.value = "custom"; }));
+    sync();
+    const run = async () => {
+      const fd = Object.fromEntries(new FormData(f));
+      try { localStorage.setItem("crmQB", JSON.stringify({ name: fd.name, preset: fd.preset, method: fd.method, cols: fd.cols, start: fd.start, end: fd.end })); } catch {}
+      out.innerHTML = loading();
+      try {
+        const r = await api(`/qb/report?${new URLSearchParams({ name: fd.name, start: fd.start || "", end: fd.end || "", method: fd.method || "", cols: fd.cols || "" })}`);
+        const t = qbTable(r.report);
+        out.innerHTML = `<div class="qbtools"><button type="button" class="btn ghost small" data-qprint>Print</button><button type="button" class="btn ghost small" data-qcsv>Download CSV</button></div>${t.html}`;
+        out.querySelector("[data-qprint]").addEventListener("click", () => { document.body.classList.add("qbprint"); window.print(); setTimeout(() => document.body.classList.remove("qbprint"), 500); });
+        out.querySelector("[data-qcsv]").addEventListener("click", () => csvDl(t.csv, `${(r.def && r.def.label) || fd.name} ${fd.start || ""} ${fd.end || ""}.csv`.replace(/\s+/g, " ").trim()));
+      } catch (e) { out.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+    };
+    f.addEventListener("submit", (e) => { e.preventDefault(); run(); });
+    run();
   }
 
   /* ---------- invoicing ---------- */
@@ -3556,12 +3657,17 @@
     $app.innerHTML = shell("customers", loading());
     const d = await api(`/customers/${id}`);
     const c = d.customer;
+    setTimeout(() => { const el = $app.querySelector("[data-qbbal]"); if (!el) return;
+      api(`/customers/${id}/qb`).then((r) => { el.innerHTML = r.error ? `<span title="${esc(r.error)}">Couldn't reach QuickBooks</span>` : !r.found ? "Not found in QuickBooks by this name"
+        : `<b style="font-size:1rem;color:${r.balance > 0 ? "#B3261E" : "var(--forest)"}">${money2(r.balance)}</b> ${r.balance > 0 ? "open balance" : "· nothing owed"}${r.name !== c.name ? ` <span>(as “${esc(r.name)}”)</span>` : ""}`; })
+        .catch((e) => { el.textContent = e.message; }); }, 0);
     $app.innerHTML = shell("customers", `<a class="back" href="#/customers">${I.left} Customers</a>
       <div class="jh"><h1>${esc(c.name)}<small>${c.address ? `<a href="${mapLink(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ""}</small></h1>
         <button class="btn ghost" data-edit>${I.edit} Edit</button><button class="btn primary" data-new>${I.plus} New job</button></div>
       <div class="cols"><div><div class="card"><h3>Jobs<span class="count">${d.jobs.length}</span></h3><div class="jlist">${d.jobs.map(jobRow).join("") || `<div class="none">No jobs.</div>`}</div></div></div>
       <div><div class="card"><h3>Details</h3><dl class="kv"><dt>Mobile</dt><dd>${tel(c.mobile) || "—"}</dd><dt>Phone</dt><dd>${tel(c.phone) || "—"}</dd>
-        <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd></dl>
+        <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd>
+        ${S.meta.qbo && S.meta.qbo.connected && (can("billing") || can("payments") || can("financials")) ? `<dt>QuickBooks</dt><dd data-qbbal class="mini">Checking…</dd>` : ""}</dl>
         <label class="check" style="margin-top:10px"><input type="checkbox" data-custdep ${c.no_deposit ? "" : "checked"}> Ask for a deposit when they approve an estimate${S.meta.default_deposit_pct ? ` (${S.meta.default_deposit_pct}%)` : " (the default is off)"}</label>
         ${c.notes ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(c.notes)}</p>` : ""}</div>
         <div class="card"><h3>Contacts</h3>${d.contacts.map((x) => `<div class="contact"><div class="bd"><div class="ty">${esc(x.type || "")}${x.is_primary ? " · PRIMARY" : ""}</div><b>${esc([x.first, x.last].filter(Boolean).join(" "))}</b>
@@ -3690,6 +3796,7 @@
         ${can("settings") ? `<a class="row" href="#/forms"><span>Forms<br><small>Upload PDF forms and set what fills each blank from the job</small></span>›</a>` : ""}
         <a class="row" href="#/tasks"><span>Tasks & reminders<br><small>To-dos, reminders, repeating</small></span>›</a>
         ${can("settings") ? `<a class="row" href="#/materials"><span>Materials<br><small>Your price list for estimates and invoices</small></span>›</a>` : ""}
+        ${can("financials") ? `<a class="row" href="#/qb"><span>QuickBooks reports<br><small>Profit and loss, balance sheet, cash flow, aging, customer balances</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/payments"><span>Payments &amp; QuickBooks<br><small>${S.meta.stripe_enabled ? "Online payments on" : "Online payments not connected"} · QuickBooks ${S.meta.qbo && S.meta.qbo.connected ? (S.meta.qbo.auto ? "sending automatically" : "connected") : "not connected"}</small></span>›</a>` : ""}
         ${can("settings") ? `<a class="row" href="#/wording"><span>Estimate & invoice layout<br><small>Columns, title, logo, colour and the note at the bottom</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
@@ -3822,6 +3929,7 @@
       if (p === "/jobs") return await showJobs(params);
       if (p === "/texting" && isAdmin()) return showTexting();
       if (p === "/payments" && isAdmin()) return await showPayments(params);
+      if (p === "/qb" && can("financials")) return await showQB(params);
       if (p === "/applicant" && isAdmin()) return showApplicant();
       if (p === "/customers") return await showCustomers();
       if ((m = p.match(/^\/customer\/(\d+)$/))) return await showCustomer(+m[1]);

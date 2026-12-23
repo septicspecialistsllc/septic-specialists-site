@@ -15,6 +15,7 @@ export const PERMS = [
   { key: "team", label: "Team reports", note: "Everyone's work and activity, with revenue" },
   { key: "settings", label: "CRM settings", note: "Materials price list, forms, estimate layout, suppliers, staff colours" },
   { key: "assistant", label: "Office AI assistant and agents", note: "The assistant on the dashboard, and the Agents page" },
+  { key: "financials", label: "QuickBooks reports and balances", note: "Profit and loss, balance sheet, cash flow, aging and every other QuickBooks report; customer balances" },
 ];
 export const PERM_KEYS = PERMS.map((p) => p.key);
 
@@ -22,7 +23,7 @@ const ALL = Object.fromEntries(PERM_KEYS.map((k) => [k, true]));
 const NONE = Object.fromEntries(PERM_KEYS.map((k) => [k, false]));
 export const BUNDLES = {
   admin: { ...ALL },
-  staff: { ...ALL },
+  staff: { ...ALL, financials: false }, // the company's books: owners/admins only unless switched on for someone
   crew: { ...NONE, texts: true },
   driver: { ...NONE, texts: true },
   inspector: { ...NONE },
@@ -51,6 +52,7 @@ export function permOverrides(role, wanted) {
 export function crmPermFor(path, method) {
   const P = (re, m) => re.test(path) && (!m || m === method);
   if (P(/^\/(assistant|agents)(\/|$)/)) return "assistant";
+  if (P(/^\/qb\/(reports|report|balances)$/, "GET")) return "financials";
   if (P(/^\/jobs$/, "GET") || P(/^\/jobs\/next-no$/, "GET")) return "jobs_all";
   if (P(/^\/jobs$/, "POST") || P(/^\/jobs\/\d+$/, "PATCH")) return "jobs_edit";
   if (P(/^\/jobs\/\d+\/(contacts|permit)$/, "POST") || P(/^\/contacts\/\d+$/, "PATCH") || P(/^\/jobs\/\d+\/parcel$/, "PUT")) return "jobs_edit";

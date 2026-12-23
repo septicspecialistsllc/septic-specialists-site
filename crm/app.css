@@ -669,3 +669,11 @@ body.kbd .jobbar,body:has(.scrim) .jobbar,body:has(.cam) .jobbar{display:none}
 .routes{display:grid;gap:6px;margin:6px 0}.rrow{display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:#fff}
 .rrow i{width:22px;height:6px;border-radius:3px;flex:none}.rrow span{display:grid;line-height:1.25}.rrow small{color:var(--muted);font-size:.78rem}
 .ssm-shop{width:30px;height:30px;border-radius:50%;background:#fff;border:2px solid #1F3D0C;display:grid;place-items:center;font-size:16px;box-shadow:0 2px 6px #0004}
+/* QuickBooks reports */
+.qbform{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:10px;align-items:end}.qbform [hidden]{display:none!important}
+.qbhead{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}.qbhead b{font-size:1.15rem}.qbtools{display:flex;gap:8px;justify-content:flex-end;margin-bottom:6px}
+.qbt{width:100%;border-collapse:collapse;font-size:.92rem}.qbt th,.qbt td{padding:6px 10px;border-bottom:1px solid var(--line);text-align:left}.qbt .num{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.qbt tr.sec td{font-weight:800;background:#F6F8F1}.qbt tr.tot td{font-weight:800;border-top:2px solid #cfd8c4}.qbt thead th{position:sticky;top:0;background:#fff}
+@media print{body.qbprint *{visibility:hidden}body.qbprint .qbout,body.qbprint .qbout *{visibility:visible}body.qbprint .qbout{position:absolute;left:0;top:0;width:100%;box-shadow:none;border:0}body.qbprint .qbtools{display:none}body.qbprint .jobbar{display:none}}
+.seg a{padding:8px 12px;font-weight:700;color:var(--muted);text-decoration:none}.seg a.on{background:var(--forest);color:#fff}
+.qbform [data-dates]{grid-column:span 2;min-width:0}.qbform [data-dates] input{min-width:0;flex:1}@media (max-width:600px){.qbform [data-dates]{grid-column:auto}}

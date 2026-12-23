@@ -34,7 +34,7 @@ import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 import {
   stripeOn, publicPay, payQuote, payConfirm, surchargeLive, surchargeNotice, saveSurcharge, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
-  qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
+  qboSyncJob, qboSyncPending, qbReport, qbBalances, qbCustomerBalance, QB_REPORTS, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
 } from "./payments.js";
 import { collectVoice, collectKey, collectStatus, statementPage, collectionsOverview, saveCollectSettings, saveCustomerCollect, customerCollect, collectNow } from "./collections.js";
 
@@ -262,6 +262,10 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/payments/surcharge" && method === "PUT") return admin() || saveSurcharge(request, env);
     if (path === "/payments/setup" && method === "GET") return admin() || paymentsSetup(env, url);
     if (path === "/qbo/connect" && method === "GET") return admin() || qboConnect(env, user, url);
+    if (path === "/qb/reports" && method === "GET") return json({ reports: QB_REPORTS, qbo: await qboSummary(env) });
+    if (path === "/qb/report" && method === "GET") return qbReport(env, url);
+    if (path === "/qb/balances" && method === "GET") return qbBalances(env);
+    if ((m = path.match(/^\/customers\/(\d+)\/qb$/)) && method === "GET") return (can(user, "billing") || can(user, "payments") || can(user, "financials")) ? qbCustomerBalance(env, +m[1]) : bad("Not allowed.", 403);
     if (path === "/qbo/disconnect" && method === "POST") return admin() || qboDisconnect(env, user);
     if (path === "/qbo/items" && method === "GET") return admin() || qboItems(env);
     if (path === "/qbo/settings" && method === "PUT") return admin() || qboSaveSettings(request, env);
@@ -369,7 +373,7 @@ async function meta(env, user) {
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
     sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
     sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role, default_deposit_pct: DEP.pct,
-    stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") ? await qboSummary(env) : null,
+    stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") || can(user, "financials") ? await qboSummary(env) : null,
     unread_texts: isOffice(user) && can(user, "texts") ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
   });
 }
