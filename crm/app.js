@@ -1668,9 +1668,20 @@
   }
 
   /* ---------- job action bar: 4 quick buttons (each person picks theirs) + ⋯ for every job action ---------- */
-  const BAR_DEFAULT = ["note", "camera", "email", "sms"];
+  // Office: Note, Camera, Email, Text. Field crew: Check in/out first, then Camera, Note, Completed work.
+  const barDefault = () => (isOffice() ? ["note", "camera", "email", "sms"] : ["checkin", "camera", "note", "workdone"]);
   const barKey = () => "crmJobBar:" + ((S.me && S.me.id) || "me");
-  function barPicks() { try { const v = JSON.parse(localStorage.getItem(barKey()) || "null"); if (Array.isArray(v) && v.length) return v.slice(0, 4); } catch {} return BAR_DEFAULT; }
+  function barPicks() {
+    try {
+      const v = JSON.parse(localStorage.getItem(barKey()) || "null");
+      if (Array.isArray(v) && v.length) {
+        // field crew who customized before: put Check in/out on their bar once
+        if (!isOffice() && !v.includes("checkin") && !localStorage.getItem(barKey() + ":ci")) { v.unshift("checkin"); localStorage.setItem(barKey() + ":ci", "1"); barSave(v); }
+        return v.slice(0, 4);
+      }
+    } catch {}
+    return barDefault();
+  }
   function barSave(v) { try { localStorage.setItem(barKey(), JSON.stringify(v.slice(0, 4))); } catch {} }
 
   function jobActions(j, d, reload, { edit, J }) {
@@ -1688,7 +1699,12 @@
       const f = el.closest(".fold"); if (f && f.classList.contains("shut")) { const h = f.querySelector("h3"); if (h) h.click(); }
       el.scrollIntoView({ behavior: "smooth", block: "center" }); if (then) setTimeout(() => then(el), 350);
     };
-    const nextVisit = () => { const mine = (Array.isArray(d.visits) ? d.visits : []).filter((v) => v && v.id && !v.checked_out_at).sort((a, b) => String(a.start_at || "").localeCompare(String(b.start_at || ""))); return mine.find((v) => v.checked_in_at) || mine[0] || null; };
+    const nextVisit = () => {
+      const open = (Array.isArray(d.visits) ? d.visits : []).filter((v) => v && v.id && !v.checked_out_at).sort((a, b) => String(a.start_at || "").localeCompare(String(b.start_at || "")));
+      const me = S.meta.my_staff_id, mineOnly = me ? open.filter((v) => String(v.staff_id) === String(me)) : open;
+      const list = mineOnly.length || !isOffice() ? mineOnly : open, today = S.meta.today || "";
+      return list.find((v) => v.checked_in_at) || list.find((v) => String(v.start_at || "").slice(0, 10) === today) || list.find((v) => String(v.start_at || "").slice(0, 10) > today) || list[0] || null;
+    };
     const nv = nextVisit(), addr = j.site_address;
     const phone = (Array.isArray(d.contacts) ? d.contacts : []).map((c) => c && (c.mobile || c.phone)).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone)) || j.contact_mobile || j.contact_phone;
     const list = [
@@ -1702,8 +1718,15 @@
       { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
       { k: "scan", label: "Document scanner", icon: "📄", run: () => scanToJob(j, reload) },
       { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
-      { k: "checkin", label: nv && nv.checked_in_at ? "Check out" : "Check in", icon: "📍", ok: !!nv, run: async () => {
-        try { await api(`/visits/${nv.id}/${nv.checked_in_at ? "checkout" : "checkin"}`, { method: "POST" }); if (!nv.checked_in_at) { const n = navGet(); if (n && String(n.visit_id) === String(nv.id)) navSet(null); } toast(nv.checked_in_at ? "Checked out" : "Checked in"); reload(); } catch (e) { toast(e.message); } } },
+      { k: "checkin", label: nv && nv.checked_in_at ? "Check out" : "Check in", short: nv && nv.checked_in_at ? "Check out" : "Check in", state: nv && nv.checked_in_at ? "out" : "in", icon: nv && nv.checked_in_at ? "🏁" : "📍", ok: !!nv, run: async () => {
+        const out = !!nv.checked_in_at;
+        try {
+          await api(`/visits/${nv.id}/${out ? "checkout" : "checkin"}`, { method: "POST" });
+          if (!out) { const n = navGet(); if (n && String(n.visit_id) === String(nv.id)) navSet(null); }
+          toast(out ? "Checked out" : "Checked in"); reload();
+          if (out && !j.work_done) setTimeout(() => { toast("Write what you did for the invoice before you go", 4000); try { wireWorkDone(j, reload, true); } catch {} }, 1200);
+        } catch (e) { toast(e.message); }
+      } },
       { k: "directions", label: "Navigate", icon: "🧭", ok: !!addr, run: () => navigateTo(nv ? { ...nv, job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng } : { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng }) },
       { k: "call", label: "Call customer", icon: "📞", ok: !!phone, run: () => { location.href = "tel:" + String(phone).replace(/[^\d+]/g, ""); } },
       { k: "asbuilt", label: "As-built site plan", icon: "🗺️", run: () => asBuiltPopup(j, reload).catch((x) => toast(x.message)) },
@@ -1721,7 +1744,7 @@
     const acts = jobActions(j, d, reload, ctx), byK = Object.fromEntries(acts.map((a) => [a.k, a]));
     const picks = barPicks().filter((k) => byK[k]);
     const bar = document.createElement("nav"); bar.className = "jobbar"; bar.setAttribute("aria-label", "Job actions");
-    bar.innerHTML = picks.map((k) => `<button type="button" data-ja="${k}" title="${esc(byK[k].label)}" aria-label="${esc(byK[k].label)}"><span>${byK[k].icon}</span></button>`).join("")
+    bar.innerHTML = picks.map((k) => `<button type="button" data-ja="${k}" title="${esc(byK[k].label)}" aria-label="${esc(byK[k].label)}" class="${byK[k].state ? "ci ci-" + byK[k].state : ""}"><span>${byK[k].icon}</span>${byK[k].short ? `<small>${esc(byK[k].short)}</small>` : ""}</button>`).join("")
       + `<button type="button" data-jamore title="More job actions" aria-label="More job actions"><span class="dots">•••</span></button>`;
     document.body.appendChild(bar); const mn = $app.querySelector("main"); if (mn) mn.classList.add("hasbar");
     const jobHash = location.hash;
@@ -1741,7 +1764,7 @@
     const draw = (box) => {
       box.innerHTML = `<p class="mini" style="margin-top:0">${editing ? "Tap up to 4 actions for the buttons at the bottom of every job, in the order you want them." : "Tap an action. <b>Customize</b> picks which ones sit on the bar at the bottom."}</p>
         <div class="jagrid">${acts.map((a) => { const n = picks.indexOf(a.k) + 1; return `<button type="button" class="jaitem ${editing && n ? "on" : ""}" data-jk="${a.k}"><span class="ic">${a.icon}</span><span>${esc(a.label)}</span>${editing ? `<b class="pin">${n || ""}</b>` : n ? `<small class="mini">on bar</small>` : ""}</button>`; }).join("")}</div>
-        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">${editing ? `<button type="button" class="btn primary" data-jsave>Save buttons</button><button type="button" class="btn ghost" data-jreset>Back to Note, Camera, Email, Text</button>` : `<button type="button" class="btn ghost" data-jcust>Customize the bar</button>`}</div>`;
+        <div style="display:flex;gap:8px;margin-top:12px;flex-wrap:wrap">${editing ? `<button type="button" class="btn primary" data-jsave>Save buttons</button><button type="button" class="btn ghost" data-jreset>Back to the standard buttons</button>` : `<button type="button" class="btn ghost" data-jcust>Customize the bar</button>`}</div>`;
       box.querySelectorAll("[data-jk]").forEach((b) => b.addEventListener("click", () => {
         const k = b.dataset.jk;
         if (!editing) { closeAll(); setTimeout(() => acts.find((a) => a.k === k).run(), 200); return; }
@@ -1749,8 +1772,8 @@
         draw(box);
       }));
       const c = box.querySelector("[data-jcust]"); if (c) c.addEventListener("click", () => { editing = true; draw(box); });
-      const sv = box.querySelector("[data-jsave]"); if (sv) sv.addEventListener("click", () => { barSave(picks.length ? picks : BAR_DEFAULT); closeAll(); toast("Buttons saved"); jobActionBar(j, d, reload, ctx); });
-      const rs = box.querySelector("[data-jreset]"); if (rs) rs.addEventListener("click", () => { picks = [...BAR_DEFAULT].filter((k) => acts.some((a) => a.k === k)); draw(box); });
+      const sv = box.querySelector("[data-jsave]"); if (sv) sv.addEventListener("click", () => { barSave(picks.length ? picks : barDefault()); closeAll(); toast("Buttons saved"); jobActionBar(j, d, reload, ctx); });
+      const rs = box.querySelector("[data-jreset]"); if (rs) rs.addEventListener("click", () => { picks = barDefault().filter((k) => acts.some((a) => a.k === k)); draw(box); });
     };
     let closeAll = () => {};
     sheet(`Job actions · #${j.job_no}`, `<div data-jabox></div>`, { noSubmit: true, onOpen: (form, close) => { closeAll = close; draw(form.querySelector("[data-jabox]")); } });
