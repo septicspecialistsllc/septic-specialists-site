@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Field Helper · Septic Specialists</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1F3D0C">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Field Helper">
+<link rel="manifest" href="/helper/manifest.webmanifest">
+<link rel="icon" type="image/png" href="/helper/icon-192.png">
+<link rel="apple-touch-icon" href="/helper/icon-180.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/crm/app.css?v=32">
+<style>
+[hidden]{display:none!important}
+.top a.home{color:#fff;display:flex;align-items:center;min-width:44px;min-height:44px;text-decoration:none;font-weight:700}
+.top .btn{min-height:40px}
+.top .ttl{font-size:1.15rem;white-space:nowrap}
+.top a.home{font-size:1.7rem}
+.hp{width:min(720px,100%);margin:0 auto;padding:14px 14px 240px}
+.bar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:12px}
+.seg{display:flex;background:#fff;border:1px solid var(--line);border-radius:12px;padding:3px;flex:1 1 220px}
+.seg button{flex:1;border:0;background:none;font:inherit;font-weight:700;color:var(--muted);padding:9px 8px;border-radius:9px;min-height:42px;cursor:pointer}
+.seg button[aria-pressed=true]{background:var(--forest);color:#fff}
+.jobchip{flex:1 1 160px;display:flex;align-items:center;gap:8px;min-height:48px;background:#fff;border:1px solid var(--line);border-radius:12px;padding:6px 12px;font:inherit;font-weight:700;color:var(--forest);text-align:left;cursor:pointer;min-width:0}
+.jobchip span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.intro h1{font-size:1.55rem;margin:8px 0 6px}.intro p{margin:0 0 14px;color:var(--muted)}
+.starts{display:grid;gap:8px}
+.starts button{text-align:left;font:inherit;font-weight:600;color:var(--ink);background:#fff;border:1px solid var(--line);border-radius:12px;padding:12px 14px;min-height:48px;cursor:pointer}
+.starts button:active{background:var(--lime-soft)}
+.log{display:flex;flex-direction:column;gap:14px}
+.msg.u{align-self:flex-end;max-width:88%;background:var(--forest);color:#fff;border-radius:16px 16px 4px 16px;padding:11px 14px}
+.msg.u .t{white-space:pre-wrap;overflow-wrap:anywhere}
+.msg.a{background:#fff;border:1px solid var(--line);border-radius:16px 16px 16px 4px;padding:14px 16px;font-size:1.03rem;overflow-wrap:anywhere}
+.msg.a p{margin:0 0 9px}.msg.a ul,.msg.a ol{margin:2px 0 10px;padding-left:22px}.msg.a li{margin:5px 0}
+.pics{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:6px}
+.pics button{border:0;padding:0;background:#33491f;border-radius:10px;overflow:hidden;width:84px;height:84px;cursor:pointer;position:relative}
+.pics img{width:100%;height:100%;object-fit:cover;display:block}
+.pics .vt{position:absolute;left:4px;bottom:4px;background:rgba(0,0,0,.7);color:#fff;font-size:.74rem;font-weight:700;border-radius:6px;padding:2px 6px}
+.acts{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
+.src{border-top:1px solid var(--line);margin-top:10px;padding-top:9px;font-size:.88rem}.src b{color:var(--muted)}.src a{display:block;padding:6px 0;font-weight:600}
+.wait{display:flex;align-items:center;gap:12px;color:var(--muted);font-weight:600}.wait .spin{width:24px;height:24px;margin:0;flex:none}
+.dock{position:fixed;left:0;right:0;bottom:0;z-index:25;background:#fff;border-top:1px solid var(--line);box-shadow:0 -8px 24px -16px rgba(31,61,12,.5);padding:10px 12px calc(10px + var(--safe-b))}
+.dock .in{width:min(720px,100%);margin:0 auto}
+.tools{display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;margin-bottom:8px}
+.tools button{display:flex;align-items:center;justify-content:center;gap:7px;min-height:48px;border:1px solid var(--line);border-radius:12px;background:var(--paper);font:inherit;font-weight:700;color:var(--forest);cursor:pointer}
+.tools svg,.talk svg,.send svg,.jobchip svg{width:22px;height:22px;flex:none}
+.say{display:flex;gap:8px;align-items:flex-end}
+.say textarea{flex:1;min-width:0;resize:none;max-height:130px;min-height:52px;padding-top:14px}
+.talk{min-width:104px;min-height:52px;border:0;border-radius:12px;background:var(--lime);color:var(--forest);font:inherit;font-weight:800;display:flex;align-items:center;justify-content:center;gap:7px;cursor:pointer}
+.send{width:56px;min-height:52px;border:0;border-radius:12px;background:var(--forest);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer}
+.dock button:disabled{opacity:.45}
+.att{display:flex;gap:8px;overflow-x:auto;padding:2px 0 8px}
+.att .a{position:relative;width:70px;height:70px;border-radius:10px;overflow:hidden;background:var(--lime-soft);flex:none;display:flex;align-items:center;justify-content:center;font-size:.72rem;font-weight:700;color:var(--forest-2);text-align:center}
+.att img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.att .st{position:relative;background:rgba(255,255,255,.88);border-radius:6px;padding:2px 5px}
+.att .x{position:absolute;top:0;right:0;width:32px;height:32px;border:0;background:none;padding:0;cursor:pointer}
+.att .x i{position:absolute;top:3px;right:3px;width:22px;height:22px;line-height:22px;border-radius:50%;background:rgba(0,0,0,.7);color:#fff;font-style:normal;font-size:.8rem}
+.rec{display:flex;align-items:center;gap:10px}
+.rec .lvl{flex:1;min-width:0}.rec .lvl b{display:block;font-size:1.05rem;color:var(--forest)}
+.rec .meter{height:8px;border-radius:4px;background:var(--line);overflow:hidden;margin-top:6px}.rec .meter i{display:block;height:100%;width:0;background:var(--red)}
+.foot{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-top:8px;font-size:.84rem;color:var(--muted)}
+.foot label{display:flex;align-items:center;gap:8px;font-weight:700;min-height:32px;cursor:pointer}.foot input{width:20px;height:20px;accent-color:var(--forest-2)}
+.foot a{font-weight:700;white-space:nowrap;padding:6px 0}
+.ovl{position:fixed;inset:0;z-index:60;background:rgba(15,25,8,.55);display:flex;align-items:flex-end;justify-content:center}
+.ovl .box{background:#fff;width:min(560px,100%);max-height:86vh;overflow-y:auto;border-radius:18px 18px 0 0;padding:16px 16px calc(18px + var(--safe-b))}
+.ovl h2{font-size:1.25rem;margin:0}.ovl .h{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px}
+.pick{display:block;width:100%;text-align:left;border:1px solid var(--line);background:#fff;border-radius:12px;padding:11px 13px;margin-bottom:8px;font:inherit;cursor:pointer;color:var(--ink)}
+.pick small{display:block;color:var(--muted);margin-top:2px}
+.hrow{display:flex;gap:6px;align-items:stretch}.hrow .pick{flex:1;min-width:0}.hrow .btn{margin-bottom:8px}
+.ovl.pic{background:rgba(0,0,0,.92);align-items:center;overflow:auto}.ovl.pic img{max-width:100%;max-height:92vh}
+.toast2{position:fixed;left:50%;transform:translateX(-50%);bottom:250px;z-index:80;background:var(--ink);color:#fff;font-weight:600;border-radius:12px;padding:11px 16px;width:max-content;max-width:90vw}
+</style>
+</head>
+<body>
+<div id="app"><div class="loading"><div class="spin"></div></div></div>
+<script src="/helper/app.js?v=1"></script>
+</body>
+</html>

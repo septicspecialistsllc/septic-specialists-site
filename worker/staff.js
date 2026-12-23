@@ -29,13 +29,13 @@ import { sm8SetStaffActive } from "./crm.js";
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
 const MAX_FILE = 25 * 1024 * 1024;
-const APPS = ["crm", "permits", "inventory", "driver", "fleet", "staff"];
-const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", staff: "Staff" };
+const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "staff"];
+const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", staff: "Staff" };
 const ROLE_APPS = {
-  admin: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
-  staff: ["crm", "permits", "inventory", "driver", "fleet", "staff"],
-  crew: ["crm", "inventory", "driver", "fleet", "staff"],
-  driver: ["crm", "driver", "fleet", "staff"],
+  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "staff"],
+  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "staff"],
+  crew: ["crm", "inventory", "driver", "fleet", "helper", "staff"],
+  driver: ["crm", "driver", "fleet", "helper", "staff"],
   inspector: ["permits"],
 };
 const ROLES = [

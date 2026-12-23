@@ -9,7 +9,7 @@ const API = "https://api.anthropic.com/v1/messages";
 const MAX_ROUNDS = 10;
 // Claude's own web tools (run by Anthropic, not this Worker). Fetch can only open pages a search or the
 // user surfaced, so the two go together. Turn off with ASSISTANT_WEB = "0".
-const WEB_TOOLS = [
+export const WEB_TOOLS = [
   { type: "web_search_20250305", name: "web_search", max_uses: 6, user_location: { type: "approximate", city: "Jacksonville", region: "Florida", country: "US", timezone: "America/New_York" } },
   { type: "web_fetch_20250910", name: "web_fetch", max_uses: 6, max_content_tokens: 25000 },
 ];

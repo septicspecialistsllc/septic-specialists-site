@@ -659,6 +659,7 @@
     inventory: (r) => (r === "crew" ? "pull materials for their jobs" : "stock, job lists and reorders"),
     driver: () => "sand pit and dump station receipts",
     fleet: () => "check equipment out and in, log miles and hours, report problems",
+    helper: () => "photo, video and voice help with problems on site",
     staff: () => "their own dashboard",
   };
 
