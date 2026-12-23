@@ -265,7 +265,7 @@
     const focus = sm.on_site || sm.next;
     const focusHtml = focus ? `<div class="card mfocus tapv ${sm.on_site ? "onsite" : ""}" data-vtap="${focus.id}"><div class="lbl">${sm.on_site ? "On site now" : focus.start_at.slice(0, 10) === d.today ? "Next job" : "Next job · " + esc(dayLabel(focus.start_at.slice(0, 10), { weekday: "long", month: "short", day: "numeric" }))}</div>
         <div class="t">${hm(focus.start_at)}–${hm(focus.end_at)} · ${kindTag(focus)}#${esc(focus.job_no)} ${esc(focus.customer || "")}</div>
-        <div class="a">${esc(focus.site_address || "")}</div>${focus.description ? `<div class="mini">${esc(focus.description.slice(0, 220))}</div>` : ""}${focus.note ? `<div class="mini"><b>Note:</b> ${esc(focus.note)}</div>` : ""}
+        <div class="a">${focus.site_address ? `<a href="#" class="navaddr" data-vnavto="${focus.id}" title="Navigate here">${I.pin}${esc(focus.site_address)}</a>` : ""}</div>${focus.description ? `<div class="mini">${esc(focus.description.slice(0, 220))}</div>` : ""}${focus.note ? `<div class="mini"><b>Note:</b> ${esc(focus.note)}</div>` : ""}
         ${btns(focus)}</div>` : `<div class="card mfocus"><div class="lbl">Next job</div><div class="t">Nothing else booked for you this week.</div></div>`;
     const tile = (n, l, href) => `<${href ? `a href="${href}"` : "div"} class="mtile"><b>${n ?? 0}</b><span>${l}</span></${href ? "a" : "div"}>`;
     const tiles = `<div class="mtiles">${tile(`${sm.done_today}/${sm.today}`, "Done today")}${tile(sm.week_ahead, "Booked next 7 days")}
@@ -274,7 +274,7 @@
     for (const v of d.upcoming) (byDay[v.start_at.slice(0, 10)] ||= []).push(v);
     const daysHtml = Object.keys(byDay).sort().map((day) => `<h3 class="mday">${day === d.today ? "Today" : esc(dayLabel(day, { weekday: "long", month: "short", day: "numeric" }))}<span class="count">${byDay[day].length}</span></h3>
       ${byDay[day].map((v) => `<div class="visit tapv" data-vtap="${v.id}"><div class="when">${hm(v.start_at)}–${hm(v.end_at)} · ${kindTag(v)}#${esc(v.job_no)} ${esc(v.customer || "")}
-        <small>${esc(v.site_address || "")}</small><small>${esc((v.description || "").slice(0, 160))}</small></div>${btns(v)}</div>`).join("")}`).join("");
+        <small>${v.site_address ? `<a href="#" class="navaddr" data-vnavto="${v.id}" title="Navigate here">${I.pin}${esc(v.site_address)}</a>` : ""}</small><small>${esc((v.description || "").slice(0, 160))}</small></div>${btns(v)}</div>`).join("")}`).join("");
     const AIC = { done: "check", in: "pin", note: "edit", photo: "cam", file: "file", receipt: "money" };
     const actHtml = d.activity.length ? d.activity.map((a) => `<${a.job_id ? `a href="#/job/${a.job_id}"` : "div"} class="mact"><span class="ic">${I[AIC[a.type]] || ""}</span>
         <span class="bd"><span>${esc(a.text)}</span><small>${esc(dayLabel(a.at.slice(0, 10), { weekday: "short", month: "short", day: "numeric" }))} ${hm(a.at)}${a.job_no ? ` · job #${esc(a.job_no)}` : ""}</small></span></${a.job_id ? "a" : "div"}>`).join("")
@@ -288,7 +288,7 @@
     $app.querySelectorAll("[data-vtap]").forEach((el) => el.addEventListener("click", (e) => {
       if (e.target.closest("a,button")) return; const v = vById(el.dataset.vtap); if (v) visitChoice(v);
     }));
-    $app.querySelectorAll("[data-vnavto]").forEach((b) => b.addEventListener("click", (e) => { e.stopPropagation(); const v = vById(b.dataset.vnavto); if (v) navigateTo(v); }));
+    $app.querySelectorAll("[data-vnavto]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); const v = vById(b.dataset.vnavto); if (v) navigateTo(v); }));
     setTimeout(arrivalCheck, 1200);
     $app.querySelectorAll("[data-in],[data-out]").forEach((b) => b.addEventListener("click", async () => {
       b.disabled = true;
@@ -435,7 +435,7 @@
         ${!v.checked_out_at && (sched || v.staff_id === S.meta.my_staff_id) ? `<button class="btn small ${v.checked_in_at ? "primary" : "ghost"}" data-${v.checked_in_at ? "out" : "in"}="${v.id}">${v.checked_in_at ? "Check out" : "Check in"}</button>` : ""}</div>`).join("") : `<div class="none">Not scheduled.</div>`;
 
     $app.innerHTML = shell(isOffice() ? "jobs" : "home", `<a class="back" href="${isOffice() ? "#/jobs" : "#/"}">${I.left} ${isOffice() ? "Jobs" : "My day"}</a>
-      <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener">${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
+      <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener" class="navaddr" data-navaddr title="Navigate here">${I.pin}${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
         ${edit ? `<button class="btn ghost" data-edit>${I.edit} Edit</button>` : ""}${sched ? `<button class="btn primary" data-book>${I.plus} Schedule</button>` : ""}</div>
       ${edit ? `<div class="stsel"><label class="f" for="status">Status</label><select class="i ${stClass(j.status)}" id="status">${opts(S.meta.statuses, j.status)}</select></div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(stl(j.status))}</span></p>`}
       <div class="cols"><div>
@@ -536,6 +536,16 @@
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
     wireWorkDone(j, reload);
+    const na = $app.querySelector("[data-navaddr]");
+    if (na) na.addEventListener("click", (e) => {
+      e.preventDefault();
+      // their own visit on this job: today's first, else the next one; checked-in visits just navigate
+      const mine = (Array.isArray(d.visits) ? d.visits : []).filter((v) => v && v.id && !v.checked_out_at && (!S.meta.my_staff_id || String(v.staff_id) === String(S.meta.my_staff_id)))
+        .sort((a, b) => String(a.start_at || "").localeCompare(String(b.start_at || "")));
+      const today = S.meta.today || "", v = mine.find((x) => String(x.start_at || "").slice(0, 10) === today) || mine.find((x) => String(x.start_at || "").slice(0, 10) > today) || null;
+      const base = { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: j.site_address, lat: j.lat, lng: j.lng };
+      navigateTo(v ? { ...v, ...base } : base);
+    });
     $app.querySelectorAll("[data-fdel]").forEach((b) => b.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
       const fid = b.dataset.fdel, img = b.dataset.fimg;
