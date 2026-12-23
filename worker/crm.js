@@ -288,6 +288,11 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/materials" && method === "GET") return office() || listMaterials(env, url);
     if (path === "/materials" && method === "POST") return office() || saveMaterial(request, env, null);
     if ((m = path.match(/^\/materials\/(\d+)$/)) && method === "PATCH") return office() || saveMaterial(request, env, +m[1]);
+    if ((m = path.match(/^\/materials\/(\d+)\/photo$/))) {
+      if (method === "GET") return office() || materialPhoto(env, +m[1]);
+      if (method === "POST") return office() || saveMaterialPhoto(request, env, +m[1]);
+      if (method === "DELETE") return office() || deleteMaterialPhoto(env, +m[1]);
+    }
     if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
     if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
     if (path === "/dispatch/lists" && method === "GET") return office() || dispatchLists(env);
@@ -1949,9 +1954,10 @@ async function listMaterials(env, url) {
   const where = [all ? "1=1" : "m.active = 1"], bind = [];
   if (q) { where.push("(m.name LIKE ? OR m.item_number LIKE ? OR m.description LIKE ?)"); bind.push(`%${q}%`, `%${q}%`, `%${q}%`); }
   const rows = await env.CRM_DB.prepare(
-    `SELECT m.id, m.name, m.item_number, m.description, m.price, m.cost, m.tax_rate_id, m.active, t.name AS tax_name, t.rate AS tax_rate
+    `SELECT m.id, m.name, m.item_number, m.description, m.price, m.cost, m.tax_rate_id, m.active, m.photo_key, t.name AS tax_name, t.rate AS tax_rate
      FROM crm_materials m LEFT JOIN crm_tax_rates t ON t.id = m.tax_rate_id WHERE ${where.join(" AND ")} ORDER BY m.active DESC, m.name LIMIT ${q ? 60 : 1000}`).bind(...bind).all();
-  return json({ materials: rows.results });
+  // photo: a short stamp that changes with each new picture (used in the picture's address), or null.
+  return json({ materials: rows.results.map(({ photo_key, ...r }) => ({ ...r, photo: photo_key ? photo_key.split("/").pop() : null })) });
 }
 
 async function saveMaterial(request, env, id) {
@@ -1986,6 +1992,41 @@ async function saveMaterial(request, env, id) {
     if (r.warning) warnings.push(r.warning);
   }
   return json({ ok: true, id, warnings });
+}
+
+const MAX_MAT_PHOTO = 12 * 1024 * 1024;
+const PHOTO_MIME = /^image\/(jpeg|png|webp|gif|heic|heif)$/i;
+
+async function saveMaterialPhoto(request, env, id) {
+  if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
+  const old = await env.CRM_DB.prepare("SELECT id, photo_key FROM crm_materials WHERE id = ?").bind(id).first();
+  if (!old) return bad("Not found.", 404);
+  let form; try { form = await request.formData(); } catch { return bad("The picture didn't come through. Try again."); }
+  const f = form.get("photo");
+  if (!f || typeof f !== "object" || !f.size) return bad("Choose a picture.");
+  if (!PHOTO_MIME.test(f.type || "")) return bad("That file isn't a picture. Use a JPG or PNG.");
+  if (f.size > MAX_MAT_PHOTO) return bad("That picture is over 12 MB.");
+  const key = `material-${id}/${Date.now()}-${randomToken().slice(0, 8)}`;
+  await env.CRM_FILES.put(key, f.stream(), { httpMetadata: { contentType: f.type } });
+  await env.CRM_DB.prepare("UPDATE crm_materials SET photo_key = ?, updated_at = datetime('now') WHERE id = ?").bind(key, id).run();
+  if (old.photo_key) await env.CRM_FILES.delete(old.photo_key).catch(() => {});
+  return json({ ok: true, photo: key.split("/").pop() });
+}
+
+async function deleteMaterialPhoto(env, id) {
+  const old = await env.CRM_DB.prepare("SELECT photo_key FROM crm_materials WHERE id = ?").bind(id).first();
+  if (!old) return bad("Not found.", 404);
+  await env.CRM_DB.prepare("UPDATE crm_materials SET photo_key = NULL, updated_at = datetime('now') WHERE id = ?").bind(id).run();
+  if (old.photo_key && env.CRM_FILES) await env.CRM_FILES.delete(old.photo_key).catch(() => {});
+  return json({ ok: true });
+}
+
+async function materialPhoto(env, id) {
+  const m = await env.CRM_DB.prepare("SELECT photo_key FROM crm_materials WHERE id = ?").bind(id).first();
+  const obj = m && m.photo_key && env.CRM_FILES ? await env.CRM_FILES.get(m.photo_key) : null;
+  if (!obj) return bad("No picture.", 404);
+  const type = (obj.httpMetadata && obj.httpMetadata.contentType) || "image/jpeg";
+  return new Response(obj.body, { headers: { "Content-Type": type, "X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=604800" } });
 }
 
 /* quote / invoice document */

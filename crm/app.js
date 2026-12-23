@@ -2287,6 +2287,7 @@
     return `<div class="mini" style="margin-top:10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><b>QuickBooks:</b> <span>${st}</span>
       ${t.total > 0 ? `<button class="btn small ghost" data-qbo>${q.invoice_id && !q.stale && !q.error ? "Send again" : "Send to QuickBooks"}</button>` : ""}</div>`;
   }
+  const matPic = (m, cls = "matpic") => (m.photo ? `<img class="${cls}" src="/api/crm/materials/${m.id}/photo?v=${encodeURIComponent(m.photo)}" alt="" loading="lazy">` : "");
   function itemSheet(j, item, done) {
     const it = item || { qty: 1 };
     sheet(item ? "Edit line" : "Add a line", `
@@ -2306,7 +2307,7 @@
           clearTimeout(t); if (q.value.trim().length < 2) { res.innerHTML = ""; return; }
           t = setTimeout(async () => {
             const d = await api(`/materials?q=${encodeURIComponent(q.value.trim())}`);
-            res.innerHTML = d.materials.slice(0, 8).map((m) => `<button type="button" class="chip" data-m="${m.id}" style="margin:0 6px 6px 0">${esc(m.name)} · ${money(m.price)}</button>`).join("") || `<span class="mini">No match — type it below.</span>`;
+            res.innerHTML = d.materials.slice(0, 8).map((m) => `<button type="button" class="chip" data-m="${m.id}" style="margin:0 6px 6px 0">${matPic(m, "matpic sm")}${esc(m.name)} · ${money(m.price)}</button>`).join("") || `<span class="mini">No match — type it below.</span>`;
             res.querySelectorAll("[data-m]").forEach((b) => b.addEventListener("click", () => {
               const m = d.materials.find((x) => x.id === +b.dataset.m);
               form.querySelector("[name=material_id]").value = m.id; form.querySelector("[name=name]").value = m.name;
@@ -2595,15 +2596,19 @@
     let rows = [];
     const load = async (q = "") => {
       rows = (await api(`/materials?all=1${q ? "&q=" + encodeURIComponent(q) : ""}`)).materials;
-      document.getElementById("list").innerHTML = rows.length ? `<table class="t"><tr><th>Name</th><th>Item #</th><th class="n">Price</th><th class="n">Cost</th><th>Tax</th></tr>
-        ${rows.map((m) => `<tr class="click" data-m="${m.id}" style="${m.active ? "" : "opacity:.5"}"><td><b>${esc(m.name)}</b>${m.description ? `<div class="mini">${esc(m.description.slice(0, 90))}</div>` : ""}</td>
+      document.getElementById("list").innerHTML = rows.length ? `<table class="t mats"><tr><th></th><th>Name</th><th>Item #</th><th class="n">Price</th><th class="n">Cost</th><th>Tax</th></tr>
+        ${rows.map((m) => `<tr class="click" data-m="${m.id}" style="${m.active ? "" : "opacity:.5"}"><td class="pic">${matPic(m) || `<span class="matpic none">${I.cam || I.plus}</span>`}</td><td><b>${esc(m.name)}</b>${m.description ? `<div class="mini">${esc(m.description.slice(0, 90))}</div>` : ""}</td>
           <td class="mini">${esc(m.item_number || "")}</td><td class="n">${money(m.price)}</td><td class="n mini">${m.cost !== null ? money(m.cost) : ""}</td><td class="mini">${m.tax_rate !== null && m.tax_rate !== undefined ? esc(m.tax_rate) + "%" : "—"}</td></tr>`).join("")}</table>`
         : `<div class="empty">No materials yet.</div>`;
       document.querySelectorAll("[data-m]").forEach((r) => r.addEventListener("click", () => edit(rows.find((x) => x.id === +r.dataset.m))));
     };
     const edit = (m) => {
       m = m || { active: 1 };
+      let photo = null, dropPhoto = false, purl = "";
       sheet(m.id ? "Edit material" : "Add material", `
+        <label class="f">Picture</label><div class="matedit"><span data-pic></span>
+          <label class="btn ghost small">Choose picture<input type="file" accept="image/*" data-photo hidden></label>
+          <button type="button" class="btn ghost small" data-nophoto>Remove</button></div>
         <label class="f">Name</label><input class="i" name="name" value="${esc(m.name || "")}" required>
         <div class="grid2"><div><label class="f">Item #</label><input class="i" name="item_number" value="${esc(m.item_number || "")}"></div>
           <div><label class="f">Tax</label><select class="i" name="tax_rate_id">${opts(S.meta.tax_rates.filter((t) => t.active || t.id === m.tax_rate_id).map((t) => ({ id: t.id, name: `${t.name} (${t.rate}%)` })), m.tax_rate_id || "", "No tax")}</select></div></div>
@@ -2611,9 +2616,25 @@
           <div><label class="f">Cost</label><input class="i" name="cost" inputmode="decimal" value="${esc(m.cost ?? "")}"></div></div>
         <label class="f">Description</label><textarea class="i" name="description">${esc(m.description || "")}</textarea>
         <label class="check"><input type="checkbox" name="active" ${m.active ? "checked" : ""}> Active</label>`, {
+        onOpen: (form) => {
+          const box = form.querySelector("[data-pic]"), rm = form.querySelector("[data-nophoto]"), inp = form.querySelector("[data-photo]");
+          const show = () => {
+            const has = photo || (m.photo && !dropPhoto);
+            box.innerHTML = photo ? `<img class="matpic lg" src="${purl}" alt="">` : has ? `<a href="/api/crm/materials/${m.id}/photo?v=${encodeURIComponent(m.photo)}" target="_blank" rel="noopener">${matPic(m, "matpic lg")}</a>` : `<span class="mini">No picture yet</span>`;
+            rm.hidden = !has;
+          };
+          inp.addEventListener("change", async () => {
+            const f = inp.files[0]; if (!f) return;
+            photo = await shrinkPhoto(f); if (purl) URL.revokeObjectURL(purl); purl = URL.createObjectURL(photo); dropPhoto = false; inp.value = ""; show();
+          });
+          rm.addEventListener("click", () => { photo = null; dropPhoto = true; show(); });
+          show();
+        },
         submit: async (f) => {
           const body = { ...f, active: !!f.active, tax_rate_id: f.tax_rate_id || null };
-          if (m.id) await api(`/materials/${m.id}`, { method: "PATCH", body }); else await api("/materials", { method: "POST", body });
+          if (m.id) await api(`/materials/${m.id}`, { method: "PATCH", body }); else m.id = (await api("/materials", { method: "POST", body })).id;
+          if (photo) { const fd = new FormData(); fd.append("photo", photo, "photo.jpg"); await api(`/materials/${m.id}/photo`, { method: "POST", raw: fd }); }
+          else if (dropPhoto && m.photo) await api(`/materials/${m.id}/photo`, { method: "DELETE" });
           load(document.getElementById("q").value.trim());
         },
       });

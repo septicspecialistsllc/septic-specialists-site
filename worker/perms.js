@@ -62,14 +62,14 @@ export function crmPermFor(path, method) {
   if (P(/^\/receipts\/\d+\/void$/, "POST") || P(/^\/jobs\/\d+\/sand$/, "PUT")) return "schedule";
   if (P(/^\/invoicing$/, "GET") || P(/^\/jobs\/\d+\/items$/, "POST") || (P(/^\/items\/\d+$/) && (method === "PATCH" || method === "DELETE"))) return "billing";
   if (P(/^\/jobs\/\d+\/(doc|doc\.pdf)$/, "GET") || P(/^\/jobs\/\d+\/(send|send\/draft|send-text)$/, "POST") || P(/^\/jobs\/\d+\/deposit$/, "PUT") || P(/^\/doc-preview$/, "POST")) return "billing";
-  if (P(/^\/materials$/, "GET")) return "billing";
+  if (P(/^\/materials(\/\d+\/photo)?$/, "GET")) return "billing";
   if (P(/^\/jobs\/\d+\/(payments|paylink|qbo)$/, "POST") || P(/^\/payments\/\d+$/, "DELETE")) return "payments";
   if (P(/^\/collections$/, "GET") || P(/^\/collections\/bulk$/, "PATCH") || P(/^\/customers\/\d+\/collect(\/now)?$/)) return "payments";
   if (P(/^\/customers$/, "GET") || P(/^\/customers\/\d+$/, "GET") || P(/^\/notifications(\/seen)?$/)) return "jobs_all";
   if (P(/^\/customers$/, "POST") || P(/^\/customers\/\d+$/, "PATCH")) return "jobs_edit";
   if (P(/^\/stats\/team$/, "GET") || P(/^\/stats\/staff\/\d+$/, "GET")) return "team";
   if (P(/^\/stats\/work-types$/, "PUT") || P(/^\/suppliers(\/\d+)?$/) && method !== "GET" || P(/^\/receipt-options$/, "PUT")) return "settings";
-  if (P(/^\/forms$/, "POST") || P(/^\/forms\/\d+$/, "PATCH") || P(/^\/materials(\/\d+)?$/) && method !== "GET" || P(/^\/settings$/, "PATCH") || P(/^\/import\/status$/, "GET")) return "settings";
+  if (P(/^\/forms$/, "POST") || P(/^\/forms\/\d+$/, "PATCH") || P(/^\/materials(\/\d+(\/photo)?)?$/) && method !== "GET" || P(/^\/settings$/, "PATCH") || P(/^\/import\/status$/, "GET")) return "settings";
   return null;
 }
 
