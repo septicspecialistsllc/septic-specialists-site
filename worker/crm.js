@@ -551,6 +551,11 @@ async function getJob(env, user, id) {
       ).bind(job.sm8_uuid || "-", String(job.job_no || "-")).first();
     }
     if (permit) permit.inspections = (await env.DB.prepare("SELECT kind, status, scheduled_date, result_date FROM inspections WHERE permit_id = ? ORDER BY id DESC LIMIT 6").bind(permit.id).all()).results;
+    // Quick links at the top of the job: the newest permit document, site plan and as-built.
+    if (permit) permit.top_docs = (await env.DB.prepare(`SELECT d.id, d.name, d.category, d.external_url FROM documents d
+        WHERE d.permit_id = ? AND d.category IN ('permit','application','asbuilt')
+          AND d.id = (SELECT MAX(x.id) FROM documents x WHERE x.permit_id = d.permit_id AND x.category = d.category)
+        ORDER BY CASE d.category WHEN 'permit' THEN 0 WHEN 'application' THEN 1 ELSE 2 END`).bind(permit.id).all()).results;
   } catch (e) { console.log("crm permit lookup", String(e)); }
 
   // Inventory: material lists and pulls for this job.
