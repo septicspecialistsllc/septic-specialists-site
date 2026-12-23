@@ -2268,7 +2268,7 @@
     return `<div class="card inv"><h3>Estimate & invoice ${state}<span class="act" style="display:flex;gap:6px">${bill ? `<button class="btn small ghost" data-item-add>${I.plus} Line</button>` : ""}</span></h3>${appr}
       ${b.items.length ? `<table class="t lines"><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr>
         ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}${bill ? lineMargin(i, b) : ""}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
-        : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>`}
+        : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>${bill ? `<div class="tplrow"><button type="button" class="btn small primary" data-fromtpl>${I.file} Add from template</button><button type="button" class="btn small ghost" data-item-add>${I.plus} Add a line</button></div>` : ""}`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
         <tr class="dep" ${!bill && !t.deposit ? "hidden" : ""}><td>${bill ? `<label class="depsw" title="Ask the customer for a deposit when they approve"><input type="checkbox" data-depsw ${t.deposit ? "checked" : ""}><span>Deposit</span></label>` : "Deposit"}
@@ -2285,6 +2285,7 @@
         <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>` : ""}
         ${pay && S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>${t.deposit_due >= 0.5 ? "Take deposit" : "Card / bank payment"}</button>` : ""}
         ${pay ? `<button class="btn small ghost" data-pay-add>Record payment</button>` : ""}
+        ${bill && b.items.some((i) => i.kind !== "labor") ? `<button type="button" class="btn small ghost" data-savetpl>Save as template</button>` : ""}
         ${bill ? `<a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>` : ""}
       </div>${qboOn() && j.status !== "Quote" ? qboLine(b.qbo, t) : ""}</div>`;
@@ -2369,6 +2370,89 @@
         toast(`Saved · new total ${money(r.totals.total)}`); reload();
       },
     });
+  }
+  /* ---------- estimate templates ---------- */
+  const crewText = (l) => (l || []).map((x) => `${x.crew} man crew, ${x.days} day${x.days === 1 ? "" : "s"}`).join(" · ");
+  function saveTemplateSheet(j) {
+    let taken = false;
+    sheet("Save as template", `<p class="mini" style="margin-top:0">Saves these lines, prices and crew days so you can start another estimate from them. This job doesn't change.</p>
+      <label class="f" for="tn">Template name</label><input class="i" id="tn" name="name" placeholder="e.g. 1060 septic with mound">
+      <label class="check hidden" data-rep><input type="checkbox" name="replace"> Replace the one with this name</label>`, {
+      submitLabel: "Save template",
+      submit: async (f, form) => {
+        try { await api(`/jobs/${j.id}/save-template`, { method: "POST", body: { name: f.name, replace: taken && !!f.replace } }); toast("Template saved"); }
+        catch (e) { if (/already a template/.test(e.message)) { taken = true; form.querySelector("[data-rep]").classList.remove("hidden"); } throw e; }
+      },
+    });
+  }
+  function templateSheet(j, b, reload) {
+    let pick = null, list = null, added = false;
+    const s = sheet("Add from template", `<div data-tl>${loading()}</div>`, {
+      wide: true, submitLabel: "Add lines",
+      onOpen: async (form) => {
+        const box = form.querySelector("[data-tl]"), foot = form.querySelector(".foot"), h = form.querySelector(".sh h2");
+        const showList = () => {
+          pick = null; foot.classList.add("hidden"); h.textContent = "Add from template";
+          box.innerHTML = `${list.map((t) => `<div class="tplitem"><button type="button" class="pick" data-t="${t.id}"><b>${esc(t.name)}</b><small>${t.lines.length} line${t.lines.length === 1 ? "" : "s"} · ${money(t.lines.reduce((x, l) => x + l.qty * (l.price || 0), 0))}${t.source ? " · from " + esc(t.source.replace(/^Job/, "job")) : ""}</small></button><button type="button" class="iconbtn" data-del="${t.id}" aria-label="Delete ${esc(t.name)}">${I.trash}</button></div>`).join("") || `<div class="none">No templates yet. Open an estimate you like and tap Save as template.</div>`}
+            <label class="f" for="cpj">Or copy the lines from a past job</label><div class="lookrow"><input class="i" id="cpj" data-cp inputmode="numeric" placeholder="Job #"><button type="button" class="btn small ghost" data-cpgo>Get lines</button></div><div data-cpmsg></div>`;
+          box.querySelectorAll("[data-t]").forEach((e) => e.addEventListener("click", () => showLines(list.find((t) => t.id === +e.dataset.t))));
+          box.querySelectorAll("[data-del]").forEach((e) => e.addEventListener("click", async () => {
+            const t = list.find((x) => x.id === +e.dataset.del); if (!confirm(`Delete the template "${t.name}"? Estimates made from it don't change.`)) return;
+            try { await api(`/estimate-templates/${t.id}`, { method: "DELETE" }); list = list.filter((x) => x !== t); showList(); } catch (err) { toast(err.message); }
+          }));
+          const cp = box.querySelector("[data-cp]"), go = async () => {
+            const no = cp.value.replace(/\D/g, ""), msg = box.querySelector("[data-cpmsg]"); if (!no) return cp.focus();
+            msg.innerHTML = `<div class="mini">Looking…</div>`;
+            try {
+              showLines(await api(`/estimate-templates/job/${no}`));
+            } catch (err) { msg.innerHTML = `<div class="err">${esc(err.message)}</div>`; }
+          };
+          box.querySelector("[data-cpgo]").addEventListener("click", go);
+          cp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
+        };
+        const showLines = (t) => {
+          pick = { ...t, lines: t.lines.map((l) => ({ ...l, on: true })) }; foot.classList.remove("hidden"); h.textContent = t.name;
+          const crew = crewText(t.labor), rates = S.meta.crew_rates || {}, okRates = (t.labor || []).every((l) => rates[l.crew] > 0);
+          pick.useCrew = !!crew && okRates;
+          box.innerHTML = `<button type="button" class="linkbtn" data-back>‹ All templates</button>
+            ${pick.lines.map((l, i) => `<div class="psline"><label class="check"><input type="checkbox" data-on="${i}" checked><span>${esc(l.name.slice(0, 140))}</span></label>
+              <div class="psnum"><label>Qty<input class="i" inputmode="decimal" data-q="${i}" value="${esc(l.qty)}"></label><label>Price each<input class="i" inputmode="decimal" data-p="${i}" value="${esc(l.price ?? "")}" placeholder="Enter price"></label></div></div>`).join("")}
+            ${crew ? `<label class="check" style="margin-top:8px"><input type="checkbox" data-crew ${okRates ? "checked" : "disabled"}> Crew labor: ${esc(crew)}${okRates ? "" : " (set your crew costs first)"}</label>` : ""}
+            <div class="pstotal"><span>Total before labor</span><b data-tt></b></div>
+            ${b.pricing && b.pricing.target !== null ? `<div class="mini">This job is set to ${mPct(b.pricing.target)} margin, so lines with a cost get priced from that unless you change the price here.</div>` : ""}`;
+          const tot = () => (box.querySelector("[data-tt]").textContent = money(pick.lines.filter((l) => l.on).reduce((x, l) => x + (l.qty || 0) * (l.price || 0), 0)));
+          box.querySelector("[data-back]").addEventListener("click", () => (added ? toast("Some lines are already on the estimate. Finish adding the rest, or close this.") : showList()));
+          box.querySelectorAll("[data-on]").forEach((e) => e.addEventListener("change", () => { pick.lines[+e.dataset.on].on = e.checked; e.closest(".psline").classList.toggle("off", !e.checked); tot(); }));
+          box.querySelectorAll("[data-q]").forEach((e) => e.addEventListener("input", () => { pick.lines[+e.dataset.q].qty = numIn(e.value); tot(); }));
+          box.querySelectorAll("[data-p]").forEach((e) => e.addEventListener("input", () => { const l = pick.lines[+e.dataset.p]; l.price = numIn(e.value); l.price_mode = "manual"; tot(); }));
+          const cr = box.querySelector("[data-crew]"); if (cr) cr.addEventListener("change", () => (pick.useCrew = cr.checked));
+          tot(); form.querySelector(".body").scrollTop = 0;
+        };
+        foot.classList.add("hidden");
+        try { list = (await api("/estimate-templates")).templates; showList(); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
+      },
+      submit: async (f, form) => {
+        const L = pick.lines.filter((l) => l.on), btn = form.querySelector("button[type=submit]");
+        if (!L.length) throw new Error("Tick at least one line.");
+        const no = L.find((l) => !(l.qty > 0) || l.price === null || l.price === undefined); if (no) throw new Error(`Enter a quantity and price for "${no.name.slice(0, 60)}", or untick it.`);
+        try {
+          for (const [i, l] of L.entries()) if (!l.saved) {
+            btn.textContent = `Adding ${i + 1} of ${L.length}…`;
+            const own = l.price_mode === "margin" && l.cost > 0;
+            await api(`/jobs/${j.id}/items`, { method: "POST", body: { material_id: l.material_id || null, name: l.name, qty: l.qty, price: l.price, cost: l.cost ?? null, no_cost: !!l.no_cost, tax_rate_id: l.tax_rate_id || null, price_mode: own ? "margin" : l.price_mode === "manual" ? "manual" : "job", margin: own ? l.margin : null } });
+            l.saved = true; added = true;
+          }
+          if (pick.useCrew) {
+            const r = S.meta.crew_rates || {}, body = { labor: pick.labor.map((x) => ({ crew: x.crew, days: x.days, rate: r[x.crew] })), labor_mode: pick.labor_mode };
+            if (b.pricing && b.pricing.target === null && pick.target !== null && pick.target !== undefined) body.target = pick.target;
+            await api(`/jobs/${j.id}/pricing`, { method: "PUT", body });
+          }
+        } catch (e) { throw new Error(added ? `${e.message} The lines added so far are kept. Tap Add lines to finish the rest.` : e.message); }
+        finally { btn.textContent = "Add lines"; if (added) setTimeout(reload, 0); }
+        toast(`${L.length} line${L.length === 1 ? "" : "s"} added`);
+      },
+    });
+    return s;
   }
   function crewRatesSheet() {
     const r = S.meta.crew_rates || {};
@@ -2463,7 +2547,9 @@
   function wireInvoice(j, d, reload) {
     const b = d.billing;
     const card = $app.querySelector(".card.inv"); if (!card) return;
-    { const ia = card.querySelector("[data-item-add]"); if (ia) ia.addEventListener("click", () => itemSheet(j, null, reload, b.pricing)); }
+    card.querySelectorAll("[data-item-add]").forEach((ia) => ia.addEventListener("click", () => itemSheet(j, null, reload, b.pricing)));
+    { const ft = card.querySelector("[data-fromtpl]"); if (ft) ft.addEventListener("click", () => templateSheet(j, b, reload)); }
+    { const st = card.querySelector("[data-savetpl]"); if (st) st.addEventListener("click", () => saveTemplateSheet(j)); }
     { const mb = card.querySelector("[data-margin]"); if (mb) mb.addEventListener("click", () => pricingSheet(j, b, reload)); }
     if ((S.jobCan || {}).billing !== false) card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload, b.pricing)));
     card.querySelectorAll("[data-pay]").forEach((r) => r.addEventListener("click", () => {

@@ -64,7 +64,7 @@ export function crmPermFor(path, method) {
   if (P(/^\/receipts\/\d+\/void$/, "POST") || P(/^\/jobs\/\d+\/sand$/, "PUT")) return "schedule";
   if (P(/^\/invoicing$/, "GET") || P(/^\/jobs\/\d+\/items$/, "POST") || (P(/^\/items\/\d+$/) && (method === "PATCH" || method === "DELETE"))) return "billing";
   if (P(/^\/jobs\/\d+\/(doc|doc\.pdf)$/, "GET") || P(/^\/jobs\/\d+\/(send|send\/draft|send-text)$/, "POST") || P(/^\/jobs\/\d+\/deposit$/, "PUT") || P(/^\/doc-preview$/, "POST")) return "billing";
-  if (P(/^\/jobs\/\d+\/pricing$/, "PUT")) return "billing";
+  if (P(/^\/jobs\/\d+\/pricing$/, "PUT") || P(/^\/jobs\/\d+\/save-template$/, "POST") || P(/^\/estimate-templates(\/(job\/)?\d+)?$/)) return "billing";
   if (P(/^\/crew-rates$/, "PUT")) return "settings";
   if (P(/^\/materials(\/\d+\/photo)?$/, "GET")) return "billing";
   if (P(/^\/jobs\/\d+\/(payments|paylink|qbo)$/, "POST") || P(/^\/payments\/\d+$/, "DELETE")) return "payments";

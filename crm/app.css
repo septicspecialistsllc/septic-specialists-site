@@ -710,3 +710,4 @@ table.mats td.pic{width:52px;padding-right:4px}
 .grid3{display:grid;grid-template-columns:1fr 1fr 1.2fr;gap:0 10px}
 .check input[type=radio]{border-radius:50%}
 .pstarget{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 4px}.pstarget .i{width:92px}.psm{padding-left:30px;margin-top:6px;font-size:.82rem;color:var(--muted)}
+.tplrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.tplitem{display:flex;gap:6px;align-items:center;margin-bottom:6px}.tplitem .pick{margin:0;flex:1}
