@@ -677,3 +677,4 @@ body.kbd .jobbar,body:has(.scrim) .jobbar,body:has(.cam) .jobbar{display:none}
 .matpic.lg{width:110px;height:110px}
 table.mats td.pic{width:52px;padding-right:4px}
 .matedit{display:flex;align-items:center;gap:10px;flex-wrap:wrap}.matedit [hidden]{display:none}
+@media (max-width:600px){table.mats th:last-child,table.mats td:last-child{display:none}}
