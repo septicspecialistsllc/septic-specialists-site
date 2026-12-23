@@ -11,6 +11,7 @@
     truck: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"><path d="M2 6h11v10H2zM13 9h4l4 4v3h-8z"/><circle cx="6" cy="17.5" r="1.8"/><circle cx="17" cy="17.5" r="1.8"/></svg>',
     staff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2.5"/><path d="M5 17a4 4 0 0 1 8 0M15 9h3M15 13h3"/></svg>',
     fleet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h11v-5H8l-2 3H3zM14 13l3-7 4 4-2 2"/><circle cx="6" cy="19.5" r="1.5"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
+    helper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 1 5-3.9l-2.6 2.6 1.9 1.9 2.6-2.6a4 4 0 0 1-5.2 4.8L8.500 17a2.100 2.100 0 0 1-3-3l7.700-7.700"/><path d="M4 4h5M4 8h3"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -71,6 +72,12 @@
         : stats(stat(c.linked ? `${c.done_today || 0}/${c.my_today || 0}` : c.my_today, "Done today"), stat(c.week_ahead, "Next 7 days"), c.week ? stat(c.week.jobs, "Jobs this week") : "", c.week && c.week.loads ? stat(c.week.loads, "Loads this week") : c.week && c.week.pumpouts ? stat(c.week.pumpouts, "Pump-outs this week") : "")}
       ${!office && c.activity && c.activity.length ? `<div class="myact"><div class="h">Recent activity</div>${c.activity.slice(0, 4).map((a) => `<div>${esc(a.text.length > 70 ? a.text.slice(0, 70) + "…" : a.text)}<small>${esc(new Date(a.at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }))} ${hm(a.at)}</small></div>`).join("")}</div>` : ""}
       <a class="open" href="/crm/">${office ? "Open CRM" : "Open my day"} <span>›</span></a></div>`);
+    if (d.apps.helper) {
+      const nj = !office && c.next ? c.next.job_id : null;
+      tiles.push(`<div class="tile helper"><a class="hd" href="/helper/"><div class="ico">${I.helper}</div><div><h2>Field Helper</h2><div class="d">Stuck on a job? Show it a photo or video, or just talk. It helps you find the problem.</div></div></a>
+      ${nj ? `<div class="quick"><a href="/helper/?job=${nj}">Help with job #${esc(c.next.job_no)}</a></div>` : ""}
+      <a class="open" href="/helper/">Get help with a problem <span>›</span></a></div>`);
+    }
     if (d.apps.permits) tiles.push(`<div class="tile permits"><a class="hd" href="/permits/"><div class="ico">${I.permits}</div><div><h2>Permits</h2><div class="d">${office ? "Permits, inspections, PPI and finals" : "Inspections requested from you"}</div></div></a>
       ${office ? `<div class="quick"><a href="/permits/#/">All permits</a><a href="/permits/#/inspections">Inspections</a></div>` : ""}
       ${office ? stats(stat(p.open, "Open permits"), stat(p.requested, "Insp. requested", "warn"), stat(p.waiting_final, "Waiting final")) : stats(stat(p.requested, "Requested", "warn"), stat(p.scheduled, "Scheduled"))}

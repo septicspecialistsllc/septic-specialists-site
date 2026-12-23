@@ -28,6 +28,8 @@
     // CRM job files and photos.
     { "binding": "CRM_FILES", "bucket_name": "crm-files" }
   ],
+  // Voice for the Field Helper (/helper): speech to text and reading answers aloud (Workers AI, no key needed).
+  "ai": { "binding": "AI" },
   // keep variables set in the Cloudflare dashboard when deploying
   "keep_vars": true
 }

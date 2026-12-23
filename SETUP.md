@@ -333,3 +333,14 @@ Agent and "submitted by" (default **Aqua Breeze Plumbing and AC**, 904-999-0087,
 In **Forms**, a new "Permit application" group of blanks is available (owner of record, owner address, parcel ID, legal, S-T-R, lot size, agent, submitted by, title, date). Forms set up before this keep their old choices — open the form under More → Forms and switch the applicant/owner blanks to *Applicant / owner of record*. When a job has a site plan, filling a permit form offers **Add the site plan as the last page**.
 
 Data sources are public and need no keys. Not a survey: lot lines are approximate and the yearly tax roll may lag a recent sale.
+
+## Field Helper (/helper)
+
+Photo, video and voice troubleshooting for the installation and service crews. A **Field Helper** tile on the portal, and **Field Helper** in a job's actions in the CRM (opens with that job attached). Code: `worker/helper.js` (`/api/helper/*`) and the `helper/` folder. The `helper_*` tables are created in the logins database on first use; pictures go in `crm-files` under `helper/`.
+
+- **Pictures and answers:** Claude, using the existing `ANTHROPIC_API_KEY`, with web search for manuals and rules (same switch as the office assistant: `ASSISTANT_WEB = "0"` turns it off).
+- **Video:** the phone takes 4 to 12 still frames from it, plus any spoken words. Claude can't see motion or hear a pump.
+- **Voice:** Cloudflare Workers AI through the `AI` binding in `wrangler.jsonc` (no key). Workers AI has a free daily allowance shared by the account; past it, answers are read by the phone's own voice, and people can use the mic on the phone's keyboard.
+- **Access:** on for every team login except inspectors. Turn it off for a person in Staff → Access. A person can only attach jobs they can see in the CRM. Customer names, phone numbers and prices aren't given to the helper.
+- **Limit:** 60 questions a day per person; set `HELPER_DAILY_LIMIT` to change it.
+- **Phone app:** needs microphone permission, which means a new build (`mobile/`).

@@ -420,7 +420,7 @@ async function hub(env, user) {
   const office = isOffice(user), inspector = user.role === "inspector", crew = !office && !inspector && canUse(user);
   const today = nyNowString().slice(0, 10);
   const out = { user: { name: user.name, role: user.role }, today, perms: user.perms,
-    apps: { crm: office || crew, permits: office || inspector, inventory: office || user.role === "crew", driver: office || crew } };
+    apps: { crm: office || crew, permits: office || inspector, inventory: office || user.role === "crew", driver: office || crew, helper: office || crew } };
   const safe = async (fn) => { try { return await fn(); } catch (e) { console.log("hub", String(e)); return null; } };
   if (office) {
     out.crm = await safe(async () => {
