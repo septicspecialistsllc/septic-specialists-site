@@ -319,6 +319,7 @@ export async function handleCrm(request, env, ctx) {
 
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "DELETE") return deleteFile(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/permit-doc\/(\d+)$/)) && method === "GET") return jobPermitDoc(env, user, +m[1], +m[2], url);
     if ((m = path.match(/^\/jobs\/(\d+)\/checkin-now$/)) && method === "POST") return checkInNow(env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/work-done$/)) && method === "PUT") return saveWorkDone(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/work-done\/draft$/)) && method === "POST") return draftWorkDone(request, env, user, +m[1]);
@@ -588,7 +589,10 @@ async function getJob(env, user, id) {
     work_items = (await q("SELECT name, qty FROM crm_job_items WHERE job_id = ? AND active = 1 ORDER BY sort, id", id))
       .filter((it) => !/\b(agreements?|contracts?|permits?|deposits?|discount|surcharge|fees?|tax|warranty|financ\w*)\b/i.test(it.name))
       .map((it) => ({ name: it.name, qty: Number(it.qty) || 1 }));
-    if (!isOffice(user)) permit = null;
+    // Field crew: only the permit number and the permit / site plan / as-built documents (no status, fees or inspections).
+    if (!isOffice(user)) permit = permit && permit.top_docs && permit.top_docs.length
+      ? { id: permit.id, permit_no: permit.permit_no, crew: true, top_docs: permit.top_docs.map((x) => ({ id: x.id, name: x.name, category: x.category, external_url: x.external_url, url: `/api/crm/jobs/${id}/permit-doc/${x.id}` })) }
+      : null;
     for (const k of ["quote_date", "work_order_date", "repeat", "repeat_next", "repeat_parent", "approved_at", "approved_name", "approved_total", "approved_ip", "approved_sig_key", "deposit_type", "deposit_value", "cust_no_deposit"]) delete job[k];
   }
   const diary = await buildDiary(env, job, { notes, files: field ? files : files, visits, office: isOffice(user), field });
@@ -1223,6 +1227,23 @@ async function deleteVisit(env, user, id, url) {
   const warnings = [];
   for (const r of rows) await removeVisitRow(env, user, r, warnings);
   return json({ ok: true, warnings });
+}
+
+// The crew's way to open the permit, site plan or as-built from a job they're on (they can't open Permit Progress).
+async function jobPermitDoc(env, user, jobId, docId, url) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const job = await env.CRM_DB.prepare("SELECT id, job_no, sm8_uuid, permit_id FROM crm_jobs WHERE id = ?").bind(jobId).first();
+  const doc = await env.DB.prepare("SELECT * FROM documents WHERE id = ? AND category IN ('permit','application','asbuilt')").bind(docId).first();
+  if (!job || !doc) return bad("Not found", 404);
+  const p = await env.DB.prepare("SELECT id, sm8_job_uuid, job_no FROM permits WHERE id = ?").bind(doc.permit_id).first();
+  const linked = p && (job.permit_id > 0 ? job.permit_id === p.id
+    : job.permit_id !== 0 && ((p.sm8_job_uuid && p.sm8_job_uuid === job.sm8_uuid) || (p.job_no && String(p.job_no).replace("#", "").trim() === String(job.job_no))));
+  if (!linked) return bad("That document isn't on this job's permit.", 403);
+  if (!doc.r2_key) return doc.external_url ? Response.redirect(doc.external_url, 302) : bad("Not found", 404);
+  const obj = env.DOCS && (await env.DOCS.get(doc.r2_key));
+  if (!obj) return bad("File is missing from storage.", 404);
+  const mime = doc.mime || "application/octet-stream", inline = /^(application\/pdf|image\/)/i.test(mime) && url.searchParams.get("dl") !== "1";
+  return new Response(obj.body, { headers: { "Content-Type": mime, "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(doc.name)}`, "Cache-Control": "private, max-age=300" } });
 }
 
 // Crew back on a job with no open booking of their own (second trip, call-back): book them now for 2 hours and check them in.

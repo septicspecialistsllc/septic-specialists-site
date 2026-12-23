@@ -408,7 +408,7 @@
         ${edit ? `<button class="iconbtn" data-contact="${c.id}" aria-label="Edit">${I.edit}</button>` : ""}</div>`).join("") : `<div class="none">No contacts.</div>`;
     const ab = d.asbuilt, abLine = `<div class="abrow"><button type="button" class="btn small ${ab ? "ghost" : "primary"}" data-asbuilt>${ab ? `${I.edit} As-built site plan` : `${I.plus} As-built site plan`}</button>
       <span class="mini">${ab ? `Saved ${esc(when(ab.at))}${ab.by ? " by " + esc(ab.by) : ""}` : "Draw what was really installed (after the install)."}</span></div>`;
-    const permitCard = d.permit
+    const permitCard = d.permit && !d.permit.crew
       ? `<div class="card linkcard${edit ? " click" : ""}" ${edit ? "data-permit-open" : ""}><h3>Permit<span class="act" style="display:flex;gap:6px"><button class="btn small ghost" data-asbuilt>As-built</button>${edit ? `<button class="btn small ghost" data-permit-open>${I.edit} Open</button>` : ""}</span></h3>
           <dl class="kv"><dt>Permit #</dt><dd>${esc(d.permit.permit_no || "—")}</dd><dt>Status</dt><dd>${esc(d.permit.status || "—")}</dd>
           <dt>Inspection</dt><dd>${esc(d.permit.inspection_stage || "—")}</dd><dt>System</dt><dd>${esc(d.permit.system_type || "—")}${d.permit.county ? ` · ${esc(d.permit.county)}` : ""}</dd></dl>
@@ -438,9 +438,10 @@
       <div class="jh"><h1>#${esc(j.job_no ?? "")} ${esc(j.customer || "No customer")}<small>${j.site_address ? `<a href="${mapLink(j.site_address)}" target="_blank" rel="noopener" class="navaddr" data-navaddr title="Navigate here">${I.pin}${esc(j.site_address)}</a>` : "No address"}${cat ? ` · <i class="catdot" style="background:${esc(cat.color || "#8DC63F")}"></i>${esc(cat.name)}` : ""}</small></h1>
         ${edit ? `<button class="btn ghost" data-edit>${I.edit} Edit</button>` : ""}${sched ? `<button class="btn primary" data-book>${I.plus} Schedule</button>` : ""}</div>
       ${d.permit ? `<div class="ptop">${(() => {
-          const docs = d.permit.top_docs || [], url = (x) => (x.external_url ? esc(x.external_url) : `/api/permits/doc/${x.id}`);
+          const docs = d.permit.top_docs || [], url = (x) => (x.url ? esc(x.url) : x.external_url ? esc(x.external_url) : `/api/permits/doc/${x.id}`);
           const lab = { permit: `Permit${d.permit.permit_no ? " #" + esc(d.permit.permit_no) : ""}`, application: "Site plan", asbuilt: "As-built" };
           const pd = docs.find((x) => x.category === "permit");
+          if (d.permit.crew) return docs.map((x) => `<a class="pchip ${x.category === "permit" ? "main" : ""}" href="${url(x)}" target="_blank" rel="noopener" title="${esc(x.name)}">${x.category === "permit" ? "📄" : x.category === "asbuilt" ? "📐" : "🗺️"} ${lab[x.category]}</a>`).join("");
           return (pd ? "" : `<button type="button" class="pchip none" data-permit-open>📄 Permit${d.permit.permit_no ? " #" + esc(d.permit.permit_no) : ""} · no document yet</button>`)
             + docs.map((x) => `<a class="pchip ${x.category === "permit" ? "main" : ""}" href="${url(x)}" target="_blank" rel="noopener" title="${esc(x.name)}">${x.category === "permit" ? "📄" : x.category === "asbuilt" ? "📐" : "🗺️"} ${lab[x.category]}</a>`).join("")
             + `<a class="pchip ghost" href="/permits/#/p/${d.permit.id}" target="_blank" rel="noopener">All permit files ›</a>`;
