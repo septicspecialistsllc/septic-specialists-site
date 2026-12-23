@@ -1723,10 +1723,18 @@
     const bar = document.createElement("nav"); bar.className = "jobbar"; bar.setAttribute("aria-label", "Job actions");
     bar.innerHTML = picks.map((k) => `<button type="button" data-ja="${k}" title="${esc(byK[k].label)}" aria-label="${esc(byK[k].label)}"><span>${byK[k].icon}</span></button>`).join("")
       + `<button type="button" data-jamore title="More job actions" aria-label="More job actions"><span class="dots">•••</span></button>`;
-    $app.appendChild(bar); const mn = $app.querySelector("main"); if (mn) mn.classList.add("hasbar");
+    document.body.appendChild(bar); const mn = $app.querySelector("main"); if (mn) mn.classList.add("hasbar");
+    const jobHash = location.hash;
+    const gone = () => { if (location.hash !== jobHash) { bar.remove(); window.removeEventListener("hashchange", gone); } };
+    window.addEventListener("hashchange", gone);
     bar.querySelectorAll("[data-ja]").forEach((b) => b.addEventListener("click", () => byK[b.dataset.ja].run()));
     bar.querySelector("[data-jamore]").addEventListener("click", () => jobActionsSheet(j, d, reload, ctx, acts));
   }
+
+  // Hide the job bar while the phone keyboard is up (typing a note), so it doesn't ride up the screen.
+  const typing = (el) => el && (el.tagName === "TEXTAREA" || (el.tagName === "INPUT" && !/^(checkbox|radio|button|submit|file|range|color)$/i.test(el.type)) || el.isContentEditable);
+  document.addEventListener("focusin", (e) => { if (typing(e.target)) document.body.classList.add("kbd"); });
+  document.addEventListener("focusout", () => setTimeout(() => { if (!typing(document.activeElement)) document.body.classList.remove("kbd"); }, 50));
 
   function jobActionsSheet(j, d, reload, ctx, acts) {
     let picks = barPicks().filter((k) => acts.some((a) => a.k === k)), editing = false;

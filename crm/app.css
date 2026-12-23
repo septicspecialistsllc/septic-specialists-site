@@ -604,11 +604,12 @@ hr.sep{border:0;border-top:1px solid var(--line);margin:16px 0 4px}
 .citem>span{flex:1;display:flex;flex-direction:column}.citem small{color:var(--muted)}.citem.done .ct{text-decoration:line-through;color:var(--muted)}.citem .iconbtn{margin-left:auto}
 .cadd{display:flex;gap:8px;margin-top:10px}.cadd .i{flex:1}
 /* job action bar (ServiceM8-style): 4 quick buttons + ••• */
-.jobbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(18px + var(--safe-b,0px));z-index:25;display:flex;gap:4px;padding:6px 10px;background:rgba(255,255,255,.94);backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);border:1px solid var(--line);border-radius:999px;box-shadow:0 8px 28px rgba(20,40,10,.18)}
-.jobbar button{width:62px;height:52px;border:0;background:none;border-radius:999px;cursor:pointer;display:grid;place-items:center;font-size:28px;line-height:1}
+.jobbar{position:fixed;left:50%;margin-left:-180px;width:360px;bottom:calc(18px + var(--safe-b,0px));z-index:25;display:flex;justify-content:space-around;gap:4px;padding:6px 10px;background:#fff;border:1px solid var(--line);border-radius:999px;box-shadow:0 8px 28px rgba(20,40,10,.18)}
+.jobbar button{width:62px;height:52px;border:0;background:none;border-radius:999px;cursor:pointer;display:grid;place-items:center;font-size:28px;line-height:1;-webkit-tap-highlight-color:transparent}
 .jobbar button:active,.jobbar button:hover{background:#EEF4E4}.jobbar .dots{font-size:15px;letter-spacing:1px;color:#5E9E1E;border:2px solid #8DC63F;border-radius:50%;width:34px;height:34px;display:grid;place-items:center}
 main.hasbar{padding-bottom:110px}
-@media (max-width:760px){.jobbar{bottom:calc(70px + var(--safe-b,0px));width:calc(100% - 24px);justify-content:space-around;padding:4px 6px}.jobbar button{flex:1;width:auto}main.hasbar{padding-bottom:170px}}
+body.kbd .jobbar,body:has(.scrim) .jobbar,body:has(.cam) .jobbar{display:none}
+@media (max-width:760px){.jobbar{left:12px;right:12px;width:auto;margin-left:0;bottom:calc(66px + var(--safe-b,0px));padding:4px 6px}.jobbar button{flex:1;width:auto}main.hasbar{padding-bottom:170px}}
 .jagrid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px}
 .jaitem{position:relative;display:flex;align-items:center;gap:10px;padding:12px 30px 12px 12px;border:1px solid var(--line);border-radius:14px;background:#fff;cursor:pointer;text-align:left;font-weight:600;font-size:.95rem;color:inherit}
 .jaitem .ic{font-size:26px;line-height:1}.jaitem small{position:absolute;right:8px;top:6px;font-weight:600}.jaitem.on{border-color:#8DC63F;background:#F4F8EC;box-shadow:0 0 0 2px #8DC63F inset}
