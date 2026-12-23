@@ -27,6 +27,7 @@ import {
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
+import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import { handleAgents, agentNotifications } from "./agents.js";
 import { permsFor, crmPermFor, jobOfPath, PERMS } from "./perms.js";
@@ -227,6 +228,9 @@ export async function handleCrm(request, env, ctx) {
 
     if (path === "/jobs" && method === "GET") return office() || listJobs(env, url);
     if (path === "/jobs" && method === "POST") return office() || createJob(request, env, user);
+    // Upload a permit (DEP 4016): read it, then the app makes the job card and estimate from it.
+    if (path === "/permit-scan" && method === "POST") return office() || scanPermit(request, env, nyNowString().slice(0, 10));
+    if (path === "/permit-scan/estimate" && method === "POST") return office() || suggestEstimate(request, env);
     if (path === "/jobs/next-no" && method === "GET") return office() || json({ next: await nextJobNo(env) });
     if ((m = path.match(/^\/jobs\/(\d+)$/))) {
       if (method === "GET") return getJob(env, user, +m[1]);

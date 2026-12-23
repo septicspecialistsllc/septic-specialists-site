@@ -214,7 +214,7 @@
       ? `<div class="note-info" style="margin-bottom:14px"><b>Start here:</b> bring your ServiceM8 customers, jobs and schedule in. <a href="#/import">Import from ServiceM8 →</a></div>` : "";
     $app.innerHTML = shell("home", `${importNote}
       <div class="pagehead"><h1>Good ${new Date().getHours() < 12 ? "morning" : new Date().getHours() < 17 ? "afternoon" : "evening"}, ${esc(S.me.name.split(" ")[0])}</h1><div class="grow"></div>
-        <button class="btn primary" data-new>${I.plus} New job</button></div>
+        ${permitBtn()}<button class="btn primary" data-new>${I.plus} New job</button></div>
       <div class="kpis">
         <a class="kpi ${d.unscheduled_work_orders ? "warn" : ""}" href="#/dispatch"><b>${d.unscheduled_work_orders}</b><span>To schedule</span></a>
         <a class="kpi" href="#/dispatch"><b>${d.today_visits.length}</b><span>Visits today</span></a>
@@ -246,6 +246,7 @@
       </div></div>
       <button class="btn primary fab" data-new>${I.plus} New job</button>`);
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
+    $app.querySelectorAll("[data-permitup]").forEach((b) => b.addEventListener("click", () => permitScan()));
     if (window.Assistant) Assistant.mount(document.getElementById("assistant"), { api });
     if (window.Agents && can("assistant")) Agents.homeCard(document.getElementById("agentstrip"), api);
   }
@@ -308,7 +309,7 @@
     try { localStorage.setItem("crmJobsFilter", JSON.stringify(F)); } catch {}
     const chips = [["open", "Open jobs (estimate + work order)"], ["Quote", "Estimate"], ["Work Order", "Work Order"], ["Completed", "Completed"], ["Unsuccessful", "Unsuccessful"], ["", "All statuses"]];
     $app.innerHTML = shell("jobs", `<div class="pagehead"><h1>Jobs</h1><div class="search"><span>${I.search}</span><input class="i" id="q" placeholder="Job #, name, address, phone, email" value="${esc(F.q)}"></div>
-        <button class="btn primary" data-new>${I.plus} New job</button></div>
+        ${permitBtn()}<button class="btn primary" data-new>${I.plus} New job</button></div>
       ${extra.toString() ? `<div class="note-info">Showing: ${extra.get("unpaid") ? "completed, not paid" : extra.get("quote_sent") ? "quotes not sent yet" : "one customer's jobs"} · <a href="#/jobs">show all</a></div>` : ""}
       <div class="filters"><select class="i" id="fst">${opts(chips.map(([v, l]) => ({ value: v, label: l })), F.status)}</select><select class="i" id="fcat">${opts(S.meta.categories.filter((c) => c.active), F.category, "All categories")}</select>
         <select class="i" id="fq">${opts([{ id: "none", name: "Not in a queue" }, ...S.meta.queues.filter((q) => q.active)], F.queue, "Any queue")}</select>
@@ -332,6 +333,7 @@
     const save = () => { try { localStorage.setItem("crmJobsFilter", JSON.stringify(F)); } catch {} };
     [["fst", "status"], ["fcat", "category"], ["fq", "queue"], ["fb", "badge"]].forEach(([id, k]) => document.getElementById(id).addEventListener("change", (e) => { F[k] = e.target.value; save(); load(); }));
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
+    $app.querySelectorAll("[data-permitup]").forEach((b) => b.addEventListener("click", () => permitScan()));
     load();
   }
 
@@ -361,6 +363,12 @@
         }));
       }, 220);
     });
+  }
+  /* ---------- upload a permit: new job card + estimate (crm/permitscan.js) ---------- */
+  const permitBtn = () => (can("jobs_edit") ? `<button class="btn ghost" data-permitup>${I.file} Upload permit</button>` : "");
+  function permitScan(preset) {
+    window.PermitScan.open({ sheet, esc, I, money, api, apiP, S, opts, toast, can, today, pdfLibs, customerPicker, wireCustomerPicker,
+      goJob: (id) => { if (location.hash === `#/job/${id}`) route(); else location.hash = `#/job/${id}`; } }, preset);
   }
   function newJob(preset = {}) {
     const tpls = S.meta.templates || [];
@@ -412,9 +420,9 @@
       ? `<div class="card linkcard${edit ? " click" : ""}" ${edit ? "data-permit-open" : ""}><h3>Permit<span class="act" style="display:flex;gap:6px"><button class="btn small ghost" data-asbuilt>As-built</button>${edit ? `<button class="btn small ghost" data-permit-open>${I.edit} Open</button>` : ""}</span></h3>
           <dl class="kv"><dt>Permit #</dt><dd>${esc(d.permit.permit_no || "—")}</dd><dt>Status</dt><dd>${esc(d.permit.status || "—")}</dd>
           <dt>Inspection</dt><dd>${esc(d.permit.inspection_stage || "—")}</dd><dt>System</dt><dd>${esc(d.permit.system_type || "—")}${d.permit.county ? ` · ${esc(d.permit.county)}` : ""}</dd></dl>
-          ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}${abLine}</div>`
+          ${(d.permit.inspections || []).length ? `<div class="mini" style="margin-top:8px">${d.permit.inspections.map((i) => `${esc(i.kind)}: <b>${esc(i.status)}</b>${i.scheduled_date ? " " + esc(i.scheduled_date) : ""}`).join(" · ")}</div>` : ""}${edit && !(d.permit.top_docs || []).some((x) => x.category === "permit") ? `<div class="abrow"><button type="button" class="btn small ghost" data-permitjob>${I.file} Upload permit</button><span class="mini">Reads it and fills in the job.</span></div>` : ""}${abLine}</div>`
       : edit ? `<div class="card linkcard"><h3>Permit</h3><div class="none">No permit on this job yet. Start one from this job: it looks the property up in the county records and draws the site plan.</div>
-          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Start permit</button></div>${abLine}</div>`
+          <div style="display:flex;gap:8px;margin-top:10px;flex-wrap:wrap"><button class="btn small primary" data-permit-open>${I.plus} Start permit</button><button class="btn small ghost" data-permitjob>${I.file} Upload permit</button></div>${abLine}</div>`
       : `<div class="card linkcard"><h3>Site plan<button class="btn small ghost act" data-asbuilt>As-built</button></h3>${abLine}</div>`;
     const mats = d.materials || (edit ? { lists: [], pulls: [] } : null);
     const matCard = mats ? `<div class="card linkcard inv"><h3>Materials${edit ? `<button class="btn small ${mats.lists.length ? "ghost" : "primary"} act" data-mat-open>${mats.lists.length ? `${I.edit} Edit list` : `${I.plus} Add materials`}</button>` : ""}</h3>
@@ -542,6 +550,7 @@
     $app.querySelectorAll("[data-contact]").forEach((b) => b.addEventListener("click", () => contactSheet(id, d.contacts.find((c) => c.id === +b.dataset.contact), reload)));
     const cn = $app.querySelector("[data-contact-new]"); if (cn) cn.addEventListener("click", () => contactSheet(id, null, reload));
     $app.querySelectorAll("[data-permit-open]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); if (edit) permitPopup(j, d, reload); }));
+    $app.querySelectorAll("[data-permitjob]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); permitScan({ job: { id: j.id, job_no: j.job_no, customer: j.customer, lines: d.billing ? d.billing.items.length : 0 }, files: d.files }); }));
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
     wireWorkDone(j, reload);
