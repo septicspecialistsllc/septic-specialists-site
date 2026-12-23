@@ -152,7 +152,7 @@ const ITEM_SELECT = `SELECT i.*, l.name AS location_name, d.name AS distributor_
   FROM inv_items i LEFT JOIN inv_locations l ON l.id = i.location_id LEFT JOIN inv_distributors d ON d.id = i.distributor_id`;
 
 // Installers and techs never get supplier, part number, cost or order details.
-const OFFICE_ONLY = ["distributor_id", "distributor_name", "dist_part_no", "cost", "on_order", "order_qty", "low_alerted_at"];
+const OFFICE_ONLY = ["distributor_id", "distributor_name", "dist_part_no", "order_url", "cost", "on_order", "order_qty", "low_alerted_at"];
 function forUser(item, user) {
   if (!item || isOffice(user)) return item;
   for (const k of OFFICE_ONLY) delete item[k];
@@ -199,6 +199,13 @@ function itemValues(b) {
   for (const k of ["min_qty", "order_qty", "cost"]) if (k in b) v[k] = num(b[k]);
   for (const k of ["location_id", "distributor_id"]) if (k in b) v[k] = b[k] ? +b[k] || null : null;
   if ("unit" in v && !v.unit) v.unit = "each";
+  if ("order_url" in b) {
+    // Pasted from the Amazon app it can come with words around it: keep the link itself.
+    const raw = String(b.order_url || "").trim(), m = raw.match(/https?:\/\/[^\s"'<>]+/i) || (/^[\w-]+(\.[\w-]+)+(\/\S*)?$/.test(raw) ? ["https://" + raw] : null);
+    let u = null; try { u = m ? new URL(m[0]).href.slice(0, 1000) : null; } catch {}
+    if (raw && !u) v.error = "That reorder link doesn't look right. Copy the web address of the product page and paste it in.";
+    v.order_url = u;
+  }
   return v;
 }
 
@@ -210,6 +217,7 @@ async function codeOwner(env, code) {
 async function createItem(request, env, user) {
   const b = await readJson(request);
   const v = itemValues(b);
+  if (v.error) return bad(v.error);
   if (!v.name) return bad("Give the item a name.");
   const qty = num(b.qty) ?? 0;
   const code = oneLine(b.code, 200);
@@ -233,6 +241,7 @@ async function updateItem(request, env, user, id) {
   const before = await env.INV_DB.prepare("SELECT * FROM inv_items WHERE id = ?").bind(id).first();
   if (!before) return bad("Not found", 404);
   const v = itemValues(await readJson(request));
+  if (v.error) return bad(v.error);
   if ("name" in v && !v.name) return bad("Give the item a name.");
   const cols = Object.keys(v).filter((k) => (before[k] ?? null) !== (v[k] ?? null));
   if (!cols.length) return json({ ok: true });
@@ -554,7 +563,7 @@ async function cancelOrder(env, id) {
 async function exportCsv(env) {
   const rows = (await env.INV_DB.prepare(`${ITEM_SELECT} WHERE i.active = 1 ORDER BY i.name COLLATE NOCASE`).all()).results;
   const cols = [["name", "Item"], ["category", "Category"], ["qty", "On hand"], ["unit", "Unit"], ["min_qty", "Low alarm at"], ["order_qty", "Usual order"],
-    ["on_order", "On order"], ["location_name", "Location"], ["bin", "Shelf / bin"], ["distributor_name", "Distributor"], ["dist_part_no", "Part #"],
+    ["on_order", "On order"], ["location_name", "Location"], ["bin", "Shelf / bin"], ["distributor_name", "Distributor"], ["dist_part_no", "Part #"], ["order_url", "Reorder link"],
     ["cost", "Unit cost"], ["codes", "Barcodes"], ["description", "Description"]];
   const cell = (v) => { const s = String(v ?? "").replace(/\n/g, " | "); return /[",\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   const csv = [cols.map((c) => c[1]).join(","), ...rows.map((r) => cols.map(([k]) => cell(r[k])).join(","))].join("\r\n");

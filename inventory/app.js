@@ -42,6 +42,9 @@
   const photoUrl = (it) => it.photo_key ? `/api/inventory/photo/${it.id}?v=${encodeURIComponent(String(it.photo_key).split("/").pop())}` : "";
   const thumb = (it, cls = "thumb") => `<div class="${cls}">${it.photo_key ? `<img loading="lazy" src="${photoUrl(it)}" alt="">` : I.box}</div>`;
   const whereText = (it) => [it.location_name || locName(it.location_id), it.bin].filter(Boolean).join(" · ");
+  // "Order on Amazon" for anything with a reorder link.
+  const shopName = (it) => { let h = ""; try { h = new URL(it.order_url).hostname; } catch {} return /(^|\.)(amazon\.[a-z.]+|a\.co|amzn\.to)$/.test(h) ? "Amazon" : h.replace(/^www\./, "") || "the website"; };
+  const orderLink = (it, cls = "btn ghost small") => (it.order_url && /^https?:/i.test(it.order_url) ? `<a class="${cls}" href="${esc(it.order_url)}" target="_blank" rel="noopener">${I.cart} Order on ${esc(shopName(it))}</a>` : "");
   const suggested = (it) => it.order_qty ? Number(it.order_qty) : Math.max(1, Math.ceil(Number(it.min_qty || 0) * 2 - Number(it.qty)) || 1);
   const itemLink = (id) => `${location.origin}/inventory/#/item/${id}`;
   const locLink = (id) => `${location.origin}/inventory/#/loc/${id}`;
@@ -494,6 +497,7 @@
       <div class="cols"><div>
         <div class="card"><h3>Details ${isOffice() ? `<button class="btn ghost small act" data-a="edit">${I.edit} Edit</button>` : ""}</h3>
           <dl class="kv">${rows.map(([k, v]) => `<dt>${esc(k)}</dt><dd>${esc(v)}</dd>`).join("")}</dl>
+          ${isOffice() && it.order_url ? `<div style="margin-top:12px">${orderLink(it, "btn primary small")}</div>` : ""}
           ${it.description ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(it.description)}</p>` : ""}
           ${dist && isOffice() ? `<p style="margin-top:12px;font-size:.9rem;color:var(--muted)">Order from ${esc(dist.name)}${dist.email ? ` · ${esc(dist.email)}` : " (no order email saved)"}${dist.phone ? ` · <a href="tel:${esc(dist.phone)}">${esc(dist.phone)}</a>` : ""}</p>` : ""}
         </div>
@@ -590,6 +594,7 @@
         <div><label class="f">Distributor</label><select class="i" name="distributor_id">${opts(S.meta.distributors.filter((d) => d.active || d.id === it.distributor_id).map((d) => ({ value: d.id, label: d.name })), it.distributor_id, "— Pick —")}<option value="__new">+ Add a distributor…</option></select></div>
         <div><label class="f">Their part #</label><input class="i" name="dist_part_no" value="${esc(it.dist_part_no)}"></div>
       </div>
+      <label class="f">Reorder link</label><input class="i" name="order_url" inputmode="url" autocapitalize="off" autocomplete="off" value="${esc(it.order_url)}" placeholder="Paste the Amazon product link">
       <div class="grid2"><div><label class="f">Unit cost</label><input class="i" name="cost" inputmode="decimal" value="${esc(n(it.cost))}" placeholder="$"></div>
         ${isNew ? `<div><label class="f">Barcode</label><input class="i" name="code" value="${esc(code || "")}" placeholder="Optional"></div>` : ""}</div>
       <label class="f">Description / notes</label><textarea class="i" name="description" placeholder="Size, brand, what it's used for…">${esc(it.description)}</textarea>
@@ -597,7 +602,7 @@
       submitLabel: isNew ? "Add item" : "Save",
       submit: async (f) => {
         const body = {};
-        for (const k of ["name", "category", "unit", "min_qty", "order_qty", "location_id", "bin", "distributor_id", "dist_part_no", "cost", "description"]) body[k] = val(f, k);
+        for (const k of ["name", "category", "unit", "min_qty", "order_qty", "location_id", "bin", "distributor_id", "dist_part_no", "order_url", "cost", "description"]) body[k] = val(f, k);
         if (body.location_id === "__new" || body.distributor_id === "__new") throw new Error("Finish adding the new location or distributor first.");
         if (isNew) {
           body.qty = val(f, "qty"); body.code = val(f, "code");
@@ -1000,17 +1005,17 @@
     const order = [...groups.keys()].sort((a, b) => (a === 0) - (b === 0) || (distOf(a)?.name || "").localeCompare(distOf(b)?.name || ""));
     const line = (it, checked = true) => `<div class="ro" data-item="${it.id}"><input type="checkbox" ${checked ? "checked" : ""}>${thumb(it)}
       <div class="bd"><b>${esc(it.name)}</b><small>${esc(n(it.qty))} left · alarm at ${esc(n(it.min_qty ?? ""))}${it.dist_part_no ? " · #" + esc(it.dist_part_no) : ""}${it.on_order ? ` · <span style="color:var(--water);font-weight:700">${esc(n(it.on_order))} already on order</span>` : ""}</small></div>
-      <input class="i q" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(suggested(it)))}"><span class="u">${esc(it.unit)}</span></div>`;
+      <input class="i q" type="number" inputmode="decimal" min="0" step="any" value="${esc(n(suggested(it)))}"><span class="u">${esc(it.unit)}</span>${it.order_url ? `<div class="buy">${orderLink(it)}</div>` : ""}</div>`;
     $app.innerHTML = shell("reorder", `
       <div class="pagehead"><h1>Reorder</h1><div class="grow"></div><a class="btn ghost small" href="#/orders">Orders</a></div>
-      ${low.length ? `<p style="color:var(--muted);margin:-6px 0 14px">Everything at or below its low alarm, grouped by distributor. Check the amounts, then email each order.</p>` : ""}
+      ${low.length ? `<p style="color:var(--muted);margin:-6px 0 14px">Everything at or below its low alarm, grouped by distributor. Check the amounts, then email each order. For items with an order link, buy them there, then save the order here so you can tap Received when they arrive.</p>` : ""}
       ${!low.length ? `<div class="card" style="text-align:center;padding:30px"><h3 style="justify-content:center">Nothing is low right now 👍</h3><p style="color:var(--muted)">Items show up here when they reach their low alarm. You can still start an order from a distributor below.</p></div>` : ""}
       ${order.map((k) => { const d = distOf(k); const its = groups.get(k);
         return `<div class="card" data-dist="${k}"><h3>${esc(d ? d.name : "No distributor set")} <span class="count">${its.length}</span>
           </h3>
-          ${d ? `<div class="distline">${esc(d.email || "No order email saved – edit the distributor to add one")}${d.account_no ? " · Acct " + esc(d.account_no) : ""}</div>` : `<div class="distline">Pick a distributor on these items so they can be ordered.</div>`}
+          ${d ? `<div class="distline">${esc(d.email || (its.some((i) => i.order_url) ? "Order these online with the links below" : "No order email saved – edit the distributor to add one"))}${d.account_no ? " · Acct " + esc(d.account_no) : ""}</div>` : `<div class="distline">Pick a distributor on these items so they can be ordered.</div>`}
           <div class="lines">${its.map((it) => line(it, !it.on_order)).join("")}</div>
-          ${d ? `<div style="display:flex;gap:8px;margin-top:10px"><button class="btn ghost small" data-a="more">${I.plus} Add item</button><button class="btn primary" style="flex:1" data-a="send">${I.mail} Email order to ${esc(d.name)}</button></div>` : ""}</div>`; }).join("")}
+          ${d ? `<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px"><button class="btn ghost small" data-a="more">${I.plus} Add item</button><button class="btn primary" style="flex:1" data-a="send">${d.email ? `${I.mail} Email order to ${esc(d.name)}` : `${I.cart} I ordered these`}</button></div>` : ""}</div>`; }).join("")}
       ${S.meta.distributors.filter((d) => d.active && !groups.has(d.id)).length ? `<div class="card"><h3>Start another order</h3>
         <div style="display:flex;gap:8px"><select class="i" id="other">${opts(S.meta.distributors.filter((d) => d.active && !groups.has(d.id)).map((d) => ({ value: d.id, label: d.name })), "", "Pick a distributor")}</select><button class="btn ghost" id="startOther">Start</button></div></div>` : ""}`);
     const main = $app.querySelector("main");
@@ -1043,11 +1048,11 @@
       <table class="t order"><thead><tr><th style="text-align:right">Qty</th><th>Part #</th><th>Item</th></tr></thead><tbody>
       ${lines.map((l) => `<tr><td style="text-align:right;font-weight:800;white-space:nowrap">${esc(n(l.qty))} ${esc(l.it.unit)}</td><td>${esc(l.it.dist_part_no || "—")}</td><td>${esc(l.it.name)}</td></tr>`).join("")}</tbody></table>
       <label class="f">Notes for ${esc(d.name)} <span style="text-transform:none;font-weight:500">(optional)</span></label><textarea class="i" name="notes" placeholder="e.g. Will pick up Thursday morning / please deliver to the shop"></textarea>
-      <label class="check"><input type="checkbox" name="send" ${d.email ? "checked" : "disabled"}> Email this order to ${esc(d.name)} now</label>
-      <p style="color:var(--muted);font-size:.85rem">It's sent from info@septicspecialistsllc.com with replies coming to you. When it arrives, open the order and tap <b>Received</b> to add it to stock.</p>`, {
+      ${d.email ? `<label class="check"><input type="checkbox" name="send" checked> Email this order to ${esc(d.name)} now</label>` : lines.map((l) => orderLink(l.it, "btn ghost small")).filter(Boolean).length ? `<p style="margin:12px 0 0">Saving doesn't buy anything. Place the order on the website first.</p>` : ""}
+      <p style="color:var(--muted);font-size:.85rem">${d.email ? "It's sent from info@septicspecialistsllc.com with replies coming to you. " : ""}When it arrives, open the order and tap <b>Received</b> to add it to stock.</p>`, {
       submitLabel: d.email ? "Send order" : "Save order", wide: true,
       submit: async (f) => {
-        const send = !!val(f, "send");
+        const send = !!(f.elements.send && f.elements.send.checked);
         const r = await api("/orders", { method: "POST", body: { distributor_id: did, notes: val(f, "notes"), send_email: send, lines: lines.map((l) => ({ item_id: l.it.id, qty: l.qty })) } });
         toast(send ? `Order emailed to ${d.name}` : "Order saved");
         S.items = null; location.hash = `#/order/${r.id}`;

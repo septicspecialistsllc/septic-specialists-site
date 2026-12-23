@@ -1,7 +1,7 @@
 // Inventory service worker: lets the app install to the home screen and open fast.
 // The app shell is cached; inventory data and photos always come from the network.
-const CACHE = "inventory-v6";
-const SHELL = ["/inventory/", "/inventory/app.css?v=5", "/inventory/app.js?v=5", "/inventory/icon-192.png", "/inventory/icon-180.png", "/inventory/vendor/qrcode.js", "/inventory/vendor/html5-qrcode.min.js"];
+const CACHE = "inventory-v7";
+const SHELL = ["/inventory/", "/inventory/app.css?v=6", "/inventory/app.js?v=6", "/inventory/icon-192.png", "/inventory/icon-180.png", "/inventory/vendor/qrcode.js", "/inventory/vendor/html5-qrcode.min.js"];
 
 self.addEventListener("install", (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
