@@ -21,6 +21,7 @@
 import { fordPull } from "./fordpro.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
+import { runPhotoImport } from "./photoimport.js";
 import { handleCrm, syncChanges, boardData, retryUnsyncedItems, runPhotoReminders } from "./crm.js";
 import { runDueAgents } from "./agents.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
@@ -72,6 +73,8 @@ export default {
     // Every 5 minutes: tasks and reminders that have come due, and repeating jobs that are within their lead time.
     // The ServiceM8 / QuickBooks catch-up below still runs once an hour (at :15).
     if (event.cron === "*/5 * * * *") {
+      // Clean product photos for the inventory (once per item, a few at a time).
+      ctx.waitUntil(runPhotoImport(env).then((r) => (r.saved || (r.errors || []).length) && console.log("inventory photos", JSON.stringify(r))).catch((e) => console.log("inventory photos error", String(e))));
       if (env.CRM_DB) {
         ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
         // "Take site photos" text to whoever checked in N minutes ago and hasn't added any photos yet.
