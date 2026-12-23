@@ -291,6 +291,7 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/schedule" && method === "GET") return office() || schedule(env, url);
     if (path === "/unscheduled" && method === "GET") return office() || unscheduled(env, url);
     if (path === "/dispatch/lists" && method === "GET") return office() || dispatchLists(env);
+    if (path === "/dispatch/route" && method === "POST") return office() || dispatchRoute(request, env);
     if (path === "/notifications" && method === "GET") return office() || notifications(env, user);
     if (path === "/notifications/seen" && method === "POST") return office() || (await setSetting(env, `notif_seen:${user.id}`, utcNow()), json({ ok: true }));
     if (path === "/texts/webhook" && method === "GET") return admin() || twilioWebhook(env, url, false);
@@ -3601,6 +3602,47 @@ async function recordCard(url) {
   };
   console.log("record card", url, JSON.stringify({ bedrooms: out.bedrooms, baths: out.baths, heated: out.heated_sqft }), (text.match(/.{0,80}Bedroom.{0,80}/i) || [""])[0]);
   return out;
+}
+
+/* ---- dispatch map: one road-following route line per person for the day (OSRM), starting at the shop ---- */
+const SHOP_ADDRESS = "2615 Dawin Rd N, Jacksonville, FL 32207";
+async function shopPoint(env) {
+  const saved = await getSetting(env, "shop_point", "");
+  if (saved) { try { const p = JSON.parse(saved); if (p && p.addr === SHOP_ADDRESS) return [p.lng, p.lat]; } catch {} }
+  try {
+    const g = await getJsonT(`${env.GEOCODER_URL || GEOCODER_URL}?address=${encodeURIComponent(SHOP_ADDRESS)}&benchmark=Public_AR_Current&format=json`, 7000);
+    const m = g && g.result && g.result.addressMatches && g.result.addressMatches[0];
+    if (m) { await setSetting(env, "shop_point", JSON.stringify({ addr: SHOP_ADDRESS, lng: m.coordinates.x, lat: m.coordinates.y })); return [m.coordinates.x, m.coordinates.y]; }
+  } catch (e) { console.log("shop geocode", String(e)); }
+  return null;
+}
+async function dispatchRoute(request, env) {
+  const b = (await readJson(request)) || {};
+  let pts = (Array.isArray(b.stops) ? b.stops : []).map((p) => [Number(p[0]), Number(p[1])]).filter((p) => isFinite(p[0]) && isFinite(p[1]) && p[0] && p[1]).slice(0, 25);
+  const shop = b.from_shop ? await shopPoint(env) : null;
+  if (shop) pts = [shop, ...pts];
+  if (pts.length < 2) return json({ coords: pts.map((p) => [p[1], p[0]]), miles: 0, minutes: 0, legs: [], shop: shop && [shop[1], shop[0]] });
+  const key = new Request("https://route-cache.internal/v1/" + pts.map((p) => p[0].toFixed(5) + "," + p[1].toFixed(5)).join(";"));
+  const cache = caches.default, hit = await cache.match(key).catch(() => null);
+  if (hit) return hit;
+  let route = null;
+  for (const base of env.OSRM_URL ? [env.OSRM_URL] : OSRM_URLS) {
+    try {
+      const ctl = new AbortController(); const t = setTimeout(() => ctl.abort(), 12000);
+      const res = await fetch(`${base}${pts.map((p) => p[0] + "," + p[1]).join(";")}?overview=full&geometries=geojson`, { signal: ctl.signal, headers: { "User-Agent": "SepticSpecialists-CRM/1.0 (info@septicspecialistsllc.com)" } });
+      clearTimeout(t);
+      if (!res.ok) throw new Error("HTTP " + res.status);
+      const r = await res.json(); route = r && r.routes && r.routes[0];
+      if (route) break;
+    } catch (e) { console.log("osrm route", base, String(e)); }
+  }
+  const out = route
+    ? { coords: route.geometry.coordinates.map((c) => [+c[1].toFixed(5), +c[0].toFixed(5)]), miles: +(route.distance / 1609.344).toFixed(1), minutes: Math.round(route.duration / 60),
+        legs: route.legs.map((l) => ({ miles: +(l.distance / 1609.344).toFixed(1), minutes: Math.round(l.duration / 60) })), shop: shop && [shop[1], shop[0]] }
+    : { coords: pts.map((p) => [p[1], p[0]]), rough: true, legs: [], shop: shop && [shop[1], shop[0]] };
+  const resp = json(out);
+  if (route) { const c = resp.clone(); c.headers.set("Cache-Control", "public, max-age=604800"); await cache.put(key, c).catch(() => {}); }
+  return resp;
 }
 
 /* ---- directions from the nearest major intersection (OpenStreetMap: Overpass + OSRM) ---- */

@@ -3277,6 +3277,56 @@
       const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("The map didn't load.")); document.head.appendChild(s); });
   }
   let dmapTimer = null;
+  // Route lines on the dispatch map: road-following, one colour per person, from the shop through their stops in order.
+  const RKEY = "crmRoutes";
+  const rPrefs = () => { try { return { on: true, shop: true, hide: [], ...JSON.parse(localStorage.getItem(RKEY) || "{}") }; } catch { return { on: true, shop: true, hide: [] }; } };
+  const rSave = (p) => { try { localStorage.setItem(RKEY, JSON.stringify(p)); } catch {} };
+  const dur = (m) => (m >= 60 ? `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, "0")}m` : `${m} min`);
+  async function drawRoutes(map, layer, byStaff, day) {
+    const box = document.getElementById("droutes"); if (!box) return;
+    const L = window.L;
+    const people = [...byStaff.entries()].filter(([, stops]) => stops.length);
+    const pr = rPrefs();
+    const info = new Map(); // staff id -> route result
+    const paint = () => {
+      const p = rPrefs();
+      box.innerHTML = `<h3 style="display:flex;align-items:center;gap:8px">Routes <label class="mini" style="margin-left:auto;font-weight:600;display:flex;gap:6px;align-items:center"><input type="checkbox" data-ron ${p.on ? "checked" : ""}> Show</label></h3>
+        ${people.length ? `<div class="routes">${people.map(([sid, stops]) => { const r = info.get(sid);
+          return `<label class="rrow"><input type="checkbox" data-rsid="${esc(String(sid))}" ${p.hide.includes(String(sid)) ? "" : "checked"} ${p.on ? "" : "disabled"}>
+            <i style="background:${esc(staffColor(sid))}"></i><span><b>${esc(staffName(sid) || "Unassigned")}</b><small>${stops.length} stop${stops.length === 1 ? "" : "s"}${r ? r.rough ? " · straight lines (road route unavailable)" : ` · ${r.miles} mi · ${dur(r.minutes)} driving` : " · working out the route…"}</small></span></label>`; }).join("")}</div>
+          <label class="mini" style="display:flex;gap:6px;align-items:center;margin:6px 0 12px"><input type="checkbox" data-rshop ${p.shop ? "checked" : ""} ${p.on ? "" : "disabled"}> Start each route at the shop (Dawin Rd)</label>`
+        : `<p class="mini">No jobs with a map location this day.</p>`}`;
+      box.querySelector("[data-ron]")?.addEventListener("change", (e) => { rSave({ ...rPrefs(), on: e.target.checked }); draw(); });
+      box.querySelector("[data-rshop]")?.addEventListener("change", (e) => { rSave({ ...rPrefs(), shop: e.target.checked }); info.clear(); draw(); });
+      box.querySelectorAll("[data-rsid]").forEach((c) => c.addEventListener("change", () => {
+        const q = rPrefs(), id = c.dataset.rsid; q.hide = c.checked ? q.hide.filter((x) => x !== id) : [...new Set([...q.hide, id])]; rSave(q); draw();
+      }));
+    };
+    let gen = 0;
+    const draw = async () => {
+      const my = ++gen; layer.clearLayers(); paint();
+      const p = rPrefs(); if (!p.on) return;
+      let shopDrawn = false;
+      await Promise.all(people.filter(([sid]) => !p.hide.includes(String(sid))).map(async ([sid, stops]) => {
+        let r = info.get(sid);
+        if (!r) {
+          try { r = await api("/dispatch/route", { method: "POST", body: { stops: stops.map((v) => [v.lng, v.lat]), from_shop: p.shop } }); }
+          catch { r = { coords: stops.map((v) => [v.lat, v.lng]), rough: true }; }
+          info.set(sid, r);
+        }
+        if (my !== gen) return;
+        const col = staffColor(sid), name = staffName(sid) || "Unassigned";
+        if (r.coords && r.coords.length > 1) {
+          L.polyline(r.coords, { color: "#fff", weight: 9, opacity: 0.9, interactive: false }).addTo(layer);
+          L.polyline(r.coords, { color: col, weight: 5, opacity: 0.9, dashArray: r.rough ? "8 8" : null })
+            .bindTooltip(`${esc(name)}: ${stops.length} stop${stops.length === 1 ? "" : "s"}${r.rough ? "" : ` · ${r.miles} mi · ${dur(r.minutes)}`}`, { sticky: true }).addTo(layer);
+        }
+        if (r.shop && !shopDrawn) { shopDrawn = true; L.marker(r.shop, { icon: L.divIcon({ className: "", iconSize: [30, 30], iconAnchor: [15, 15], html: `<div class="ssm-shop" title="Shop">🏠</div>` }) }).bindTooltip("Shop · 2615 Dawin Rd N").addTo(layer); }
+      }));
+      if (my === gen) paint();
+    };
+    draw();
+  }
   async function showDispatchMap(day) {
     $app.innerHTML = shell("dispatch", `<div class="dhead"><h1><small class="mini" style="display:block;font-family:Archivo;font-weight:700;letter-spacing:.06em;text-transform:uppercase">Dispatch map</small>${esc(dayLabel(day, { weekday: "long", month: "long", day: "numeric" }))}</h1>
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
@@ -3284,18 +3334,23 @@
         <div class="seg"><button data-view="agenda">List</button><button data-view="day">Day</button><button data-view="week">Week</button><button data-view="map" class="on">Map</button></div></div>
       <div id="dalerts"></div>
       <div class="dispatch"><div class="card" style="padding:0;overflow:hidden"><div id="dmap" style="height:min(72vh,680px)"></div></div>
-        <div class="card uns"><h3>On the map</h3><div id="dside">${loading()}</div><p class="mini" id="dupd"></p></div></div>`, { wide: true });
+        <div class="card uns"><div id="droutes"></div><h3>On the map</h3><div id="dside">${loading()}</div><p class="mini" id="dupd"></p></div></div>`, { wide: true });
     const reload = () => showSchedule(new URLSearchParams());
     $app.querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => { const n = +b.dataset.nav; S.sched.day = n === 0 ? today() : addDays(day, n); reload(); }));
     document.getElementById("pick").addEventListener("change", (e) => { if (e.target.value) { S.sched.day = e.target.value; reload(); } });
     $app.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { S.sched.view = b.dataset.view; try { localStorage.setItem("crmSchedView", S.sched.view); } catch {} reload(); }));
-    try { await loadScriptOnce("/fleet/live-map.js?v=1"); await window.SSMap.load(); }
+    try { await loadScriptOnce("/fleet/live-map.js?v=2"); await window.SSMap.load(); }
     catch (e) { document.getElementById("dmap").innerHTML = `<div class="none">${esc(e.message)}</div>`; return; }
     const map = window.SSMap.create(document.getElementById("dmap"));
-    const L = window.L, jl = L.layerGroup().addTo(map), vl = L.layerGroup().addTo(map), al = L.layerGroup().addTo(map), tl = L.layerGroup().addTo(map);
+    const L = window.L, rl = L.layerGroup().addTo(map), jl = L.layerGroup().addTo(map), vl = L.layerGroup().addTo(map), al = L.layerGroup().addTo(map), tl = L.layerGroup().addTo(map);
     const d = await api(`/schedule?from=${day}&to=${day}`);
-    const visits = d.visits.map((v) => ({ ...v, staff_name: staffName(v.staff_id) }));
+    // One route per person: their stops in booking order, numbered 1, 2, 3… in their own colour.
+    const vs = d.visits.map((v) => ({ ...v, staff_name: staffName(v.staff_id) })).sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const byStaff = new Map();
+    vs.forEach((v) => { if (!byStaff.has(v.staff_id)) byStaff.set(v.staff_id, []); if (v.lat && v.lng) { const L2 = byStaff.get(v.staff_id); if (!L2.some((x) => x.job_id === v.job_id && x.lat === v.lat)) L2.push(v); v.num = L2.findIndex((x) => x.job_id === v.job_id && x.lat === v.lat) + 1; } });
+    const visits = vs;
     window.SSMap.jobs(jl, visits, (v) => staffColor(v.staff_id));
+    drawRoutes(map, rl, byStaff, day);
     const noLoc = visits.filter((v) => !v.lat || !v.lng);
     let fleet = null, first = true;
     map.on("popupopen", async (e) => { const t = e.popup.getElement().querySelector("[data-trail]"); if (t) t.onclick = async () => {
@@ -3311,7 +3366,7 @@
           ${a.status === "Acknowledged" ? ` · ${esc(a.ack_by)} is on it` : ""} <a href="/fleet/#/map" style="margin-left:8px">Open in Fleet</a>${a.phone ? ` · <a href="tel:${esc(a.phone)}">Call ${esc(a.phone)}</a>` : ""}</div>`).join("");
       }
       document.getElementById("dside").innerHTML = `
-        ${visits.length ? visits.map((v, i) => `<div class="kc" style="border-left:4px solid ${esc(staffColor(v.staff_id))}"><div class="t">${v.lat ? i + 1 + ". " : ""}${hm(v.start_at)} #${esc(v.job_no)} ${esc(v.customer || "")}</div><div class="s">${esc(staffName(v.staff_id))} · ${esc((v.site_address || "").split(",")[0])}${v.lat ? "" : " · no map location"}</div></div>`).join("") : `<div class="none">No jobs booked this day.</div>`}
+        ${visits.length ? [...visits].sort((a, b) => String(staffName(a.staff_id) || "~").localeCompare(String(staffName(b.staff_id) || "~")) || a.start_at.localeCompare(b.start_at)).map((v) => `<div class="kc" style="border-left:4px solid ${esc(staffColor(v.staff_id))}"><div class="t">${v.num ? v.num + ". " : ""}${hm(v.start_at)} #${esc(v.job_no)} ${esc(v.customer || "")}</div><div class="s">${esc(staffName(v.staff_id))} · ${esc((v.site_address || "").split(",")[0])}${v.lat ? "" : " · no map location"}</div></div>`).join("") : `<div class="none">No jobs booked this day.</div>`}
         ${fleet ? `<h3 style="margin-top:14px">Trucks & equipment</h3>${fleet.vehicles.length ? fleet.vehicles.map((v) => `<div class="kc" data-veh="${v.id}" style="cursor:pointer"><div class="t"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${window.SSMap.STATE[v.state][0]}"></span> ${esc(v.name)}</div><div class="s">${esc(window.SSMap.STATE[v.state][1])}${v.state === "moving" ? ` · ${Math.round(v.speed)} mph` : ""}${v.driver ? " · " + esc(v.driver) : ""}</div></div>`).join("") : `<div class="none">No GPS trackers reporting. Link them in Fleet → Map → GPS trackers.</div>`}` : ""}`;
       document.querySelectorAll("[data-veh]").forEach((el) => el.onclick = () => { const v = fleet.vehicles.find((x) => x.id === +el.dataset.veh); map.setView([v.lat, v.lng], 15); });
       document.getElementById("dupd").textContent = fleet ? `Trucks update every 15 seconds${noLoc.length ? ` · ${noLoc.length} job${noLoc.length > 1 ? "s" : ""} without a map location` : ""}` : noLoc.length ? `${noLoc.length} job(s) without a map location` : "";

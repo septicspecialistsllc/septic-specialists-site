@@ -71,7 +71,7 @@
     const L = window.L;
     layer.clearLayers();
     visits.filter((v) => v.lat && v.lng).forEach((v, i) => {
-      const icon = L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 26], html: `<div class="ssm-j" style="background:${colorOf(v)}"><b>${i + 1}</b></div>` });
+      const icon = L.divIcon({ className: "", iconSize: [26, 26], iconAnchor: [13, 26], html: `<div class="ssm-j" style="background:${colorOf(v)}"><b>${v.num ?? i + 1}</b></div>` });
       const t = (s) => { const h = +s.slice(11, 13), mm = s.slice(14, 16); return `${((h + 11) % 12) + 1}${mm !== "00" ? ":" + mm : ""}${h < 12 ? "am" : "pm"}`; };
       L.marker([v.lat, v.lng], { icon }).addTo(layer).bindPopup(`<b>#${esc(v.job_no)} ${esc(v.customer || "")}</b>${t(v.start_at)}–${t(v.end_at)} · ${esc(v.staff_name || "")}<br>${esc(v.site_address || "")}
         <div class="pb"><a href="/crm/#/job/${v.job_id}">Open job</a><a href="https://www.google.com/maps/dir/?api=1&destination=${v.lat},${v.lng}" target="_blank" rel="noopener">Directions</a></div>`);

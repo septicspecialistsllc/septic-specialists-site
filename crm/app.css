@@ -665,3 +665,7 @@ body.kbd .jobbar,body:has(.scrim) .jobbar,body:has(.cam) .jobbar{display:none}
 .ptop{display:flex;gap:8px;flex-wrap:wrap;margin:2px 0 12px}
 .pchip{display:inline-flex;align-items:center;gap:6px;padding:8px 14px;border-radius:999px;border:1px solid var(--line);background:#fff;font-weight:700;font-size:.9rem;color:var(--forest);text-decoration:none;cursor:pointer}
 .pchip.main{background:#1F3D0C;border-color:#1F3D0C;color:#fff}.pchip.none{background:#FFF7E6;border-color:#F1D9A6;color:#8A5A00}.pchip.ghost{border-style:dashed;font-weight:600;color:var(--muted)}
+/* dispatch map routes */
+.routes{display:grid;gap:6px;margin:6px 0}.rrow{display:flex;gap:8px;align-items:center;padding:6px 8px;border:1px solid var(--line);border-radius:10px;cursor:pointer;background:#fff}
+.rrow i{width:22px;height:6px;border-radius:3px;flex:none}.rrow span{display:grid;line-height:1.25}.rrow small{color:var(--muted);font-size:.78rem}
+.ssm-shop{width:30px;height:30px;border-radius:50%;background:#fff;border:2px solid #1F3D0C;display:grid;place-items:center;font-size:16px;box-shadow:0 2px 6px #0004}
