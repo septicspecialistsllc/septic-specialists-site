@@ -35,6 +35,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Scanning VINs/barcodes and taking job, receipt and equipment photos -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Talking to the Field Helper -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
     <!-- "Get help" location pin and the live map -->
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />

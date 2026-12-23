@@ -50,6 +50,8 @@
 	<true/>
 	<key>NSCameraUsageDescription</key>
 	<string>Septic Team uses the camera to scan VINs and barcodes and to take job, receipt and equipment photos.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Septic Team uses the microphone so you can talk to the Field Helper and record job videos with sound.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Septic Team lets you attach photos from your library to jobs, permits, receipts and equipment.</string>
 	<key>NSLocationWhenInUseUsageDescription</key>
