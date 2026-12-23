@@ -319,6 +319,7 @@ export async function handleCrm(request, env, ctx) {
 
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "GET") return getFile(env, user, +m[1], url);
     if ((m = path.match(/^\/files\/(\d+)$/)) && method === "DELETE") return deleteFile(env, user, +m[1]);
+    if ((m = path.match(/^\/jobs\/(\d+)\/checkin-now$/)) && method === "POST") return checkInNow(env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/work-done$/)) && method === "PUT") return saveWorkDone(request, env, user, +m[1]);
     if ((m = path.match(/^\/jobs\/(\d+)\/work-done\/draft$/)) && method === "POST") return draftWorkDone(request, env, user, +m[1]);
 
@@ -1217,6 +1218,24 @@ async function deleteVisit(env, user, id, url) {
   const warnings = [];
   for (const r of rows) await removeVisitRow(env, user, r, warnings);
   return json({ ok: true, warnings });
+}
+
+// Crew back on a job with no open booking of their own (second trip, call-back): book them now for 2 hours and check them in.
+async function checkInNow(env, user, jobId) {
+  if (!(await canSeeJob(env, user, jobId))) return bad("That job isn't on your schedule.", 403);
+  const me = await myStaff(env, user);
+  if (!me) return bad("Your login isn't linked to anyone on the schedule. Ask the office to link you in Staff → Access.");
+  const now = nyNowString(), today = now.slice(0, 10);
+  const open = await env.CRM_DB.prepare(`SELECT id FROM crm_visits WHERE job_id = ? AND staff_id = ? AND active = 1 AND checked_out_at IS NULL AND substr(start_at, 1, 10) = ? ORDER BY start_at LIMIT 1`).bind(jobId, me.id, today).first();
+  let id = open && open.id;
+  if (!id) {
+    const end = new Date(now.replace(" ", "T") + "Z"); end.setUTCHours(end.getUTCHours() + 2);
+    const res = await saveVisitCore(env, user, null, jobId, { staff_id: me.id, start_at: now.slice(0, 16), end_at: end.toISOString().slice(0, 16).replace("T", " "), note: "Added on site by " + user.name, make_work_order: false });
+    const data = await res.clone().json();
+    if (!res.ok) return res;
+    id = data.id;
+  }
+  return checkInOut(env, user, id, "checkin");
 }
 
 async function checkInOut(env, user, id, which) {

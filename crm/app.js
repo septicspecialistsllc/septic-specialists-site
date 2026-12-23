@@ -104,7 +104,7 @@
     if (res.status === 401 && !auth && !base) { S.me = null; authScreen("login"); throw new Error(data.error || "Please log in."); }
     if (!res.ok) throw new Error(data.error || `Something went wrong (${res.status}).`);
     if (data.warnings && data.warnings.length) setTimeout(() => toast(data.warnings.join(" "), 6000), 300);
-    if (method === "POST" && /^\/visits\/\d+\/checkin$/.test(path)) window.dispatchEvent(new CustomEvent("crm:checkin", { detail: data }));
+    if (method === "POST" && (/^\/visits\/\d+\/checkin$/.test(path) || /^\/jobs\/\d+\/checkin-now$/.test(path))) window.dispatchEvent(new CustomEvent("crm:checkin", { detail: data }));
     return data;
   }
   function toast(msg, ms = 2600) {
@@ -1706,6 +1706,7 @@
       return list.find((v) => v.checked_in_at) || list.find((v) => String(v.start_at || "").slice(0, 10) === today) || list.find((v) => String(v.start_at || "").slice(0, 10) > today) || list[0] || null;
     };
     const nv = nextVisit(), addr = j.site_address;
+    const ci = nv && (nv.checked_in_at || String(nv.start_at || "").slice(0, 10) === (S.meta.today || "")) ? nv : null; // check-in is for today's booking only
     const phone = (Array.isArray(d.contacts) ? d.contacts : []).map((c) => c && (c.mobile || c.phone)).find(Boolean) || (d.customer && (d.customer.mobile || d.customer.phone)) || j.contact_mobile || j.contact_phone;
     const list = [
       { k: "note", label: "Note", icon: "📝", run: () => noteSheet(j, reload) },
@@ -1718,13 +1719,19 @@
       { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
       { k: "scan", label: "Document scanner", icon: "📄", run: () => scanToJob(j, reload) },
       { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
-      { k: "checkin", label: nv && nv.checked_in_at ? "Check out" : "Check in", short: nv && nv.checked_in_at ? "Check out" : "Check in", state: nv && nv.checked_in_at ? "out" : "in", icon: nv && nv.checked_in_at ? "🏁" : "📍", ok: !!nv, run: async () => {
-        const out = !!nv.checked_in_at;
+      { k: "checkin", label: ci && ci.checked_in_at ? "Check out" : "Check in", short: ci && ci.checked_in_at ? "Check out" : "Check in", state: ci && ci.checked_in_at ? "out" : "in", icon: ci && ci.checked_in_at ? "🏁" : "📍", ok: !!ci || !isOffice() || !!S.meta.my_staff_id, run: async () => {
+        if (!ci) {
+          return sheet("Check in to this job?", `<p style="margin-top:0">You're not booked on job #${esc(j.job_no)} right now${(d.visits || []).some((v) => String(v.staff_id) === String(S.meta.my_staff_id)) ? " (your earlier visit is already checked out)" : ""}.</p>
+            <p class="mini" style="margin-bottom:0">This adds you to the schedule for the next 2 hours and checks you in, so the office knows you're back on site.</p>`, {
+            submitLabel: "Check in", submit: async () => { await api(`/jobs/${j.id}/checkin-now`, { method: "POST" }); toast("Checked in"); reload(); },
+          });
+        }
+        const out = !!ci.checked_in_at;
         try {
-          await api(`/visits/${nv.id}/${out ? "checkout" : "checkin"}`, { method: "POST" });
-          if (!out) { const n = navGet(); if (n && String(n.visit_id) === String(nv.id)) navSet(null); }
+          await api(`/visits/${ci.id}/${out ? "checkout" : "checkin"}`, { method: "POST" });
+          if (!out) { const n = navGet(); if (n && String(n.visit_id) === String(ci.id)) navSet(null); }
           toast(out ? "Checked out" : "Checked in"); reload();
-          if (out && !j.work_done) setTimeout(() => { toast("Write what you did for the invoice before you go", 4000); try { wireWorkDone(j, reload, true); } catch {} }, 1200);
+          if (out && !j.work_done) setTimeout(() => { toast("Write what you did for the icioice before you go", 4000); try { wireWorkDone(j, reload, true); } catch {} }, 1200);
         } catch (e) { toast(e.message); }
       } },
       { k: "directions", label: "Navigate", icon: "🧭", ok: !!addr, run: () => navigateTo(nv ? { ...nv, job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng } : { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng }) },
