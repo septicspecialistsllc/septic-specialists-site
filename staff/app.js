@@ -166,9 +166,17 @@
     const sub = [p.job_title, roleLabel(d.user.role), !d.user.active ? "Login turned off" : ""].filter(Boolean).join(" · ");
     $app.querySelector("main").innerHTML = `
       ${!self ? `<a class="back" href="#/team">${I.left} Team</a>` : ""}
-      <div class="ehead"><div class="avatar">${esc(initials(d.user.name))}</div><div><h1>${esc(self ? (manage() ? "My dashboard" : `Hi, ${d.user.name.split(" ")[0]}`) : d.user.name)}</h1><div class="sub">${esc(self && !manage() ? sub : sub)}</div></div></div>
+      <div class="ehead"><div class="avatar">${esc(initials(d.user.name))}</div><div style="flex:1"><h1>${esc(self ? (manage() ? "My dashboard" : `Hi, ${d.user.name.split(" ")[0]}`) : d.user.name)}</h1><div class="sub">${esc(self && !manage() ? sub : sub)}</div></div>
+        ${manage() && !self && !p.archived_at && d.user.role !== "inspector" ? `<button type="button" class="btn ghost small" id="archive" style="color:#B3261E;border-color:#E6C9C6">Archive</button>` : ""}</div>
+      ${p.archived_at && manage() ? `<div class="note-info" style="margin-bottom:12px;display:flex;gap:12px;align-items:center;flex-wrap:wrap;background:#FBEAE8;border-color:#E6C9C6"><div style="flex:1;min-width:220px"><b>Archived</b>${p.left_on ? `, last day ${esc(fmtDate(p.left_on))}` : ""}${p.left_reason ? ` · ${esc(p.left_reason)}` : ""}<div class="mini">${p.archived_by ? `By ${esc(p.archived_by)}. ` : ""}Login is off and they're off the schedule. Their pay stubs, training and records are kept.</div></div>
+        <button type="button" class="btn ghost small" id="restore">Restore</button></div>` : ""}
       <div class="etabs">${tabs.map(([k, l]) => `<a href="#/e/${uid}/${k}" class="${tab === k ? "on" : ""}">${l}${badge[k] ? `<span class="n">${badge[k]}</span>` : ""}</a>`).join("")}</div>
       <div id="tab">${loading()}</div>`;
+    const ab = document.getElementById("archive"); if (ab) ab.onclick = () => archiveSheet(d);
+    const rb = document.getElementById("restore"); if (rb) rb.onclick = () => sheet(`Restore ${d.user.name}?`, `<p style="margin-top:0">Turns their login back on (same email and password) and puts them back on the CRM schedule.</p>
+      ${p.crm_staff_id ? `<label class="check"><input type="checkbox" name="sm8" checked> Turn them back on in ServiceM8 too</label>` : ""}`, {
+      submitLabel: "Restore", submit: async (f) => { const r = await api(`/e/${uid}/restore`, { method: "POST", body: { sm8: !!f.sm8 } }); toast(r.sm8 && r.sm8.warning ? r.sm8.warning : "Restored"); employeePage(uid, "access"); },
+    });
     const el = document.getElementById("tab");
     const R = { overview, hours: hoursTab, pay: payTab, jobs: jobsTab, timeoff: timeoffTab, training: trainingTab, records: recordsTab, documents: docsTab, profile: profileTab, access: accessTab }[tab] || overview;
     try { await R(d, el, extra); } catch (e) { el.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
@@ -654,6 +662,32 @@
     staff: () => "their own dashboard",
   };
 
+  /* ---------- archive someone who left ---------- */
+  function archiveSheet(d) {
+    const p = d.profile || {}, first = d.user.name.split(" ")[0];
+    sheet(`Archive ${d.user.name}?`, `
+      <p style="margin-top:0">For someone you let go or who quit. Right away:</p>
+      <ul style="margin:0 0 12px;padding-left:20px;line-height:1.6"><li>Their login is turned off and they're signed out on every phone and computer</li>
+        <li>They come off the CRM schedule and dispatch${p.crm_staff_id ? "" : " (if they're on it)"}</li>
+        <li>Everything is kept: pay stubs, hours, training, write-ups and documents</li></ul>
+      ${field("Last day", inp("left_on", d.today || "", 'type="date" required'))}
+      ${field("Why", `<select class="i" name="reason">${opts([{ value: "Let go", label: "Let go" }, { value: "Quit", label: "Quit" }, { value: "Seasonal / temporary job ended", label: "Seasonal / temporary job ended" }, { value: "Other", label: "Other" }], "Let go")}</select>`)}
+      ${field("Notes for the office (optional, not shown to them)", `<textarea class="i" name="notes" rows="3" maxlength="1000" placeholder="e.g. company phone and fuel card returned"></textarea>`)}
+      ${p.crm_staff_id ? `<label class="check" style="margin-top:12px"><input type="checkbox" name="sm8" checked> Turn ${esc(first)} off in ServiceM8 too</label>` : ""}
+      <p class="mini" style="margin-bottom:0">You can restore them later from Team → Show archived.</p>`, {
+      submitLabel: "Archive", danger: true,
+      submit: async (f) => {
+        const r = await api(`/e/${d.user.id}/archive`, { method: "POST", body: { left_on: f.left_on, reason: f.reason, notes: f.notes, sm8: !!f.sm8 } });
+        if (r.sm8 && r.sm8.warning) toast(r.sm8.warning, 6000); else toast(`${first} archived`);
+        if (r.upcoming && r.upcoming.length) {
+          setTimeout(() => sheet(`${r.upcoming.length} job${r.upcoming.length === 1 ? " is" : "s are"} still booked to ${first}`, `<p style="margin-top:0">Give these to someone else in the CRM:</p>
+            ${r.upcoming.map((v) => `<div class="rowi"><div class="sp"><b>#${esc(v.job_no)}</b> ${esc(v.customer || "")}<div class="mini">${esc(fmtDate(v.start_at.slice(0, 10)))} ${esc(v.start_at.slice(11, 16))}</div></div><div class="acts"><a class="btn ghost small" href="/crm/#/job/${v.job_id}" target="_blank" rel="noopener">Open</a></div></div>`).join("")}`, { foot: `<button type="button" class="btn primary" data-close>OK</button>` }), 300);
+        }
+        employeePage(d.user.id);
+      },
+    });
+  }
+
   /* ---------- office: team ---------- */
   async function teamPage() {
     $app.innerHTML = shell("team", loading());
@@ -669,10 +703,10 @@
         ${sync.skipped.map((x) => `<div class="rowi"><div class="sp"><b>${esc(x.name)}</b><div class="mini">${esc(x.why)}</div></div><div class="acts"><button class="btn ghost small" data-crm="${x.crm_id}" data-n="${esc(x.name)}">Add with an email</button></div></div>`).join("")}
         <p class="mini">Placeholders like “Holding temp” are left out on purpose. Turn them off in CRM → More → Staff if you don't need them.</p></div>` : ""}
       ${admin() && fresh.length ? `<div class="card" style="margin-bottom:14px;display:flex;gap:12px;align-items:center;flex-wrap:wrap"><div style="flex:1;min-width:220px"><b>${fresh.length} ${fresh.length === 1 ? "person hasn't" : "people haven't"} set a password yet.</b><div class="mini">They can't log in until they do. Send each a set-password link (good for 7 days), or one at a time from their Access tab.</div></div><button class="btn primary small" id="invall">Email set-password links</button></div>` : ""}
-      <div class="filters"><input class="i" id="q" placeholder="Search name or job title" style="flex:2;min-height:40px"><label class="check" style="padding:0"><input type="checkbox" id="all" ${showAll ? "checked" : ""}> Show turned-off logins</label></div>
+      <div class="filters"><input class="i" id="q" placeholder="Search name or job title" style="flex:2;min-height:40px"><label class="check" style="padding:0"><input type="checkbox" id="all" ${showAll ? "checked" : ""}> Show archived &amp; turned-off</label></div>
       <div class="card"><div class="scroll"><table class="tbl" id="tt"><tr><th>Name</th><th>Role</th><th class="r">Hours this period</th><th>Time off</th><th>Training</th><th>Records</th><th>Last pay stub</th></tr>
         ${people.map((p) => `<tr class="click" data-id="${p.id}" data-s="${esc((p.name + " " + (p.job_title || "")).toLowerCase())}">
-          <td><b>${esc(p.name)}</b>${!p.active ? ` <span class="pill">Off</span>` : p.never_logged_in ? ` <span class="pill warn">No password yet</span>` : ""}<div class="mini">${esc(p.job_title || p.email)}</div></td>
+          <td><b>${esc(p.name)}</b>${p.archived_at ? ` <span class="pill bad">Archived${p.left_on ? " " + esc(fmtDate(p.left_on)) : ""}</span>` : !p.active ? ` <span class="pill">Off</span>` : p.never_logged_in ? ` <span class="pill warn">No password yet</span>` : ""}<div class="mini">${esc(p.job_title || p.email)}</div></td>
           <td>${esc(roleLabel(p.role))}<div class="mini">${S.opts.apps.filter((x) => p.apps[x.key]).map((x) => x.label).join(", ")}</div></td>
           <td class="r" data-h="${p.id}">${p.uattend_user_id ? "…" : `<span class="mini">not linked</span>`}</td>
           <td>${p.off_today ? `<span class="pill info">Off today</span> ` : ""}${p.pending ? `<span class="pill warn">${p.pending} to review</span>` : ""}</td>

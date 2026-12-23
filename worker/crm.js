@@ -780,6 +780,14 @@ export async function saveJobContact(request, env, jobId, contactId) {
   return json({ ok: true, id: contactId, warnings });
 }
 
+// Staff app → Archive / Restore: turn the person on or off in ServiceM8 too (if they're linked to it).
+export async function sm8SetStaffActive(env, staffId, active) {
+  const st = await env.CRM_DB.prepare("SELECT sm8_uuid FROM crm_staff WHERE id = ?").bind(staffId).first();
+  if (!st || !st.sm8_uuid) return { skipped: true };
+  const r = await pushSM8(env, "POST", `staff/${st.sm8_uuid}.json`, { active: active ? 1 : 0 });
+  return r && r.warning ? { warning: r.warning } : { ok: true };
+}
+
 /* ---- "Take site photos" text: once per visit, N minutes after check-in, only if no photos have gone on the job since.
    Setting photo_reminder_min (default 10; 0 turns it off). Runs on the 5-minute cron. ---- */
 export async function runPhotoReminders(env, origin) {
@@ -1437,7 +1445,7 @@ async function importPage(env, resource, cursor, since) {
       case "staff": {
         const name = fullName(x) || x.email || "Staff";
         stmts.push(D.prepare(`INSERT INTO crm_staff (sm8_uuid, name, email, mobile, job_title, color, active, raw) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, email=excluded.email, mobile=excluded.mobile, job_title=excluded.job_title, active=excluded.active, raw=excluded.raw
+          ON CONFLICT(sm8_uuid) DO UPDATE SET name=excluded.name, email=excluded.email, mobile=excluded.mobile, job_title=excluded.job_title, active=CASE WHEN crm_staff.archived_at IS NOT NULL THEN 0 ELSE excluded.active END, raw=excluded.raw
           WHERE crm_staff.name IS NOT excluded.name OR crm_staff.email IS NOT excluded.email OR crm_staff.mobile IS NOT excluded.mobile OR crm_staff.job_title IS NOT excluded.job_title OR crm_staff.active IS NOT excluded.active OR crm_staff.raw IS NOT excluded.raw`)
           .bind(x.uuid, name, x.email || null, x.mobile || null, x.job_title || null, PALETTE[(i++) % PALETTE.length], active, JSON.stringify(x)));
         break;

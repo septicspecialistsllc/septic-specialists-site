@@ -24,6 +24,7 @@
  */
 import { currentUser, json, bad, clean, nn, validEmail, readJson, randomToken, sendMail, mailHtml, mailText } from "./permits.js";
 import { PERMS, BUNDLES, permsFor, permOverrides } from "./perms.js";
+import { sm8SetStaffActive } from "./crm.js";
 
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
@@ -124,6 +125,10 @@ export function ensureSchema(env) {
       await env.DB.batch(SCHEMA.map((s) => env.DB.prepare(s)));
       try { await env.DB.prepare("ALTER TABLE users ADD COLUMN access TEXT").run(); }
       catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
+      for (const c of ["archived_at TEXT", "archived_by TEXT", "left_on TEXT", "left_reason TEXT"]) {
+        try { await env.DB.prepare(`ALTER TABLE staff_profiles ADD COLUMN ${c}`).run(); }
+        catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
+      }
       const n = (await env.DB.prepare("SELECT COUNT(*) n FROM staff_training_items").first()).n;
       if (!n) await env.DB.batch(DEFAULT_TRAINING.map(([name, cat, m]) =>
         env.DB.prepare("INSERT INTO staff_training_items (name, category, renew_months) VALUES (?, ?, ?)").bind(name, cat, m || null)));
@@ -391,6 +396,8 @@ export async function handleStaff(request, env, ctx) {
       if (sub === "/access" && method === "GET") return acc.manage ? getAccess(env, emp) : bad("Not allowed.", 403);
       if (sub === "/email" && method === "PATCH") return acc.manage ? changeEmail(request, env, C, emp) : bad("Only an admin or a staff manager can change a login email.", 403);
       if (sub === "/access" && method === "PATCH") return acc.manage ? saveAccess(request, env, C, emp) : bad("Only an admin or a staff manager can change access.", 403);
+      if (sub === "/archive" && method === "POST") return acc.manage ? archivePerson(request, env, C, emp) : bad("Only an admin or a staff manager can archive someone.", 403);
+      if (sub === "/restore" && method === "POST") return acc.manage ? restorePerson(request, env, C, emp) : bad("Only an admin or a staff manager can restore someone.", 403);
       if (sub === "/invite" && method === "POST") return acc.admin ? invite(env, C, emp) : bad("Only an admin can send invites.", 403);
       if (sub === "/timecard" && method === "GET") return timecard(env, C, emp, url);
       if (sub === "/jobs" && method === "GET") return jobs(env, emp);
@@ -484,7 +491,7 @@ async function people(env, C, url) {
   if (C.acc.admin) { try { sync = await syncFromCrm(env); } catch (e) { console.log("crm sync", String(e)); } }
   const today = nyToday();
   const rows = (await env.DB.prepare(`SELECT u.id, u.name, u.email, u.role, u.active, u.access, (u.pw_hash IS NOT NULL) AS has_pw,
-      p.job_title, p.hire_date, p.phone, p.crm_staff_id, p.uattend_user_id,
+      p.job_title, p.hire_date, p.phone, p.crm_staff_id, p.uattend_user_id, p.archived_at, p.left_on, p.left_reason,
       (SELECT COUNT(*) FROM staff_timeoff t WHERE t.user_id = u.id AND t.status = 'Pending') AS pending,
       (SELECT COUNT(*) FROM staff_timeoff t WHERE t.user_id = u.id AND t.status = 'Approved' AND t.start_date <= ?1 AND t.end_date >= ?1) AS off_today,
       (SELECT COUNT(*) FROM staff_discipline d WHERE d.user_id = u.id) AS discipline,
@@ -671,6 +678,7 @@ async function saveAccess(request, env, C, emp) {
     if (uid === C.user.id) return bad("Ask an admin to change your own access.", 403);
   }
   const active = b.active === false ? 0 : 1;
+  if (active && emp.profile && emp.profile.archived_at && !emp.user.active) return bad("They're archived. Use Restore on their page to bring them back.");
   if (uid === C.user.id && (role !== "admin" || !active)) return bad("You can't remove your own admin access.");
   const allowed = ROLE_APPS[role] || [];
   const off = {};
@@ -695,6 +703,53 @@ async function saveAccess(request, env, C, emp) {
   }
   restrictCache = { t: 0, any: true };
   return json({ ok: true });
+}
+
+/* ------------------------------------------------------------------ archive (let go / quit) */
+// Keeps every record (pay stubs, training, write-ups, documents); turns the login off, signs them out everywhere,
+// takes them off the CRM schedule (and ServiceM8 if asked), and lists jobs still booked to them so they can be moved.
+async function archivePerson(request, env, C, emp) {
+  const b = (await readJson(request)) || {}, uid = emp.user.id;
+  if (uid === C.user.id) return bad("You can't archive yourself.");
+  if (emp.user.role === "admin" && !C.acc.admin) return bad("Only an admin can archive an admin.", 403);
+  if (emp.user.role === "inspector") return bad("Inspector logins are managed in Permits.");
+  const left = /^\d{4}-\d{2}-\d{2}$/.test(b.left_on || "") ? b.left_on : nyToday();
+  const reason = nn(b.reason, 60), notes = nn(b.notes, 1000);
+  await env.DB.prepare("INSERT OR IGNORE INTO staff_profiles (user_id) VALUES (?)").bind(uid).run();
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET active = 0 WHERE id = ?").bind(uid),
+    env.DB.prepare("DELETE FROM sessions WHERE user_id = ?").bind(uid),
+    env.DB.prepare(`UPDATE staff_profiles SET archived_at = datetime('now'), archived_by = ?, left_on = ?, left_reason = ?,
+        office_notes = CASE WHEN ? IS NULL THEN office_notes ELSE trim(COALESCE(office_notes, '') || char(10) || ?) END, updated_at = datetime('now') WHERE user_id = ?`)
+      .bind(C.user.name, left, reason, notes, `Archived ${left}${reason ? ` (${reason})` : ""}: ${notes || ""}`.trim(), uid),
+  ]);
+  restrictCache = { t: 0, any: true };
+  const out = { ok: true, upcoming: [], sm8: null };
+  const s = await crmStaffFor(env, emp);
+  if (s && env.CRM_DB) {
+    await env.CRM_DB.prepare("UPDATE crm_staff SET active = 0, archived_at = datetime('now') WHERE id = ?").bind(s.id).run();
+    if (b.sm8 !== false) { try { out.sm8 = await sm8SetStaffActive(env, s.id, false); } catch (e) { out.sm8 = { warning: "ServiceM8: " + String(e.message || e) }; } }
+    out.upcoming = (await env.CRM_DB.prepare(`SELECT v.id, v.job_id, v.start_at, j.job_no, c.name AS customer FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id
+        LEFT JOIN crm_customers c ON c.id = j.customer_id WHERE v.active = 1 AND v.staff_id = ? AND v.start_at >= ? AND v.checked_out_at IS NULL ORDER BY v.start_at LIMIT 50`)
+      .bind(s.id, nyToday() + " 00:00:00").all()).results;
+  }
+  return json(out);
+}
+async function restorePerson(request, env, C, emp) {
+  const b = (await readJson(request)) || {}, uid = emp.user.id;
+  if (emp.user.role === "admin" && !C.acc.admin) return bad("Only an admin can restore an admin.", 403);
+  await env.DB.batch([
+    env.DB.prepare("UPDATE users SET active = 1 WHERE id = ?").bind(uid),
+    env.DB.prepare("UPDATE staff_profiles SET archived_at = NULL, archived_by = NULL, left_on = NULL, left_reason = NULL, updated_at = datetime('now') WHERE user_id = ?").bind(uid),
+  ]);
+  restrictCache = { t: 0, any: true };
+  const out = { ok: true, sm8: null };
+  const s = await crmStaffFor(env, emp);
+  if (s && env.CRM_DB) {
+    await env.CRM_DB.prepare("UPDATE crm_staff SET active = 1, archived_at = NULL WHERE id = ?").bind(s.id).run();
+    if (b.sm8 !== false) { try { out.sm8 = await sm8SetStaffActive(env, s.id, true); } catch (e) { out.sm8 = { warning: "ServiceM8: " + String(e.message || e) }; } }
+  }
+  return json(out);
 }
 
 /* ------------------------------------------------------------------ hours (uAttend) */
