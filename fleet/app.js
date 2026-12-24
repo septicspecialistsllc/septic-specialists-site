@@ -191,6 +191,15 @@
   }
 
   /* ---------- asset page ---------- */
+  // Everything Ford Pro Telematics reports for this truck (latest values).
+  function fordData(f) {
+    const line = (x) => `<span>${esc(x.label)}${x.at ? `<small class="mini" style="display:block">${esc(fmtDT(x.at))}</small>` : ""}</span><b style="overflow-wrap:anywhere">${esc(typeof x.value === "number" ? x.value.toLocaleString() : String(x.value))}${x.unit ? (x.unit === "%" ? "" : " ") + esc(x.unit) : ""}</b>`;
+    const first = f.rows.slice(0, 12), more = f.rows.slice(12);
+    return `<div class="card" id="forddata"><h3>From Ford Pro <span class="act mini">updated ${esc(fmtDT(f.updated_at))}</span></h3>
+      ${f.rows.length ? `<div class="kv">${first.map(line).join("")}</div>` : `<p class="mini">Ford hasn't sent any readings for this truck yet.</p>`}
+      ${more.length ? `<details style="margin-top:8px"><summary>${more.length} more reading${more.length === 1 ? "" : "s"}</summary><div class="kv" style="margin-top:8px">${more.map(line).join("")}</div></details>` : ""}
+      ${f.about.length ? `<details style="margin-top:8px"><summary>Vehicle details from Ford</summary><div class="kv" style="margin-top:8px">${f.about.map(line).join("")}</div></details>` : ""}</div>`;
+  }
   async function assetPage(id) {
     $app.innerHTML = shell("home", loading());
     let d;
@@ -249,6 +258,7 @@
             ${s.details ? `<div class="mini pre">${esc(s.details)}</div>` : ""}${s.parts ? `<div class="mini pre"><b style="display:inline">Parts:</b> ${esc(s.parts)}</div>` : ""}${gal(filesFor("service", s.id))}</div>
             <div class="acts">${s.cost ? `<b>${money(s.cost)}</b>` : ""}${mg() ? `<button class="btn ghost small" data-svc="${s.id}">Edit</button>` : ""}</div></div>`).join("") : `<p class="mini">No service recorded yet.</p>`}</div>
       </div><div>
+        ${d.ford ? fordData(d.ford) : ""}
         <div class="card"><h3>Who used it</h3>
           ${d.checkouts.length ? d.checkouts.slice(0, 15).map((c) => `<a class="rowi" href="#/co/${c.id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(c.user_name)}</b>
             <div class="mini">${esc(fmtDT(c.out_at))} → ${c.in_at ? esc(fmtDT(c.in_at)) : "<b style='display:inline'>still out</b>"}${c.job_no ? " · job #" + esc(c.job_no) : ""}</div>

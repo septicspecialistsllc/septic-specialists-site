@@ -18,7 +18,7 @@
  * Data: fleet_* tables in the logins database (DB), created on first use (copy in fleet-db/schema.sql).
  * Photos and files: FLEET_FILES if bound, otherwise CRM_FILES under fleet/.
  */
-import { fordPull, fordSave, fordStatus } from "./fordpro.js";
+import { fordProfile, fordPull, fordSave, fordStatus } from "./fordpro.js";
 import { currentUser, json, bad, clean, nn, readJson, sendMail, mailHtml, mailText } from "./permits.js";
 import { ensureSchema as ensureStaffSchema, accessOf, nyToday, addDays, addMonths } from "./staff.js";
 import { twilioOn, twilioSend, e164 } from "./crm.js";
@@ -425,7 +425,8 @@ async function assetDetail(env, C, a) {
   const gps = await env.DB.prepare("SELECT id, device_id, name, last_lat, last_lng, last_speed, last_at FROM fleet_gps_devices WHERE asset_id = ? AND active = 1 ORDER BY last_at DESC LIMIT 1").bind(a.id).first();
   return json({ asset: a, assigned, open, schedules, dates_due: datesDue(a, today), service, checkouts, meter, issues, files, cost, today, can_manage: C.manage,
     required_training: await requiredNames(env, a), my_missing: await missingTraining(env, a, C.user.id),
-    assigned_missing: a.assigned_user_id ? await missingTraining(env, a, a.assigned_user_id) : [], gps: C.manage || C.office ? gps : null });
+    assigned_missing: a.assigned_user_id ? await missingTraining(env, a, a.assigned_user_id) : [], gps: C.manage || C.office ? gps : null,
+    ford: await fordProfile(env, a.vin).catch((e) => (console.log("ford profile", String(e)), null)) });
 }
 async function history(env, a, url) {
   const limit = Math.min(500, int(url.searchParams.get("limit")) || 200);

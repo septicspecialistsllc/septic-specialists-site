@@ -94,3 +94,7 @@ CREATE INDEX IF NOT EXISTS fleet_alerts_status ON fleet_alerts(status, at);
 -- ALTER TABLE fleet_assets ADD COLUMN block_untrained INTEGER NOT NULL DEFAULT 0;
 -- ALTER TABLE fleet_checkouts ADD COLUMN untrained TEXT;
 -- ALTER TABLE fleet_checkouts ADD COLUMN out_by TEXT;
+
+-- Latest Ford Pro Telematics data per truck, by VIN (created automatically by worker/fordpro.js).
+CREATE TABLE IF NOT EXISTS fleet_ford (
+    vin TEXT PRIMARY KEY, info TEXT, signals TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')));

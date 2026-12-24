@@ -5,7 +5,7 @@
  *   POST https://api.fordpro.com/vehicle-status-api/token          form clientId, clientSecret → access_token
  *        (expires_in is a clock time in epoch ms; tokens last 5 minutes)
  *   GET  /vehicle-status-api/v3/vehicles?page=1&size=500             enrolled vehicles: vehicleUuid, vin, vehicleName
- *   GET  /vehicle-status-api/v2/vehicles/:vehicleUuid/status?signalFilter=position,heading,ignitionStatus,odometer
+ *   GET  /vehicle-status-api/v2/vehicles/:vehicleUuid/status?signalFilter=a,b  (no filter = every signal)
  *        (a signal name Ford doesn't know fails the whole request with 400 "Invalid filters provided: [name]")
  *   Rate limit 100 requests/second per client.
  *
@@ -14,10 +14,15 @@
  * must be able to see the vehicles in Fleet Marketplace (groups), and each VIN must be on a paid Telematics product.
  *
  * Each Ford becomes GPS device "ford:<VIN>", linked by VIN to its truck in Fleet. Pulled every 5 minutes by the
- * cron, and at most once a minute while someone has a map open.
+ * cron, and at most once a minute while someone has a map open. Everything Ford sends is kept (latest values only) in
+ * fleet_ford and shown on the truck's profile; the odometer also updates the truck's miles, which drives its service reminders.
  */
 const HOST = "https://api.fordpro.com/vehicle-status-api";
-const SIGNALS = ["position", "heading", "ignitionStatus", "odometer"];
+const SIGNALS = ["position", "heading", "odometer", "speed", "ignition", ...["ignition status", "fuel level", "fuel range", "oil life", "oil life remaining", "tire pressure",
+  "tire pressure status", "battery voltage", "battery charge", "coolant temp", "engine coolant temp", "engine speed", "engine hours", "engine idle hours", "outside temperature",
+  "ambient temp", "def level", "diesel exhaust fluid level", "indicators", "indicator lights", "warning lights", "diagnostic trouble codes", "door status", "door lock status",
+  "gear lever position", "parking brake status", "seat belt status", "brake fluid", "washer fluid", "trip fuel economy", "xev battery state of charge", "xev battery range"]
+  .flatMap((x) => [x.replace(/ /g, "_"), x.replace(/ (\w)/g, (_, c) => c.toUpperCase())])].filter((x, i, a) => a.indexOf(x) === i);
 const getS = async (env, k) => { const r = await env.DB.prepare("SELECT value FROM fleet_settings WHERE key = ?").bind(k).first(); return r ? r.value : null; };
 const setS = (env, k, v) => (v === null || v === undefined || v === ""
   ? env.DB.prepare("DELETE FROM fleet_settings WHERE key = ?").bind(k).run()
@@ -59,17 +64,23 @@ async function call(env, path, tok) {
   const r = await fetch(base(env) + path, { headers: { Authorization: `Bearer ${tok.v}`, Accept: "application/json" } });
   if (r.status === 401 && !tok.fresh) { tok.v = await token(env, true); tok.fresh = true; return call(env, path, tok); }
   const text = await r.text();
-  if (!r.ok) { const e = new Error(r.status === 403 ? "Ford says the service account can't see this vehicle (403). In Fleet Marketplace → Groups, add the API user to the group the trucks are in." : `Ford answered ${r.status} for ${path.split("?")[0]}: ${text.slice(0, 200)}`); e.status = r.status; throw e; }
+  if (!r.ok) { const e = new Error(r.status === 403 ? "Ford says the service account can't see this vehicle (403). In Fleet Marketplace → Groups, add the API user to the group the trucks are in." : `Ford answered ${r.status} for ${path.split("?")[0]}: ${text.slice(0, 200)}`); e.status = r.status; e.body = text; throw e; }
   return JSON.parse(text);
 }
 
-// One vehicle's status. If Ford rejects a signal name, drop it and ask again, so an optional signal can't cost us the location.
+// One vehicle's status with every signal Ford has. No filter asks for all of them; if Ford insists on a filter, ask for
+// every name we know of and drop the ones it rejects (its 400 lists them), so an unknown name can't cost us the location.
 async function status(env, id, tok) {
+  const path = `/v2/vehicles/${encodeURIComponent(id)}/status`;
+  if (!tok.signals) {
+    try { const d = await call(env, path, tok); if (Object.keys(signalsOf(d)).length) return d; }
+    catch (e) { if (e.status !== 400) throw e; }
+  }
   let want = tok.signals || SIGNALS;
   for (;;) {
-    try { return await call(env, `/v2/vehicles/${encodeURIComponent(id)}/status?signalFilter=${want.join(",")}`, tok); }
+    try { return await call(env, `${path}?signalFilter=${want.join(",")}`, tok); }
     catch (e) {
-      const m = e.status === 400 && /Invalid filters provided: \[([^\]]*)\]/i.exec(e.message);
+      const m = e.status === 400 && /Invalid filters provided: \[([^\]]*)\]/i.exec(e.body || "");
       const bad = m ? m[1].split(",").map((x) => x.trim()) : [];
       const left = want.filter((x) => !bad.includes(x));
       if (left.length === want.length || !left.includes("position")) throw e;
@@ -84,7 +95,7 @@ async function vehicles(env, tok, force) {
   const list = [];
   for (let page = 1; page <= 20; page++) {
     const d = await call(env, `/v3/vehicles?page=${page}&size=500`, tok);
-    for (const v of d.content || []) if (v.vehicleUuid) list.push({ id: v.vehicleUuid, vin: String(v.vin || "").toUpperCase(), name: v.vehicleName || [v.year, v.make, v.model].filter(Boolean).join(" ") || null });
+    for (const v of d.content || []) if (v.vehicleUuid) list.push({ id: v.vehicleUuid, vin: String(v.vin || "").toUpperCase(), info: v, name: v.vehicleName || [v.year, v.make, v.model].filter(Boolean).join(" ") || null });
     const p = d.page || {};
     if (!p.totalPages || page >= p.totalPages) break;
   }
@@ -92,6 +103,7 @@ async function vehicles(env, tok, force) {
   return list;
 }
 
+const signalsOf = (d) => { const s = (d && d.signals) || {}; return Array.isArray(s) ? Object.assign({}, ...s) : s; };
 const val = (s) => (s && typeof s === "object" && "value" in s ? s.value : s);
 // Find a latitude/longitude pair inside a position signal, however deeply Ford nests it.
 function findPos(o, at, depth = 0) {
@@ -104,15 +116,14 @@ function findPos(o, at, depth = 0) {
 }
 // Status: signals is an object (or, in older examples, a list of one-key objects).
 function readStatus(d, v) {
-  let sig = d.signals || {};
-  if (Array.isArray(sig)) sig = Object.assign({}, ...sig);
+  const sig = signalsOf(d);
   const pos = findPos(sig.position) || findPos(d.position);
-  if (!pos) return { ...v, noLocation: true, answer: JSON.stringify(d).slice(0, 700) };
+  if (!pos) return { ...v, noLocation: true, sig, answer: JSON.stringify(d).slice(0, 700) };
   const { lat, lng } = pos;
-  const ign = val(sig.ignitionStatus ?? sig.ignition_status);
-  return { ...v, vin: String(d.vin || v.vin).toUpperCase(), lat, lng,
+  const ign = val(sig[Object.keys(sig).find((k) => /^ignition(_?status)?$/i.test(k))]);
+  return { ...v, sig, vin: String(d.vin || v.vin).toUpperCase(), lat, lng,
     heading: Number.isFinite(Number(val(sig.heading))) && val(sig.heading) !== null ? Number(val(sig.heading)) : null,
-    ignition: ign === undefined || ign === null ? null : /^(on|run|running|start|accessory)$/i.test(String(ign)) ? 1 : 0,
+    ignition: ign === undefined || ign === null ? null : /^(on|run|running|start|accessory|true|1)$/i.test(String(ign)) ? 1 : 0,
     at: toUtc(pos.at) || nowUtc() };
 }
 
@@ -174,7 +185,8 @@ export async function fordPull(env, { minGapSec = 0, raw = false } = {}) {
     const summary = { ok: true, at: started, vehicles: list.length, located: results.filter((v) => !v.noLocation).length, saved: res.saved, unmatched: res.unmatched, errors: errors.slice(0, 5) };
     const none = results.find((v) => v.noLocation);
     if (none) summary.no_location_answer = none.answer; // what Ford sent, to tell "no data yet" from "layout changed"
-    if (tok.signals) summary.not_available = SIGNALS.filter((x) => !tok.signals.includes(x));
+    try { summary.miles = await saveProfiles(env, results); } catch (e) { summary.profile_error = String(e.message || e).slice(0, 300); }
+    summary.signals = [...new Set(results.flatMap((v) => Object.keys(v.sig || {})))].sort();
     if (!list.length) summary.note = "Ford returned no vehicles. Check that the trucks are on a paid Telematics product and that the API user is in their group in Fleet Marketplace.";
     await setS(env, "fordpro_last", JSON.stringify(summary));
     return raw ? { ...summary, parsed: results.slice(0, 50).map(({ vin, name, lat, lng, at, noLocation, ignition }) => ({ vin, name, lat, lng, at, noLocation, ignition })) } : summary;
@@ -192,4 +204,104 @@ export async function fordStatus(env) {
   const devices = (await env.DB.prepare(`SELECT d.id, d.device_id, d.name, d.asset_id, d.last_at, a.name AS asset_name FROM fleet_gps_devices d
     LEFT JOIN fleet_assets a ON a.id = d.asset_id WHERE d.device_id LIKE 'ford:%' ORDER BY a.name IS NULL, a.name`).all()).results;
   return { ...cfg, last, devices };
+}
+
+/* ------------------------------------------------------------------ truck profiles */
+
+let made = null;
+const ensure = (env) => (made ||= env.DB.prepare(`CREATE TABLE IF NOT EXISTS fleet_ford (
+    vin TEXT PRIMARY KEY, info TEXT, signals TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')))`).run().catch((e) => { made = null; throw e; }));
+
+// "tirePressure" / "TIRE_PRESSURE" → "Tire pressure"
+const label = (k) => { const t = String(k).replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_-]+/g, " ").trim().toLowerCase(); return (t.charAt(0).toUpperCase() + t.slice(1)).replace(/\b(vin|abs|def|dtc|ev|xev|gps|rpm|id|uuid)\b/gi, (x) => x.toUpperCase()); };
+const isNum = (x) => x !== null && x !== "" && typeof x !== "boolean" && Number.isFinite(Number(x));
+const round = (x, d) => Number(Number(x).toFixed(d));
+// Metric → what the shop uses, but only when Ford says which unit it sent.
+function us(value, unit) {
+  const u = String(unit || "").toLowerCase().replace(/[^a-z%/]/g, "");
+  if (!isNum(value)) return { value, unit: "" };
+  const n = Number(value);
+  if (/^(km|kilometers?|kilometres?)$/.test(u)) return { value: round(n * 0.621371, 1), unit: "mi" };
+  if (/^(mi|miles?)$/.test(u)) return { value: round(n, 1), unit: "mi" };
+  if (/^(km\/h|kph|kmh|kmph|kilometersperhour)$/.test(u)) return { value: round(n * 0.621371, 0), unit: "mph" };
+  if (/^(kpa|kilopascals?)$/.test(u)) return { value: round(n * 0.145038, 0), unit: "psi" };
+  if (/^(bar)$/.test(u)) return { value: round(n * 14.5038, 0), unit: "psi" };
+  if (/^(c|celsius|degc|degreescelsius|degreecelsius)$/.test(u)) return { value: round(n * 1.8 + 32, 0), unit: "°F" };
+  if (/^(l|liters?|litres?)$/.test(u)) return { value: round(n * 0.264172, 1), unit: "gal" };
+  if (/^(percent|percentage|pct|%)$/.test(u)) return { value: round(n, 0), unit: "%" };
+  return { value: round(n, 2), unit: unit || "" };
+}
+const META = /^(timestamp|updateTime|time|unit|units|uom)$/i, PLACE = /^(position|location|gps|lat|lng|lon|latitude|longitude|altitude|heading|compass)/i;
+// Whatever shape a signal has → plain rows for the profile.
+function rowsOf(key, s, out = [], ctx = {}, depth = 0) {
+  if (s === null || s === undefined || s === "" || depth > 5 || out.length > 200) return out;
+  if (typeof s !== "object") { out.push({ label: key, ...(typeof s === "boolean" ? { value: s ? "Yes" : "No", unit: "" } : us(s, ctx.unit)), at: ctx.at || null }); return out; }
+  if (Array.isArray(s)) {
+    if (!s.length) { out.push({ label: key, value: "None", unit: "", at: ctx.at || null }); return out; }
+    if (s.every((x) => typeof x !== "object")) { out.push({ label: key, value: s.join(", "), unit: "", at: ctx.at || null }); return out; }
+    s.forEach((x, i) => { const tag = x && (x.vehicleWheel || x.wheel || x.vehicleDoor || x.door || x.name || x.code || x.type); rowsOf(`${key} · ${tag ? label(tag) : i + 1}`, x, out, ctx, depth + 1); });
+    return out;
+  }
+  const c = { unit: s.unit || s.units || s.uom || ctx.unit, at: s.timestamp || s.updateTime || s.time || ctx.at };
+  if ("value" in s) rowsOf(key, s.value, out, c, depth + 1);
+  for (const k of Object.keys(s)) if (k !== "value" && !META.test(k) && !(depth && /^(vehicleWheel|wheel|vehicleDoor|door)$/.test(k))) rowsOf(`${key} · ${label(k)}`, s[k], out, c, depth + 1);
+  return out;
+}
+// Miles from Ford's odometer. Null when Ford doesn't say miles or km: a guess would throw off the service reminders.
+function odometer(sig) {
+  const k = Object.keys(sig).find((x) => /^odometer/i.test(x)); if (!k) return null;
+  const r = rowsOf("o", sig[k]).find((x) => isNum(x.value)); if (!r) return null;
+  if (r.unit === "mi") return Number(r.value) > 0 ? { miles: Math.floor(r.value) } : null;
+  if (/miles$/i.test(k)) return { miles: Math.floor(r.value) };
+  if (/(km|kilometers)$/i.test(k)) return { miles: Math.floor(r.value * 0.621371) };
+  return null;
+}
+
+async function saveProfiles(env, list) {
+  await ensure(env);
+  const have = new Map((await env.DB.prepare("SELECT vin, info, signals FROM fleet_ford").all()).results.map((r) => [r.vin, r]));
+  const assets = new Map((await env.DB.prepare("SELECT id, upper(trim(vin)) AS vin, year, make, model, plate, meter, meter_type FROM fleet_assets WHERE active = 1 AND vin IS NOT NULL").all()).results.map((a) => [a.vin, a]));
+  const out = {}, today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  for (const v of list) {
+    if (!v.vin) continue;
+    const old = have.get(v.vin), info = JSON.stringify(v.info || {});
+    // Keep the last known value of anything Ford leaves out this time.
+    let prev = {}; try { prev = JSON.parse((old && old.signals) || "{}"); } catch {}
+    const signals = JSON.stringify({ ...prev, ...Object.fromEntries(Object.entries(v.sig || {}).filter(([, x]) => x !== null && x !== undefined)) });
+    if (!old || old.info !== info || old.signals !== signals)
+      await env.DB.prepare("INSERT INTO fleet_ford (vin, info, signals, updated_at) VALUES (?, ?, ?, datetime('now')) ON CONFLICT(vin) DO UPDATE SET info = excluded.info, signals = excluded.signals, updated_at = excluded.updated_at").bind(v.vin, info, signals).run();
+    const a = assets.get(v.vin); if (!a) continue;
+    // Fill blanks on the profile; never overwrite what the office typed.
+    const f = v.info || {}, plate = f.licensePlate || f.licensePlateNumber || f.plate, fill = {};
+    if (!a.year && isNum(f.year || f.modelYear)) fill.year = Number(f.year || f.modelYear);
+    if (!a.make && typeof f.make === "string" && f.make) fill.make = f.make;
+    if (!a.model && typeof f.model === "string" && f.model) fill.model = f.model;
+    if (!a.plate && typeof plate === "string" && plate) fill.plate = plate;
+    const ks = Object.keys(fill);
+    if (ks.length) await env.DB.prepare(`UPDATE fleet_assets SET ${ks.map((k) => k + " = ?").join(", ")}, updated_at = datetime('now') WHERE id = ?`).bind(...ks.map((k) => fill[k]), a.id).run();
+    const o = odometer(v.sig || {}); if (!o || a.meter_type !== "miles") continue;
+    out[v.vin.slice(-6)] = o.miles;
+    if (a.meter !== null && a.meter !== undefined && o.miles <= a.meter) continue; // never roll the miles back
+    await env.DB.prepare("UPDATE fleet_assets SET meter = ?, meter_at = datetime('now') WHERE id = ? AND (meter IS NULL OR meter < ?)").bind(o.miles, a.id, o.miles).run();
+    // One line a day in the readings list, kept at the day's latest miles.
+    const day = await env.DB.prepare("SELECT id, at FROM fleet_meter WHERE asset_id = ? AND source = 'Ford Pro' ORDER BY id DESC LIMIT 1").bind(a.id).first();
+    if (day && new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(day.at.replace(" ", "T") + "Z")) === today)
+      await env.DB.prepare("UPDATE fleet_meter SET value = ?, at = datetime('now') WHERE id = ?").bind(o.miles, day.id).run();
+    else await env.DB.prepare("INSERT INTO fleet_meter (asset_id, value, source, user_name) VALUES (?, ?, 'Ford Pro', 'Automatic')").bind(a.id, o.miles).run();
+  }
+  return out;
+}
+
+// For the truck's profile page. Location is left out here: the map has it, with its own permission.
+export async function fordProfile(env, vin) {
+  if (!vin) return null;
+  await ensure(env);
+  const r = await env.DB.prepare("SELECT * FROM fleet_ford WHERE vin = ?").bind(String(vin).trim().toUpperCase()).first();
+  if (!r) return null;
+  let info = {}, sig = {}; try { info = JSON.parse(r.info || "{}"); sig = JSON.parse(r.signals || "{}"); } catch {}
+  const rows = [], about = [];
+  for (const k of Object.keys(sig)) if (!PLACE.test(k)) rowsOf(label(k), sig[k], rows);
+  for (const k of Object.keys(info)) if (!PLACE.test(k) && !/uuid$|Id$|^id$|^vin$/i.test(k)) rowsOf(label(k), info[k], about);
+  for (const x of rows) x.at = toUtc(x.at);
+  return { rows: rows.slice(0, 200), about: about.slice(0, 60), updated_at: r.updated_at };
 }
