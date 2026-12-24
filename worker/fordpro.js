@@ -265,6 +265,27 @@ function tires(sig) {
   });
 }
 
+// What needs attention on a truck. `near` uses slightly looser limits, to tell "fixed" from "right at the edge".
+export function warningsOf(sig, near = false) {
+  const out = [];
+  for (const t of Array.isArray(sig.tirePressure) ? sig.tirePressure : []) {
+    if (!t || !isNum(t.value) || !(Number(t.wheelPlacardValue) > 0)) continue;
+    const ratio = Number(t.value) / Number(t.wheelPlacardValue); if (ratio > (near ? 0.93 : 0.9)) continue;
+    const wheel = label(t.wheel || t.vehicleWheel || "A"), unit = t.unit || UNIT.tirePressure, very = ratio <= 0.75;
+    out.push({ kind: "tire:" + (t.wheel || t.vehicleWheel || "?"), level: very ? 2 : 1, what: `${wheel} tire`, short: `${very ? "Very low" : "Low"} tire`, detail: `${us(t.value, unit).value} psi, should be ${us(t.wheelPlacardValue, unit).value}${very ? " (very low)" : ""}` });
+  }
+  const oil = val(sig.oilLifeRemaining);
+  if (isNum(oil) && Number(oil) < (near ? 15 : 10)) out.push({ kind: "oil", level: Number(oil) <= 0 ? 2 : 1, what: "Oil life", short: `Oil ${Math.round(oil)}%`, detail: `${Math.round(oil)}% left` });
+  return out;
+}
+// Warnings for every truck on Ford Pro, by VIN (the equipment list).
+export async function fordWarnings(env) {
+  await ensure(env);
+  const m = new Map();
+  for (const r of (await env.DB.prepare("SELECT vin, signals FROM fleet_ford").all()).results) { try { m.set(r.vin, warningsOf(JSON.parse(r.signals || "{}"))); } catch {} }
+  return m;
+}
+
 async function saveProfiles(env, list) {
   await ensure(env);
   const have = new Map((await env.DB.prepare("SELECT vin, info, signals FROM fleet_ford").all()).results.map((r) => [r.vin, r]));
@@ -311,5 +332,5 @@ export async function fordProfile(env, vin) {
   for (const k of Object.keys(sig)) if (!PLACE.test(k) && k !== "odometer" && k !== "tirePressure") rowsOf(label(k), sig[k], rows, { unit: UNIT[k] }); // miles and tires have their own boxes
   for (const k of Object.keys(info)) if (!PLACE.test(k) && !/uuid$|Id$|^id$|^vin$/i.test(k)) rowsOf(label(k), info[k], about);
   for (const x of rows) x.at = toUtc(x.at);
-  return { tires: tires(sig), rows: rows.slice(0, 200), about: about.slice(0, 60), updated_at: r.updated_at };
+  return { warnings: warningsOf(sig), tires: tires(sig), rows: rows.slice(0, 200), about: about.slice(0, 60), updated_at: r.updated_at };
 }

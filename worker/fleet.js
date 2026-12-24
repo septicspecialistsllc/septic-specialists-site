@@ -18,7 +18,7 @@
  * Data: fleet_* tables in the logins database (DB), created on first use (copy in fleet-db/schema.sql).
  * Photos and files: FLEET_FILES if bound, otherwise CRM_FILES under fleet/.
  */
-import { fordProfile, fordPull, fordSave, fordStatus } from "./fordpro.js";
+import { fordProfile, fordPull, fordSave, fordStatus, fordWarnings } from "./fordpro.js";
 import { currentUser, json, bad, clean, nn, readJson, sendMail, mailHtml, mailText } from "./permits.js";
 import { ensureSchema as ensureStaffSchema, accessOf, nyToday, addDays, addMonths } from "./staff.js";
 import { twilioOn, twilioSend, e164 } from "./crm.js";
@@ -339,7 +339,9 @@ async function listAssets(env, url) {
     FROM fleet_assets a LEFT JOIN fleet_checkouts c ON c.asset_id = a.id AND c.in_at IS NULL
     ${all ? "" : "WHERE a.active = 1"} ORDER BY a.active DESC, a.kind, a.unit_no, a.name`).all()).results;
   const sched = (await env.DB.prepare("SELECT * FROM fleet_schedules WHERE active = 1").all()).results;
+  const ford = await fordWarnings(env).catch(() => new Map());
   for (const a of rows) {
+    a.warnings = [...new Set((ford.get(String(a.vin || "").trim().toUpperCase()) || []).map((w) => w.short))];
     const ds = sched.filter((s) => s.asset_id === a.id).map((s) => ({ name: s.name, ...dueOf(s, a, today) })).concat(datesDue(a, today));
     const worst = ds.reduce((w, d) => (RANK[d.status] > RANK[w] ? d.status : w), "ok");
     a.due = worst; a.due_items = ds.filter((d) => d.status === "overdue" || d.status === "soon").map((d) => d.name);
