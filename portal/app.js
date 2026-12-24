@@ -114,8 +114,8 @@
            : stats(stat(s.to_sign, "To sign", "warn"), stat(s.my_pending, "Requests pending"), stat(s.new_stubs, "New pay stubs"))}
       <a class="open" href="/staff/">Open Staff <span>›</span></a></div>`);
     }
-    if (role === "crew" || role === "admin" || role === "staff") tiles.push(`<div class="tile training"><a class="hd" href="/training/"><div class="ico">${I.training}</div><div><h2>Training</h2><div class="d">Installer lessons for these apps · Capacitación en español</div></div></a>
-      ${role !== "crew" ? `<div class="quick"><a href="/training/#trainer">For the trainer</a></div>` : ""}
+    tiles.push(`<div class="tile training"><a class="hd" href="/training/"><div class="ico">${I.training}</div><div><h2>Training</h2><div class="d">${role === "inspector" ? "How to use the inspector portal" : role === "driver" ? "Truck driver lessons" : role === "crew" ? "Installer and service lessons" : "Lessons for installers, service techs, drivers and the inspector"} · En español también</div></div></a>
+      ${office ? `<div class="quick"><a href="/training/#trainer">For the trainer</a></div>` : ""}
       <a class="open" href="/training/">Open Training <span>›</span></a></div>`);
     const hr = new Date().getHours();
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>

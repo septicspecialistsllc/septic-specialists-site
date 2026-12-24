@@ -347,7 +347,7 @@ Photo, video and voice troubleshooting for the installation and service crews. A
 
 ## Training (/training)
 
-Installer lessons in English and Spanish, one page: `training/index.html` (lessons are the `L` list; trainer notes are `TR`). A **Training** tile shows on the portal for installers / techs and the office. It needs a team login. Checkmarks are kept on each person's phone; the official record is Staff → Training. When a button is renamed in an app, change the lesson too.
+Lessons in English and Spanish, one page: `training/index.html` (lessons are the `L` list; `K` says which lessons each course has: installer, service, driver, inspector; trainer notes are `TR`). A **Training** tile shows on the portal for every login; each role sees its own courses and the office sees all. The driver lesson `dump-station` describes the paper-ticket stopgap: rewrite it when the dump station receipt is built. It needs a team login. Checkmarks are kept on each person's phone; the official record is Staff → Training. When a button is renamed in an app, change the lesson too.
 
 ## Paralegal (/paralegal)
 

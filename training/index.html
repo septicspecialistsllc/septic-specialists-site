@@ -1,6 +1,6 @@
 <!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8">
-<title>Installer portal training</title>
+<title>Team training</title>
 <meta name="robots" content="noindex, nofollow">
 <meta name="theme-color" content="#1F3D0C">
 <link rel="icon" type="image/png" href="/portal/icon-192.png">
@@ -34,6 +34,7 @@ header{background:var(--forest);color:#fff}
 <style>
 .hero{background:var(--forest);color:#e4f2d2;padding:14px 0 30px}
 .hero h1{color:#fff;font-size:clamp(34px,8vw,52px);margin-bottom:10px}
+.tk{display:flex;flex-wrap:wrap;gap:8px;margin:4px 0 20px}.tk a{min-height:44px;display:flex;align-items:center;padding:0 14px;border-radius:11px;background:#ffffff1f;color:#fff;font-weight:700;font-size:15px;text-decoration:none}.tk [aria-current]{background:#fff;color:var(--forest)}
 .hero p{max-width:56ch}
 .prog{display:flex;align-items:center;gap:14px;margin:20px 0}.prog b{color:#fff;white-space:nowrap}
 .prog i{flex:1;max-width:420px;height:12px;border-radius:6px;background:#ffffff2b;overflow:hidden}.prog i span{display:block;height:100%;background:var(--lime)}
@@ -77,7 +78,7 @@ a.b{display:inline-flex;align-items:center;justify-content:center;padding:14px 2
 <script>
 {
 const L=[
-{id:"log-in",g:0,t:["Get into the portal","Entra al portal"],
+{id:"log-in",t:["Get into the portal","Entra al portal"],
  w:["One login opens everything: your jobs, materials, trucks and hours.","Un solo usuario abre todo: tus trabajos, materiales, camiones y horas."],
  s:[["Open the email from the office and choose your password. The link works for 7 days.","Abre el correo de la oficina y crea tu contraseña. El enlace sirve por 7 días."],
  ["On your phone go to **@@/team**.","En tu teléfono entra a **@@/team**."],
@@ -89,7 +90,7 @@ const L=[
  q:["A coworker forgot his password. What should he do?","Un compañero olvidó su contraseña. ¿Qué debe hacer?"],
  a:[["Use your login for today","Usar tu usuario por hoy"],["Tap Forgot password? on the login page","Tocar Forgot password? en la página de entrada",1],["Skip the portal until next week","No usar el portal hasta la próxima semana"]],
  e:["He gets a reset link by email. His work has to be under his own name.","Le llega un enlace por correo. Su trabajo tiene que quedar a su propio nombre."]},
-{id:"my-day",g:0,t:["See your jobs","Mira tus trabajos"],
+{id:"my-day",t:["See your jobs","Mira tus trabajos"],
  w:["My day shows where you're going, when, and what the work is.","My day (Mi día) te dice a dónde vas, a qué hora y qué trabajo es."],
  s:[["On the portal, tap **Open my day**.","En el portal, toca **Open my day** (Abrir mi día)."],
  ["Your next job is at the top. Below it is your schedule for the next 7 days.","Tu próximo trabajo está arriba. Abajo está tu horario de los próximos 7 días."],
@@ -97,11 +98,11 @@ const L=[
  ["When you're ready to leave, tap **Navigate** and pick your maps app.","Cuando estés listo para salir, toca **Navigate** (Navegar) y elige tu aplicación de mapas."]],
  p:["My day",["h","Next job",2],["x","8:00am–4:00pm · #1205 Sample job"],["d","Open job",3],["x","Navigate",4],["g","Check in"]],
  c:["If a job is missing or it says your login isn't linked to the schedule, call the office before you leave the shop.","Si falta un trabajo o dice que tu usuario no está conectado al horario, llama a la oficina antes de salir del taller."],
- r:["Open your next job and tell your trainer the address, the start time and what's being installed.","Abre tu próximo trabajo y dile a tu instructor la dirección, la hora y qué se va a instalar."],
- q:["Where do you read what's being installed?","¿Dónde lees qué se va a instalar?"],
+ r:["Open your next job and tell your trainer the address, the start time and what the work is.","Abre tu próximo trabajo y dile a tu instructor la dirección, la hora y cuál es el trabajo."],
+ q:["Where do you read what the work is?","¿Dónde lees cuál es el trabajo?"],
  a:[["Open job","Open job (Abrir trabajo)",1],["Navigate","Navigate (Navegar)"],["My progress","My progress (Mi progreso)"]],
- e:["The job page has the description, the work list and the permit papers.","La página del trabajo tiene la descripción, la lista de trabajo y los papeles del permiso."]},
-{id:"take-equipment",g:0,t:["Take a truck or machine","Saca un camión o una máquina"],
+ e:["The job page has the description, the work list and the notes.","La página del trabajo tiene la descripción, la lista de trabajo y las notas."]},
+{id:"take-equipment",t:["Take a truck or machine","Saca un camión o una máquina"],
  w:["This shows who has it, and the photos protect you if damage was already there.","Así se sabe quién lo tiene, y las fotos te protegen si el daño ya estaba."],
  s:[["Open **Fleet & equipment** and tap **Scan to check out**.","Abre **Fleet & equipment** (Vehículos y equipo) y toca **Scan to check out** (Escanear para sacar)."],
  ["Scan the QR tag, or the VIN sticker in the door. You can also pick it from the list. Then tap **Check out**.","Escanea la etiqueta QR o la calcomanía VIN de la puerta. También puedes elegirlo de la lista. Luego toca **Check out** (Sacar)."],
@@ -114,7 +115,7 @@ const L=[
  q:["You see a dent before you leave. What do you do?","Ves un golpe antes de salir. ¿Qué haces?"],
  a:[["Nothing, it isn't yours","Nada, no fue tuyo"],["Tell someone at the end of the week","Avisar al final de la semana"],["Photograph it during check-out","Tomarle foto al sacarlo",1]],
  e:["The photo has the date and shows the dent was there before you took it.","La foto lleva la fecha y muestra que el golpe ya estaba antes."]},
-{id:"materials",g:0,t:["Pull materials","Saca los materiales"],
+{id:"materials",t:["Pull materials","Saca los materiales"],
  w:["What you take is recorded on the job, and the office knows what to reorder.","Lo que sacas queda en el trabajo y la oficina sabe qué volver a pedir."],
  s:[["Open **Inventory** and tap **Choose job**. Tap your job, or type the job number and tap **Look up**.","Abre **Inventory** (Inventario) y toca **Choose job** (Elegir trabajo). Toca tu trabajo, o escribe el número y toca **Look up** (Buscar)."],
  ["Is there a list from the office? Tap it. It shows what you need and where it's kept.","¿Hay una lista de la oficina? Tócala. Dice qué necesitas y dónde está."],
@@ -126,7 +127,7 @@ const L=[
  q:["The list says 40 chambers. There are only 32. What do you enter?","La lista pide 40 cámaras. Solo hay 32. ¿Qué pones?"],
  a:[["32","32",1],["40, and tell someone later","40, y avisar después"],["Nothing until all 40 are here","Nada hasta que lleguen las 40"]],
  e:["Enter 32. The office is emailed about the missing 8.","Pon 32. La oficina recibe un correo por las 8 que faltan."]},
-{id:"arrive",g:1,t:["Arrive and check in","Llega y registra tu llegada"],
+{id:"arrive",t:["Arrive and check in","Llega y registra tu llegada"],
  w:["The office sees you're on site, and before-photos protect you and the customer.","La oficina ve que ya llegaste, y las fotos de antes te protegen a ti y al cliente."],
  s:[["When you get there, open the job and tap **Check in** at the bottom.","Al llegar, abre el trabajo y toca **Check in** (Registrar llegada) abajo."],
  ["The app reminds you to take site photos. Tap **Open camera**.","La aplicación te recuerda tomar fotos. Toca **Open camera** (Abrir cámara)."],
@@ -134,11 +135,11 @@ const L=[
  ["Tap **Save**. The photos aren't on the job until you do.","Toca **Save** (Guardar). Las fotos no quedan en el trabajo hasta que lo hagas."]],
  p:["Job #1205",["h","Take site photos"],["x","You're checked in. Before you start, take photos of the site."],["g","Open camera",2],["x","Save 6",4],["d","Check in",1]],
  c:["In a job, Check in means “I'm here.” In Fleet, Check in means “I'm bringing it back.” Same words, different app.","En un trabajo, Check in quiere decir “ya llegué”. En Fleet, Check in quiere decir “lo estoy devolviendo”. Mismas palabras, otra aplicación."],
- r:["Check in at a real job and save at least 4 photos before any digging.","Registra tu llegada en un trabajo real y guarda por lo menos 4 fotos antes de excavar."],
+ r:["Check in at a real job and save at least 4 photos before any work starts.","Registra tu llegada en un trabajo real y guarda por lo menos 4 fotos antes de empezar a trabajar."],
  q:["When do you take the first photos?","¿Cuándo tomas las primeras fotos?"],
  a:[["When the job is finished","Cuando termina el trabajo"],["Before any work starts","Antes de empezar a trabajar",1],["Only if something breaks","Solo si algo se rompe"]],
  e:["Before-photos show how the yard, driveway and lids looked when you got there.","Las fotos de antes muestran cómo estaban el patio, la entrada y las tapas cuando llegaste."]},
-{id:"permit",g:1,t:["Read the permit and site plan","Lee el permiso y el plano"],
+{id:"permit",t:["Read the permit and site plan","Lee el permiso y el plano"],
  w:["The system has to go in the way the permit says, or it can fail inspection.","El sistema se instala como dice el permiso, o puede no pasar la inspección."],
  s:[["Open the job. The papers are near the top, under the address.","Abre el trabajo. Los papeles están arriba, debajo de la dirección."],
  ["Tap **Permit** and check the tank size, drain field and elevations.","Toca **Permit** (Permiso) y revisa el tamaño del tanque, el campo de drenaje y las elevaciones."],
@@ -149,7 +150,7 @@ const L=[
  q:["There's a well that isn't on the plan. What do you do?","Hay un pozo que no está en el plano. ¿Qué haces?"],
  a:[["Move the drain field yourself","Mover el campo de drenaje tú mismo"],["Follow the plan anyway","Seguir el plano de todos modos"],["Stop and call the office","Detenerte y llamar a la oficina",1]],
  e:["The permit may have to change first. The office handles that.","Puede que primero haya que cambiar el permiso. De eso se encarga la oficina."]},
-{id:"photos-notes",g:1,t:["Add photos and notes","Agrega fotos y notas"],
+{id:"photos-notes",t:["Add photos and notes","Agrega fotos y notas"],
  w:["Once it's covered with dirt, your photos are the only way to see it.","Cuando se tapa con tierra, tus fotos son la única manera de verlo."],
  s:[["In the job, tap the camera at the bottom.","En el trabajo, toca la cámara que está abajo."],
  ["Take photos before you cover anything: tank, pipe, chambers and connections. Then tap **Save**.","Toma fotos antes de tapar cualquier cosa: tanque, tubería, cámaras y conexiones. Luego toca **Save** (Guardar)."],
@@ -161,20 +162,20 @@ const L=[
  q:["What's the most important time to take photos?","¿Cuál es el momento más importante para tomar fotos?"],
  a:[["Before it's covered with dirt","Antes de taparlo con tierra",1],["The next morning","A la mañana siguiente"],["When the customer asks","Cuando el cliente las pida"]],
  e:["After backfill nobody can see the tank, pipe or chambers.","Después de rellenar ya nadie puede ver el tanque, la tubería ni las cámaras."]},
-{id:"field-helper",g:1,t:["Ask the Field Helper","Pregúntale al Field Helper"],
+{id:"field-helper",t:["Ask the Field Helper","Pregúntale al Field Helper"],
  w:["Stuck? Show it a photo or just talk. It answers in English or Spanish.","¿Tienes un problema? Enséñale una foto o solo háblale. Contesta en español o inglés."],
  s:[["In the job tap **•••**, then **Field Helper**. Your job is already attached.","En el trabajo toca **•••** y luego **Field Helper** (Ayudante). Tu trabajo ya va incluido."],
- ["Pick **Installation**.","Elige **Installation** (Instalación)."],
+ ["Pick **Service call** or **Installation**.","Elige **Service call** (Servicio) o **Installation** (Instalación)."],
  ["Tap **Photo** or **Video**. Get the label of the pump, panel or part.","Toca **Photo** (Foto) o **Video**. Incluye la etiqueta de la bomba, el panel o la pieza."],
  ["Tap **Talk**, say the problem, then tap **Done, send it**.","Toca **Talk** (Hablar), di el problema y toca **Done, send it** (Listo, enviar)."],
  ["Fixed it? Tap **Save to job** and write what you found.","¿Lo arreglaste? Toca **Save to job** (Guardar en el trabajo) y escribe qué encontraste."]],
- p:["Field Helper",["d","Installation",2],["x","Photo · Video",3],["f","What's going on?"],["g","Talk",4],["x","Save to job",5]],
+ p:["Field Helper",["d","Service call · Installation",2],["x","Photo · Video",3],["f","What's going on?"],["g","Talk",4],["x","Save to job",5]],
  c:["It can be wrong. Follow the permit and the office first. Shut the power off before you touch a panel, and never go inside a tank.","Se puede equivocar. Primero siguen el permiso y la oficina. Corta la electricidad antes de tocar un panel y nunca te metas en un tanque."],
  r:["Ask it one question with a photo, using your voice.","Hazle una pregunta con una foto, usando tu voz."],
  q:["Its answer doesn't match the permit. What do you follow?","Su respuesta no coincide con el permiso. ¿Qué sigues?"],
  a:[["The Field Helper","El Field Helper"],["The permit, and call the office","El permiso, y llamas a la oficina",1],["Whichever is faster","Lo que sea más rápido"]],
  e:["The permit is what the inspector checks. The helper only gives ideas.","El permiso es lo que revisa el inspector. El ayudante solo da ideas."]},
-{id:"as-built",g:2,t:["Draw what you installed","Dibuja lo que instalaste"],
+{id:"as-built",t:["Draw what you installed","Dibuja lo que instalaste"],
  w:["The as-built shows where everything really went, for the permit and the next crew.","El as-built (plano final) muestra dónde quedó todo, para el permiso y la próxima cuadrilla."],
  s:[["In the job, tap **As-built**.","En el trabajo, toca **As-built** (Plano final)."],
  ["It starts from the permit site plan. Move or change whatever went in differently.","Empieza con el plano del permiso. Mueve o cambia lo que quedó diferente."],
@@ -185,19 +186,19 @@ const L=[
  q:["The tank went in 4 feet from where the plan showed it. What do you do?","El tanque quedó a 4 pies de donde decía el plano. ¿Qué haces?"],
  a:[["Leave the drawing alone","Dejar el dibujo igual"],["Only put it in a text","Solo mandar un mensaje"],["Move it on the as-built and tell the office","Moverlo en el as-built y avisar a la oficina",1]],
  e:["The drawing has to match the ground. The office checks if the permit needs a change.","El dibujo tiene que coincidir con el terreno. La oficina revisa si hay que cambiar el permiso."]},
-{id:"finish",g:2,t:["Finish the job","Termina el trabajo"],
+{id:"finish",t:["Check out and write up the job","Registra tu salida y describe el trabajo"],
  w:["What you write here prints on the customer's invoice.","Lo que escribes aquí sale en la factura del cliente."],
  s:[["Take your finished photos and tap **Save**.","Toma las fotos finales y toca **Save** (Guardar)."],
  ["Tap **Check out** at the bottom. It ends your time on that job.","Toca **Check out** (Registrar salida) abajo. Termina tu tiempo en ese trabajo."],
  ["The **Completed work** box opens. Type a few words about what you did and tap **Help me write**.","Se abre **Completed work** (Trabajo terminado). Escribe unas palabras de lo que hiciste y toca **Help me write** (Ayúdame a escribir)."],
  ["Read it, fix anything that's wrong, then tap **Save**.","Léelo, corrige lo que esté mal y toca **Save** (Guardar)."]],
- p:["Job #1205",["d","Check out",2],["h","Completed work"],["f","installed 1050 tank, 40 chambers",3],["x","Help me write",3],["g","Save",4]],
+ p:["Job #1205",["d","Check out",2],["h","Completed work"],["f","A few words about what you did",3],["x","Help me write",3],["g","Save",4]],
  c:["Never save work you didn't do. The customer pays from this. If you can't read it well in English, ask someone to check it with you.","Nunca guardes trabajo que no hiciste. Con esto se le cobra al cliente. Si no lo entiendes bien en inglés, pide que alguien lo revise contigo."],
  r:["Check out of a real job and save the completed work.","Registra tu salida de un trabajo real y guarda el trabajo terminado."],
  q:["The AI wrote that you replaced a pump, but you didn't. What do you do?","La IA escribió que cambiaste una bomba, pero no lo hiciste. ¿Qué haces?"],
  a:[["Take it out, then save","Quitarlo y luego guardar",1],["Save it, the office will notice","Guardarlo, la oficina se dará cuenta"],["Leave the box empty","Dejar el cuadro vacío"]],
  e:["You were there. Only you know what was really done.","Tú estuviste ahí. Solo tú sabes qué se hizo de verdad."]},
-{id:"return-equipment",g:2,t:["Bring it back","Devuelve el equipo"],
+{id:"return-equipment",t:["Bring it back","Devuelve el equipo"],
  w:["Until you check it in, it's still in your name.","Hasta que lo devuelvas en el sistema, sigue a tu nombre."],
  s:[["Open **Fleet & equipment**. Under **Checked out to you**, tap **Check in**.","Abre **Fleet & equipment**. En **Checked out to you** (A tu nombre), toca **Check in** (Devolver)."],
  ["Type the miles or hours now.","Escribe las millas u horas de este momento."],
@@ -209,7 +210,7 @@ const L=[
  q:["The brakes feel soft on the way back. What do you do?","Los frenos se sienten flojos al regresar. ¿Qué haces?"],
  a:[["Mention it next week","Decirlo la próxima semana"],["Write it down and tick Unsafe","Escribirlo y marcar Unsafe",1],["Just park it","Solo estacionarlo"]],
  e:["Unsafe takes it out of service until it's fixed, and tells the office.","Unsafe lo saca de servicio hasta que se arregle y avisa a la oficina."]},
-{id:"get-help",g:3,t:["Get help on the road","Pide ayuda en el camino"],
+{id:"get-help",t:["Get help on the road","Pide ayuda en el camino"],
  w:["The red button sends the office your location when a truck or machine is in trouble.","El botón rojo manda tu ubicación a la oficina cuando un camión o una máquina tiene un problema."],
  s:[["Anyone hurt or in danger? **Call 911 first.**","¿Alguien está herido o en peligro? **Llama primero al 911.**"],
  ["On the portal, tap the red button **Vehicle or equipment trouble? Get help**.","En el portal, toca el botón rojo **Vehicle or equipment trouble? Get help** (Pedir ayuda)."],
@@ -222,7 +223,7 @@ const L=[
  q:["There's a crash and someone is hurt. What's first?","Hay un choque y alguien está herido. ¿Qué va primero?"],
  a:[["The red button","El botón rojo"],["Photos of the truck","Fotos del camión"],["Call 911","Llamar al 911",1]],
  e:["911 first. Then the red button, so the office can come to you.","Primero el 911. Después el botón rojo, para que la oficina te encuentre."]},
-{id:"hours",g:3,t:["Hours, pay and time off","Horas, pago y días libres"],
+{id:"hours",t:["Hours, pay and time off","Horas, pago y días libres"],
  w:["You can check these yourself, any time.","Puedes revisar todo esto tú mismo, a cualquier hora."],
  s:[["Open **Staff**. Your hours and pay stubs are on the bottom menu.","Abre **Staff** (Personal). Tus horas y talones de pago están en el menú de abajo."],
  ["See **Missing punch**? Tell the office the same day.","¿Ves **Missing punch** (Falta una marca)? Avisa a la oficina el mismo día."],
@@ -234,10 +235,185 @@ const L=[
  q:["You checked in at the job. Are you clocked in for pay?","Registraste tu llegada al trabajo. ¿Ya marcaste tus horas de pago?"],
  a:[["No, that's in uAttend","No, eso es en uAttend",1],["Yes, it's the same thing","Sí, es lo mismo"],["Only on Mondays","Solo los lunes"]],
  e:["uAttend is for your pay. Job check-in shows the office where you are.","uAttend es para tu pago. El Check in del trabajo le dice a la oficina dónde estás."]}
+,{id:"service-photos",t:["Photograph what you find and fix","Toma fotos de lo que encuentras y arreglas"],
+ w:["Photos show the customer why the repair was needed, and help the next tech.","Las fotos le muestran al cliente por qué hacía falta la reparación y ayudan al próximo técnico."],
+ s:[["In the job, tap the camera at the bottom.","En el trabajo, toca la cámara que está abajo."],
+ ["Tap the tag at the top to label the next photos, such as Pump, Control panel or Damage.","Toca la etiqueta de arriba para marcar las siguientes fotos, como Pump (Bomba), Control panel (Panel) o Damage (Daño)."],
+ ["Photograph the problem, the part's label with the model number, and the finished repair. Then tap **Save**.","Toma foto del problema, de la etiqueta de la pieza con el modelo y de la reparación terminada. Luego toca **Save** (Guardar)."],
+ ["Tap the note button and write what you found. Tap **Add note**.","Toca el botón de nota y escribe qué encontraste. Toca **Add note** (Agregar nota)."]],
+ p:["Job #1205",["x","Camera",1],["x","Tag: Pump",2],["g","Save 5",3],["x","Note",4],["f","What happened, what you found"],["g","Add note",4]],
+ c:["Found a second problem? Photograph it and call the office before you do extra work. The customer has to approve it first.","¿Encontraste otro problema? Tómale foto y llama a la oficina antes de hacer trabajo extra. El cliente tiene que aprobarlo primero."],
+ r:["On a real service call, save photos of the problem, the part label and the repair, plus one note.","En un servicio real, guarda fotos del problema, la etiqueta de la pieza y la reparación, más una nota."],
+ q:["You find a cracked lid while fixing a pump. What do you do?","Encuentras una tapa rota mientras arreglas una bomba. ¿Qué haces?"],
+ a:[["Replace it and add it to the bill","Cambiarla y agregarla a la cuenta"],["Photograph it and call the office","Tomarle foto y llamar a la oficina",1],["Say nothing","No decir nada"]],
+ e:["The office can price it and get the customer's OK while you're still there.","La oficina puede dar el precio y pedir la aprobación mientras sigues ahí."]}
+,{id:"checklist",t:["Checklists and forms","Listas y formularios"],
+ w:["They make sure nothing is skipped, and the paperwork is done before you leave.","Aseguran que no se olvide nada y que los papeles queden listos antes de irte."],
+ s:[["In the job, scroll down to **Checklist**. Tick each step after you do it.","En el trabajo, baja a **Checklist** (Lista). Marca cada paso después de hacerlo."],
+ ["Need a form, such as a maintenance report? Tap **•••**, then **Form**.","¿Necesitas un formulario, como un reporte de mantenimiento? Toca **•••** y luego **Form** (Formulario)."],
+ ["Pick the form. Much of it is already filled in from the job. Check it and fill in the rest.","Elige el formulario. Gran parte ya viene llena con los datos del trabajo. Revísalo y llena lo que falta."],
+ ["Tap **Preview** to look it over, then **Save to job**.","Toca **Preview** (Vista previa) para revisarlo y luego **Save to job** (Guardar en el trabajo)."]],
+ p:["Job #1205",["h","Checklist 2/3"],["x","☑ Test the alarm",1],["x","☐ Clean the filter",1],["x","Form",2],["f","Check and fill in",3],["g","Save to job",4]],
+ c:["Never tick a step you didn't do. If the checklist is empty or the form isn't there, ask the office.","Nunca marques un paso que no hiciste. Si la lista está vacía o no aparece el formulario, pregunta a la oficina."],
+ r:["Finish the checklist on a real job, and fill in one form if the job needs one.","Completa la lista de un trabajo real y llena un formulario si el trabajo lo necesita."],
+ q:["When do you tick a step?","¿Cuándo marcas un paso?"],
+ a:[["All at once in the morning","Todos juntos por la mañana"],["At home that night","En casa por la noche"],["Right after you do it","Justo después de hacerlo",1]],
+ e:["The office can see each step as it's done, with your name and the time.","La oficina ve cada paso cuando se termina, con tu nombre y la hora."]}
+,{id:"customer",t:["Text the customer and get a signature","Escribe al cliente y pide su firma"],
+ w:["The conversation and the signature stay on the job, so there's no argument later.","La conversación y la firma quedan en el trabajo, así no hay discusión después."],
+ s:[["In the job tap **•••**. Use **Call customer** or **Send text message**.","En el trabajo toca **•••**. Usa **Call customer** (Llamar al cliente) o **Send text message** (Enviar mensaje)."],
+ ["Check the name and number, write your message and send it.","Revisa el nombre y el número, escribe tu mensaje y envíalo."],
+ ["When the work is done, tap **•••**, then **Client sign-off**.","Cuando termines el trabajo, toca **•••** y luego **Client sign-off** (Firma del cliente)."],
+ ["Type the customer's name and let them sign with a finger. Tap **Save sign-off**.","Escribe el nombre del cliente y deja que firme con el dedo. Toca **Save sign-off** (Guardar firma)."]],
+ p:["Job actions",["x","Call customer",1],["x","Send text message",1],["x","Client sign-off",3],["f","Customer signs here",4],["g","Save sign-off",4]],
+ c:["Text from the job, not from your own phone app, and don't quote prices. The office does that. Never sign for the customer.","Escribe desde el trabajo, no desde tus mensajes personales, y no des precios. Eso lo hace la oficina. Nunca firmes por el cliente."],
+ r:["Send one “on my way” text from a real job, and get one customer signature.","Manda un mensaje de “voy en camino” desde un trabajo real y consigue una firma de cliente."],
+ q:["The customer isn't home to sign. What do you do?","El cliente no está para firmar. ¿Qué haces?"],
+ a:[["Write a note that nobody was home","Escribir una nota de que no había nadie",1],["Sign it for them","Firmar por él"],["Have a neighbor sign","Pedirle a un vecino que firme"]],
+ e:["A note tells the office to follow up. A fake signature can cost the company the job.","La nota le avisa a la oficina para dar seguimiento. Una firma falsa puede costarle el trabajo a la empresa."]}
+,{id:"truck-board",t:["See your runs for the day","Mira tus viajes del día"],
+ w:["The board shows every pit run and pump-out that's booked, and how many loads are left.","El tablero muestra cada viaje al sand pit (mina de arena) y cada bombeo programado, y cuántas cargas faltan."],
+ s:[["On the portal, open **Truck receipts**.","En el portal, abre **Truck receipts** (Recibos de camión)."],
+ ["Dump truck: look at **Scheduled pit runs**. “2 of 5 loads” means 2 are delivered and 3 are left.","Camión de volteo: mira **Scheduled pit runs** (Viajes programados). “2 of 5 loads” quiere decir 2 entregadas y faltan 3."],
+ ["Pump truck: look at **Scheduled pump-outs**.","Camión de bombeo: mira **Scheduled pump-outs** (Bombeos programados)."],
+ ["To see the job itself, go back to the portal and tap **Open my day**.","Para ver el trabajo completo, regresa al portal y toca **Open my day** (Abrir mi día)."]],
+ p:["Truck receipts",["h","Scheduled pit runs",2],["x","#1205 · 2 of 5 loads · 3 to go",2],["g","Receipt"],["h","Scheduled pump-outs",3],["x","#1210 · Mon 9:00 AM",3]],
+ c:["The board shows everyone's runs, not only yours. My day shows what's booked for you.","El tablero muestra los viajes de todos, no solo los tuyos. My day muestra lo que es para ti."],
+ r:["Open the board and tell your trainer how many loads one job still needs.","Abre el tablero y dile a tu instructor cuántas cargas le faltan a un trabajo."],
+ q:["The board says “4 of 6 loads.” How many are left?","El tablero dice “4 of 6 loads”. ¿Cuántas faltan?"],
+ a:[["4","4"],["2","2",1],["6","6"]],
+ e:["4 are delivered, so 2 are left.","Ya se entregaron 4, así que faltan 2."]}
+,{id:"pit-receipt",t:["Make a sand pit receipt","Haz un recibo de arena"],
+ w:["The receipt goes on the customer's job and to the pit, so every load gets counted and paid for.","El recibo queda en el trabajo del cliente y le llega al sand pit, así cada carga se cuenta y se cobra."],
+ s:[["In **Truck receipts**, find the job under Scheduled pit runs and tap **Receipt**. Not there? Tap **Sand pit receipt** and search for the job.","En **Truck receipts**, busca el trabajo en Scheduled pit runs y toca **Receipt** (Recibo). ¿No está? Toca **Sand pit receipt** (Recibo de arena) y búscalo."],
+ ["Check the job number and address at the top.","Revisa el número de trabajo y la dirección de arriba."],
+ ["Tap the pit where you loaded and set the number of **Loads**.","Toca el sand pit donde cargaste y pon el número de **Loads** (Cargas)."],
+ ["Pick your **Truck #** and the **Material**.","Elige tu **Truck #** (Número de camión) y el **Material**."],
+ ["Tap **Save & send receipt**. Wait for the green check and the receipt number.","Toca **Save & send receipt** (Guardar y enviar). Espera la marca verde y el número de recibo."]],
+ p:["Sand pit receipt",["x","#1205 · Sample job",2],["x","Sand pit (loaded at)",3],["x","Loads:  − 1 +",3],["x","Truck #3 · Sand",4],["g","Save & send receipt",5]],
+ c:["One customer per receipt. Two customers means two receipts. Fill it in while parked, never while driving.","Un solo cliente por recibo. Dos clientes son dos recibos. Llénalo estacionado, nunca manejando."],
+ r:["Make the receipt for a real load, then tap View receipt and check it with your trainer.","Haz el recibo de una carga real, toca View receipt (Ver recibo) y revísalo con tu instructor."],
+ q:["You hauled one load to each of two customers. How many receipts?","Llevaste una carga a cada uno de dos clientes. ¿Cuántos recibos?"],
+ a:[["One","Uno"],["None, tell the office","Ninguno, avisar a la oficina"],["Two","Dos",1]],
+ e:["Each receipt goes on one customer's job.","Cada recibo va en el trabajo de un solo cliente."]}
+,{id:"fix-receipt",t:["Fix a mistake or cancel a load","Corrige un error o cancela una carga"],
+ w:["A wrong receipt can put a load on the wrong customer's bill.","Un recibo equivocado puede poner una carga en la cuenta de otro cliente."],
+ s:[["Your receipts are under **Pit receipts this week**. Tap **View** to check one.","Los recibos están en **Pit receipts this week** (Recibos de esta semana). Toca **View** (Ver) para revisar uno."],
+ ["Wrong job, pit or number of loads? Call the office with the receipt number. Only the office can void it. Then make the right one.","¿Trabajo, sand pit o cargas equivocadas? Llama a la oficina con el número de recibo. Solo la oficina puede anularlo. Luego haz el correcto."],
+ ["Is a load not needed anymore? Tap **Cancel loads** on that job, set how many and write why.","¿Ya no hace falta una carga? Toca **Cancel loads** (Cancelar cargas) en ese trabajo, pon cuántas y escribe por qué."]],
+ p:["Truck receipts",["h","Pit receipts this week",1],["x","Receipt · 1 load Sand"],["x","View",1],["h","Scheduled pit runs"],["x","Cancel loads",3],["f","Why?",3]],
+ c:["Cancel only after the office or the customer says so. Don't make a second receipt to “fix” the first one. Both would count.","Cancela solo cuando la oficina o el cliente lo diga. No hagas otro recibo para “arreglar” el primero. Se contarían los dos."],
+ r:["Open one of this week's receipts, then show your trainer where Cancel loads is. Close it without cancelling.","Abre un recibo de esta semana y enséñale a tu instructor dónde está Cancel loads. Ciérralo sin cancelar."],
+ q:["You picked the wrong customer and already sent the receipt. What now?","Elegiste el cliente equivocado y ya enviaste el recibo. ¿Qué haces?"],
+ a:[["Call the office with the receipt number","Llamar a la oficina con el número de recibo",1],["Make another one and forget the first","Hacer otro y olvidar el primero"],["Wait to see if anyone notices","Esperar a ver si alguien se da cuenta"]],
+ e:["The office voids the wrong one so it doesn't count, then you make the right one.","La oficina anula el equivocado para que no cuente, y tú haces el correcto."]}
+,{id:"pump-out",t:["Do a pump-out","Haz un bombeo"],
+ w:["Good photos and notes tell the customer and the office the condition of the tank.","Las buenas fotos y notas le dicen al cliente y a la oficina cómo está el tanque."],
+ s:[["Open the job from **My day** and tap **Check in** when you arrive.","Abre el trabajo desde **My day** y toca **Check in** (Registrar llegada) al llegar."],
+ ["Read the notes for the gate, dogs and where the tank is.","Lee las notas: portón, perros y dónde está el tanque."],
+ ["Photograph the yard and lids, the tank when you open it, and the empty tank.","Toma foto del patio y las tapas, del tanque al abrirlo y del tanque vacío."],
+ ["Write a note with the tank size, about how many gallons, and any problem: roots, cracked lid, bad baffle or high water.","Escribe una nota con el tamaño del tanque, los galones aproximados y cualquier problema: raíces, tapa rota, bafle dañado o agua alta."],
+ ["Put the lids back, take one last photo and tap **Check out**.","Pon las tapas, toma una última foto y toca **Check out** (Registrar salida)."]],
+ p:["Job #1210",["d","Check in",1],["x","Notes: gate code, dog",2],["x","Camera",3],["f","Tank size, gallons, problems",4],["g","Check out",5]],
+ c:["Never leave an open tank alone, even for a minute, and never lean or climb in. The gas can kill you. Don't leave until every lid is secure.","Nunca dejes solo un tanque abierto, ni un minuto, y nunca te asomes ni te metas. El gas puede matarte. No te vayas hasta que todas las tapas estén seguras."],
+ r:["Do one real pump-out with all the photos and a complete note.","Haz un bombeo real con todas las fotos y una nota completa."],
+ q:["You need a tool from the truck and the tank is open. What do you do?","Necesitas una herramienta del camión y el tanque está abierto. ¿Qué haces?"],
+ a:[["Go quickly","Ir rápido"],["Cover the tank first","Tapar el tanque primero",1],["Ask the customer's child to watch it","Pedirle al hijo del cliente que lo cuide"]],
+ e:["Someone can fall into an open tank in seconds.","Alguien puede caer en un tanque abierto en segundos."]}
+,{id:"dump-station",t:["Dump station tickets","Recibos de la estación de descarga"],
+ w:["The dump station receipt isn't in the app yet. Until it is, keep the paper ticket and put a photo on the job.","El recibo de la estación de descarga todavía no está en la aplicación. Mientras tanto, guarda el papel y pon una foto en el trabajo."],
+ s:[["Get the paper ticket every time you dump.","Pide el recibo de papel cada vez que descargues."],
+ ["Write on it the job number of every tank in that load.","Escribe en él el número de trabajo de cada tanque de esa carga."],
+ ["Open each of those jobs, tap the camera, photograph the ticket and tap **Save**.","Abre cada uno de esos trabajos, toca la cámara, toma foto del recibo y toca **Save** (Guardar)."],
+ ["Turn in the paper ticket to the office the same day.","Entrega el papel en la oficina el mismo día."]],
+ p:["Job #1210",["h","Paper ticket",1],["x","Jobs: 1210, 1211, 1214",2],["x","Camera",3],["g","Save 1",3],["h","Turn in the paper",4]],
+ c:["Dump only at the stations the office has approved.","Descarga solo en las estaciones que la oficina aprobó."],
+ r:["Put a photo of one real ticket on every job it covers.","Pon la foto de un recibo real en cada trabajo que incluye."],
+ q:["One load came from 3 tanks. Where does the ticket photo go?","Una carga salió de 3 tanques. ¿Dónde va la foto del recibo?"],
+ a:[["On the last job only","Solo en el último trabajo"],["In a text to the office","En un mensaje a la oficina"],["On all 3 jobs","En los 3 trabajos",1]],
+ e:["Each customer's job needs its own record of where the waste went.","El trabajo de cada cliente necesita su registro de dónde se descargó."]}
+,{id:"inspector-login",t:["Log in and find your inspections","Entra y encuentra tus inspecciones"],
+ w:["Everything we ask you to inspect is in one place, with the papers you need.","Todo lo que te pedimos inspeccionar está en un solo lugar, con los papeles que necesitas."],
+ s:[["Open our request email and tap **Open in Permit Progress**. You can also go to **@@/permits**.","Abre nuestro correo y toca **Open in Permit Progress** (Abrir). También puedes entrar a **@@/permits**."],
+ ["Log in with your email and password. Forgot it? Tap **Forgot password?**","Entra con tu correo y contraseña. ¿La olvidaste? Toca **Forgot password?**"],
+ ["Tap **Inspections** at the bottom. **Open** shows what's waiting for you.","Toca **Inspections** (Inspecciones) abajo. **Open** (Abiertas) muestra lo que está pendiente."],
+ ["Tap an address to open it. You can also search by address, permit number or county.","Toca una dirección para abrirla. También puedes buscar por dirección, número de permiso o condado."]],
+ p:["Permit Progress",["f","Search address, permit #",4],["x","Open · Done · All",3],["x","123 Sample St · Requested",4],["h","Inspections",3]],
+ c:["You only see permits assigned to you or inspections we requested from you. If one is missing, call the office: 904-999-0087.","Solo ves los permisos asignados a ti o las inspecciones que te pedimos. Si falta alguna, llama a la oficina: 904-999-0087."],
+ r:["Log in on your phone and open one inspection.","Entra desde tu teléfono y abre una inspección."],
+ q:["Where do you see what's waiting for you?","¿Dónde ves lo que tienes pendiente?"],
+ a:[["Inspections, under Open","Inspections, en Open",1],["Inspections, under Done","Inspections, en Done"],["More","More (Más)"]],
+ e:["Open lists everything that's requested or scheduled.","Open muestra todo lo solicitado o programado."]}
+,{id:"inspector-papers",t:["Read the request and the papers","Lee la solicitud y los papeles"],
+ w:["The permit, soils and notes are there before you drive out.","El permiso, los suelos y las notas están ahí antes de que salgas."],
+ s:[["Open the permit. The county, system type and permit number are at the top.","Abre el permiso. El condado, el tipo de sistema y el número están arriba."],
+ ["Under **Inspections**, read which inspection we need, the preferred date and our notes.","En **Inspections**, lee qué inspección necesitamos, la fecha preferida y nuestras notas."],
+ ["Under **Documents**, tap a file to open it.","En **Documents** (Documentos), toca un archivo para abrirlo."]],
+ p:["123 Sample St",["x","Permit #, county, system",1],["h","Inspections",2],["x","1st Inspection · Requested",2],["h","Documents",3],["x","Permit.pdf",3]],
+ c:["Something missing or unclear? Send us a message from the inspection before you make the trip.","¿Falta algo o no está claro? Mándanos un mensaje desde la inspección antes de hacer el viaje."],
+ r:["Open one permit document and read the request notes.","Abre un documento del permiso y lee las notas de la solicitud."],
+ q:["Where's the preferred date?","¿Dónde está la fecha preferida?"],
+ a:[["In the permit PDF","En el PDF del permiso"],["On the inspection request","En la solicitud de inspección",1],["Under More","En More (Más)"]],
+ e:["It's on the request, along with our notes about access and what's ready.","Está en la solicitud, junto con nuestras notas de acceso y de lo que está listo."]}
+,{id:"inspector-schedule",t:["Set the date","Pon la fecha"],
+ w:["The office gets an email with your date and plans the crew around it.","La oficina recibe un correo con tu fecha y organiza a la cuadrilla."],
+ s:[["On the inspection, tap **Update status**.","En la inspección, toca **Update status** (Actualizar estado)."],
+ ["Change Status to **Scheduled**.","Cambia Status a **Scheduled** (Programada)."],
+ ["Pick the day under **Scheduled for**, then tap **Save**.","Elige el día en **Scheduled for** (Programada para) y toca **Save** (Guardar)."]],
+ p:["1st Inspection",["x","Update status",1],["x","Status: Scheduled",2],["f","Scheduled for: pick a day",3],["g","Save",3]],
+ c:["Date changed? Update it here too, not only by phone. For a time of day, send it in Messages.","¿Cambió la fecha? Actualízala aquí también, no solo por teléfono. Para la hora, mándala en Messages (Mensajes)."],
+ r:["Schedule a real inspection.","Programa una inspección real."],
+ q:["You need to move the inspection to Friday. What do you do?","Necesitas cambiar la inspección al viernes. ¿Qué haces?"],
+ a:[["Just show up Friday","Solo llegar el viernes"],["Ask for a new request","Pedir una nueva solicitud"],["Change the date in Update status","Cambiar la fecha en Update status",1]],
+ e:["The office is emailed the new date automatically.","La oficina recibe la nueva fecha por correo automáticamente."]}
+,{id:"inspector-messages",t:["Message the office","Escribe a la oficina"],
+ w:["Questions and photos stay with that inspection, so nobody has to search through texts.","Las preguntas y fotos quedan con esa inspección, y nadie tiene que buscar entre mensajes."],
+ s:[["On the inspection, tap **Messages**.","En la inspección, toca **Messages** (Mensajes)."],
+ ["Type your message. Tap the paper clip to add photos or files.","Escribe tu mensaje. Toca el clip para agregar fotos o archivos."],
+ ["Tap **Send**. The office gets an email.","Toca **Send** (Enviar). La oficina recibe un correo."],
+ ["When we answer, the inspection shows a new-message mark.","Cuando contestamos, la inspección muestra que hay un mensaje nuevo."]],
+ p:["1st Inspection · messages",["x","Messages",1],["f","Message Septic Specialists…",2],["x","Add photos or documents",2],["g","Send",3]],
+ c:["If the crew is waiting on site for an answer, call as well: 904-999-0087.","Si la cuadrilla está esperando una respuesta en el sitio, llama también: 904-999-0087."],
+ r:["Send us one message from a real inspection.","Mándanos un mensaje desde una inspección real."],
+ q:["You want to show us a problem at the site. What's best?","Quieres enseñarnos un problema en el sitio. ¿Qué es lo mejor?"],
+ a:[["Send a photo in Messages","Mandar una foto en Messages",1],["Wait for the report","Esperar al reporte"],["Tell the homeowner","Decirle al dueño de la casa"]],
+ e:["We see it right away, on the right permit.","Lo vemos de inmediato, en el permiso correcto."]}
+,{id:"inspector-result",t:["Record the result and upload your report","Pon el resultado y sube tu reporte"],
+ w:["Once it says Passed, the crew knows it's OK to cover. Your report goes in the permit file.","Cuando dice Passed, la cuadrilla sabe que puede tapar. Tu reporte queda en el expediente."],
+ s:[["Tap **Update status** and pick **Passed** or **Failed**.","Toca **Update status** y elige **Passed** (Aprobada) o **Failed** (No aprobada)."],
+ ["Under **Result notes**, write what to correct, or that it's OK to cover. Tap **Save**.","En **Result notes** (Notas), escribe qué hay que corregir o que ya se puede tapar. Toca **Save**."],
+ ["Tap **Upload report**. Pick the PDF or take a photo of the form, then tap **Upload**.","Toca **Upload report** (Subir reporte). Elige el PDF o toma foto del formulario y toca **Upload** (Subir)."],
+ ["Check that the file shows under Documents, in Inspections.","Revisa que el archivo aparezca en Documents, en Inspections."]],
+ p:["1st Inspection",["x","Status: Passed",1],["f","Result notes",2],["g","Save",2],["x","Upload report",3],["g","Upload",3]],
+ c:["Enter the result before you leave the site, so the crew isn't left waiting. If it failed, list every correction.","Pon el resultado antes de irte del sitio, para que la cuadrilla no se quede esperando. Si no pasó, anota cada corrección."],
+ r:["Record a real result and upload its report.","Pon un resultado real y sube su reporte."],
+ q:["The inspection failed. What goes in Result notes?","La inspección no pasó. ¿Qué pones en Result notes?"],
+ a:[["Nothing, Failed is enough","Nada, con Failed basta"],["Every correction needed","Cada corrección que hace falta",1],["Only the date","Solo la fecha"]],
+ e:["The office gets your notes by email and can send the crew to fix it.","La oficina recibe tus notas por correo y puede mandar a la cuadrilla a corregirlo."]}
+,{id:"inspector-archive",t:["Find old ones and clear your list","Busca las anteriores y limpia tu lista"],
+ w:["A short list makes it easy to see what's still waiting.","Con una lista corta es fácil ver lo que falta."],
+ s:[["In **Inspections**, tap **Done** to see finished ones.","En **Inspections**, toca **Done** (Terminadas) para ver las que ya acabaron."],
+ ["To clear a finished permit, open it, scroll to the bottom and tap **Archive this permit**.","Para quitar un permiso terminado, ábrelo, baja hasta el final y toca **Archive this permit** (Archivar)."],
+ ["To get it back, open it from **Archived** and tap **Move back**.","Para recuperarlo, ábrelo desde **Archived** (Archivados) y toca **Move back** (Regresar)."]],
+ p:["Inspections",["x","Open · Done · All · Archived",1],["x","123 Sample St · Passed",2],["x","Archive this permit",2],["x","Move back",3]],
+ c:["Archiving only changes your own list. Upload your report first.","Archivar solo cambia tu lista. Sube tu reporte primero."],
+ r:["Open a finished inspection from Done.","Abre una inspección terminada desde Done."],
+ q:["If you archive a permit, does the office lose it?","Si archivas un permiso, ¿lo pierde la oficina?"],
+ a:[["Yes, it's deleted","Sí, se borra"],["Yes, for 30 days","Sí, por 30 días"],["No, only your list changes","No, solo cambia tu lista",1]],
+ e:["The permit, its documents and your results all stay on file.","El permiso, los documentos y tus resultados se quedan guardados."]}
 ];
+// Tracks: who it's for, and the lessons in the order of their day.
+const K=[
+{id:"installer",n:["Installer","Instalador"],h:["Installer training","Capacitación para instaladores"],g:[["log-in","my-day","take-equipment","materials"],["arrive","permit","photos-notes","field-helper"],["as-built","finish","return-equipment"],["get-help","hours"]]},
+{id:"service",n:["Service tech","Técnico de servicio"],h:["Service tech training","Capacitación para técnicos de servicio"],g:[["log-in","my-day","take-equipment","materials"],["arrive","service-photos","checklist","field-helper"],["customer","finish","return-equipment"],["get-help","hours"]]},
+{id:"driver",n:["Truck driver","Chofer"],h:["Truck driver training","Capacitación para choferes"],g:[["log-in","my-day","truck-board","take-equipment"],["pit-receipt","fix-receipt"],["pump-out","dump-station"],["finish","return-equipment"],["get-help","hours"]],
+ gn:[["At the shop","En el taller"],["Dump truck","Camión de volteo"],["Pump truck","Camión de bombeo"],["Before you go home","Antes de irte a casa"],["Any time","En cualquier momento"]]},
+{id:"inspector",n:["Inspector","Inspector"],h:["Inspector guide","Guía para inspectores"],g:[["inspector-login","inspector-papers"],["inspector-schedule","inspector-messages"],["inspector-result","inspector-archive"]],
+ gn:[["Get started","Para empezar"],["Before you go","Antes de ir"],["At the site and after","En el sitio y después"]],
+ lead:["How to see what we've requested, set a date, message us and send your result. Six short lessons.","Cómo ver lo que pedimos, poner la fecha, escribirnos y mandar tu resultado. Seis lecciones cortas."]}];
 const G=[["At the shop","En el taller"],["On the job","En el trabajo"],["Before you go home","Antes de irte a casa"],["Any time","En cualquier momento"]];
-const T={h:["Installer training","Capacitación para instaladores"],lead:["Learn the team portal in the order you use it during the day. Each lesson takes a couple of minutes, then you do it for real.","Aprende el portal en el orden en que lo usas durante el día. Cada lección toma un par de minutos y luego lo haces de verdad."],
-of:["done","listas"],start:["Start lesson","Empezar lección"],again:["Go over it again","Repasar"],all:["All lessons","Todas las lecciones"],watch:["Watch out","Cuidado"],real:["Do it for real","Hazlo de verdad"],did:["I did it","Ya lo hice"],didy:["Done","Hecho"],qq:["Quick question","Pregunta rápida"],yes:["That's right.","Correcto."],no:["Not quite. Try again.","No exactamente. Intenta otra vez."],nx:["Next lesson","Siguiente lección"],cap:["Simplified drawing. The numbers match the steps.","Dibujo simplificado. Los números corresponden a los pasos."],tr:["For the trainer","Para el instructor"],trl:["Setup, sign-off and the two-week plan","Preparación, firma y plan de dos semanas"],sav:["Your progress is saved on this phone only. Your official sign-off is in Staff, under Training.","Tu progreso se guarda solo en este teléfono. Tu firma oficial está en Staff, en Training."]};
+const T={lead:["Learn the team portal in the order you use it during the day. Each lesson takes a couple of minutes, then you do it for real.","Aprende el portal en el orden en que lo usas durante el día. Cada lección toma un par de minutos y luego lo haces de verdad."],
+of:["done","listas"],start:["Start lesson","Empezar lección"],again:["Go over it again","Repasar"],all:["All lessons","Todas las lecciones"],watch:["Watch out","Cuidado"],real:["Do it for real","Hazlo de verdad"],did:["I did it","Ya lo hice"],didy:["Done","Hecho"],qq:["Quick question","Pregunta rápida"],yes:["That's right.","Correcto."],no:["Not quite. Try again.","No exactamente. Intenta otra vez."],nx:["Next lesson","Siguiente lección"],cap:["Simplified drawing. The numbers match the steps.","Dibujo simplificado. Los números corresponden a los pasos."],tr:["For the trainer","Para el instructor"],trl:["Setup, sign-off and the two-week plan","Preparación, firma y plan de dos semanas"],lsav:["Your progress is saved on this phone only.","Tu progreso se guarda solo en este teléfono."],sav:["Your progress is saved on this phone only. Your official sign-off is in Staff, under Training.","Tu progreso se guarda solo en este teléfono. Tu firma oficial está en Staff, en Training."]};
 const TR=[
 [["Before the first day","Antes del primer día"],[
 ["Each person has a login. An admin sends it from **Staff → Team → Email set-password links**.","Cada persona tiene su usuario. Un administrador lo manda desde **Staff → Team → Email set-password links**."],
@@ -245,12 +421,12 @@ const TR=[
 ["Every truck and machine has a printed QR tag, and stock items have codes to scan.","Cada camión y máquina tiene su etiqueta QR impresa, y los materiales tienen código para escanear."],
 ["Tell the office which day you're training, so real emails and alerts don't surprise anyone.","Avisa a la oficina qué día es la capacitación, para que los correos y alertas no sorprendan a nadie."]]],
 [["How to teach it","Cómo enseñarlo"],[
-["Teach the first 4 lessons at the shop in the morning, and the rest on a real job. Don't do all 13 sitting down.","Enseña las primeras 4 lecciones en el taller por la mañana y las demás en un trabajo real. No hagas las 13 sentados."],
-["The installer holds the phone. You only point and ask.","El instalador tiene el teléfono. Tú solo señalas y preguntas."],
-["Use real jobs and real numbers. Material pulls change stock, and saved photos stay on the job.","Usa trabajos y cantidades reales. Sacar materiales cambia el inventario, y las fotos se quedan en el trabajo."]]],
+["Teach the first 4 lessons at the shop in the morning, and the rest on a real job. Don't do them all sitting down.","Enseña las primeras 4 lecciones en el taller por la mañana y las demás en un trabajo real. No las hagas todas sentados."],
+["The person learning holds the phone. You only point and ask.","La persona que aprende tiene el teléfono. Tú solo señalas y preguntas."],
+["Use real jobs and real numbers. Material pulls change stock, saved photos stay on the job, and pit receipts are emailed to the pit.","Usa trabajos y cantidades reales. Sacar materiales cambia el inventario, las fotos se quedan en el trabajo y los recibos de arena le llegan por correo al sand pit."]]],
 [["Sign them off","Autorízalos"],[
-["Once only: **Staff → Training list → Add**. Name it “Portal: Installer.”","Una sola vez: **Staff → Training list → Add**. Ponle “Portal: Installer”."],
-["When you've watched someone do all 13 tasks, go to **Staff → Team**, open the person, then **Training → Add training**. Pick “Portal: Installer” and sign it off.","Cuando hayas visto a la persona hacer las 13 tareas, ve a **Staff → Team**, abre a la persona y luego **Training → Add training**. Elige “Portal: Installer” y autorízalo."],
+["Once only: **Staff → Training list → Add**. Make one for each group: “Portal: Installer,” “Portal: Service tech” and “Portal: Truck driver.”","Una sola vez: **Staff → Training list → Add**. Haz uno para cada grupo: “Portal: Installer”, “Portal: Service tech” y “Portal: Truck driver”."],
+["When you've watched someone do every task, go to **Staff → Team**, open the person, then **Training → Add training**. Pick theirs and sign it off.","Cuando hayas visto a la persona hacer todas las tareas, ve a **Staff → Team**, abre a la persona y luego **Training → Add training**. Elige el suyo y autorízalo."],
 ["They sign on their own phone under **Staff → Training**.","La persona firma en su propio teléfono en **Staff → Training**."],
 ["This covers the portal only. Machine and safety training are signed off separately.","Esto cubre solo el portal. Las máquinas y la seguridad se autorizan por separado."]]],
 [["Two-week rollout","Plan de dos semanas"],[
@@ -263,11 +439,13 @@ let l=get("ssTrainLang",/^es/i.test(navigator.language)?1:0),KEY="ssTrainInstall
 const m=document.getElementById("m"),t=a=>a[l],f=a=>t(a).replace("@@",location.host).replace(/\*\*(.+?)\*\*/g,'<span class="k">$1</span>');
 const s=id=>st[id]||{},ok=x=>s(x.id).did&&s(x.id).q;
 const mark=(id,o)=>{st[id]={...s(id),...o};set(KEY,st)};
-function home(){const n=L.filter(ok).length,nx=L.find(x=>!ok(x))||L[0];
-m.innerHTML=`<div class="hero"><div class="w"><h1>${t(T.h)}</h1><p>${t(T.lead)}</p><div class="prog"><i><span style="width:${n/L.length*100}%"></span></i><b>${n} / ${L.length} ${t(T.of)}</b></div><a class="b" href="#${nx.id}">${n==L.length?t(T.again):t(T.start)+" "+(L.indexOf(nx)+1)}</a></div></div>
-<div class="w path">${G.map((g,i)=>`<section><h2>${t(g)}</h2><ol>${L.map((x,j)=>x.g==i?`<li class="${ok(x)?"ok":""}"><a href="#${x.id}"><span class="dot">${ok(x)?"✓":j+1}</span>${t(x.t)}</a></li>`:"").join("")}</ol></section>`).join("")}</div>
-<div class="w"><div class="tl"><a class="back" href="/portal/">← ${t(["Team portal","Portal del equipo"])}</a><br><a class="back" href="#trainer">${t(T.tr)}: ${t(T.trl)}</a><p class="mut">${t(T.sav)}</p></div></div>`}
-function lesson(x){const i=L.indexOf(x),nx=L[i+1],z=s(x.id);
+let role="",tk=K[0];
+const may=()=>role=="crew"?K.slice(0,2):role=="driver"?[K[2]]:role=="inspector"?[K[3]]:K,list=()=>tk.g.flat().map(i=>L.find(x=>x.id==i));
+function home(){const A=list(),n=A.filter(ok).length,nx=A.find(x=>!ok(x))||A[0],M=may();
+m.innerHTML=`<div class="hero"><div class="w">${M.length>1?`<nav class="tk" aria-label="${t(["Choose a course","Elige un curso"])}">${M.map(k=>`<a href="#${k.id}" ${k==tk?'aria-current="page"':""}>${t(k.n)}</a>`).join("")}</nav>`:""}<h1>${t(tk.h)}</h1><p>${t(tk.lead||T.lead)}</p><div class="prog"><i><span style="width:${n/A.length*100}%"></span></i><b>${n} / ${A.length} ${t(T.of)}</b></div><a class="b" href="#${nx.id}">${n==A.length?t(T.again):t(T.start)+" "+(A.indexOf(nx)+1)}</a></div></div>
+<div class="w path">${tk.g.map((ids,i)=>`<section><h2>${t((tk.gn||G)[i])}</h2><ol>${ids.map(id=>{const x=L.find(y=>y.id==id);return`<li class="${ok(x)?"ok":""}"><a href="#${id}"><span class="dot">${ok(x)?"✓":A.indexOf(x)+1}</span>${t(x.t)}</a></li>`}).join("")}</ol></section>`).join("")}</div>
+<div class="w"><div class="tl"><a class="back" href="${role=="inspector"?"/permits/":"/portal/"}">← ${role=="inspector"?t(["Back to Permits","Volver a Permits"]):t(["Team portal","Portal del equipo"])}</a>${role=="inspector"?"":`<br><a class="back" href="#trainer">${t(T.tr)}: ${t(T.trl)}</a>`}<p class="mut">${t(role=="inspector"?T.lsav:T.sav)}</p></div></div>`}
+function lesson(x){const A=list(),i=A.indexOf(x),nx=A[i+1],z=s(x.id);
 m.innerHTML=`<div class="w les"><a class="back" href="#home">← ${t(T.all)}</a><h2>${i+1}. ${t(x.t)}</h2><p class="why">${t(x.w)}</p>
 <div class="two"><div><ol class="steps">${x.s.map((a,j)=>`<li><span class="n">${j+1}</span><p>${f(a)}</p></li>`).join("")}</ol><p class="warn"><b>${t(T.watch)}.</b> ${f(x.c)}</p></div>
 <div class="pic"><div class="ph"><div class="t">${x.p[0]}</div><div class="in">${x.p.slice(1).map(p=>`<div>${p[2]?`<span class="n">${p[2]}</span>`:""}<span class="x ${p[0]}">${p[1]}</span></div>`).join("")}</div></div><p class="mut cap">${t(T.cap)}</p></div></div>
@@ -277,12 +455,14 @@ m.innerHTML=`<div class="w les"><a class="back" href="#home">← ${t(T.all)}</a>
 document.getElementById("did").onclick=e=>{const d=!s(x.id).did;mark(x.id,{did:d});e.target.setAttribute("aria-pressed",d);e.target.textContent=d?"✓ "+t(T.didy):t(T.did)};
 m.querySelectorAll("[data-a]").forEach(b=>b.onclick=()=>{const r=x.a[b.dataset.a][2];m.querySelectorAll("[data-a]").forEach(c=>c.className="");b.className=r?"yes":"no";document.getElementById("ex").textContent=r?t(T.yes)+" "+t(x.e):t(T.no);if(r)mark(x.id,{q:1})})}
 function trainer(){m.innerHTML=`<div class="w les tr"><a class="back" href="#home">← ${t(T.all)}</a><h2>${t(T.tr)}</h2>${TR.map(([h,r])=>`<section><h3>${t(h)}</h3><ol>${r.map(a=>`<li>${f(a)}</li>`).join("")}</ol></section>`).join("")}</div>`}
-function draw(){const h=location.hash.slice(1),x=L.find(y=>y.id==h);document.documentElement.lang=l?"es":"en";for(const[i,k]of["en","es"].entries())document.getElementById(k).setAttribute("aria-pressed",l==i);x?lesson(x):h=="trainer"?trainer():home()}
+function draw(){const h=location.hash.slice(1),M=may(),c=M.find(k=>k.id==h);if(!M.includes(tk))tk=M[0];if(c){tk=c;set("ssTrainTrack",c.id)}
+let x=L.find(y=>y.id==h);if(x&&!list().includes(x)){const o=M.find(k=>k.g.flat().includes(h));o?tk=o:x=0}
+document.documentElement.lang=l?"es":"en";for(const[i,k]of["en","es"].entries())document.getElementById(k).setAttribute("aria-pressed",l==i);x?lesson(x):h=="trainer"&&role!="inspector"?trainer():home()}
 ["en","es"].forEach((k,i)=>document.getElementById(k).onclick=()=>{l=i;set("ssTrainLang",i);draw()});
 // Team logins only. Progress is kept per person, so a shared phone doesn't mix people up.
 (async()=>{let r;try{r=await(await fetch("/api/permits/auth/status",{credentials:"same-origin"})).json()}catch{}
 if(r&&!r.user)return location.replace("/portal/");
-if(r)set("ssTrainWho",r.user.id);KEY+=":"+(r?r.user.id:get("ssTrainWho","me"));st=get(KEY,{});
+if(r){set("ssTrainWho",r.user.id);set("ssTrainRole",r.user.role)}role=get("ssTrainRole","");tk=may().find(k=>k.id==get("ssTrainTrack"))||may()[0];KEY+=":"+(r?r.user.id:get("ssTrainWho","me"));st=get(KEY,{});
 addEventListener("hashchange",()=>{draw();scrollTo(0,0)});draw()})();
 }
 </script></body></html>
