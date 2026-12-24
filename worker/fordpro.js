@@ -93,18 +93,27 @@ async function vehicles(env, tok, force) {
 }
 
 const val = (s) => (s && typeof s === "object" && "value" in s ? s.value : s);
+// Find a latitude/longitude pair inside a position signal, however deeply Ford nests it.
+function findPos(o, at, depth = 0) {
+  if (!o || typeof o !== "object" || depth > 5) return null;
+  const t = o.timestamp || o.updateTime || o.time || at, la = val(o.latitude ?? o.lat), ln = val(o.longitude ?? o.lng ?? o.lon);
+  const ok = (x) => x !== null && x !== undefined && x !== "" && Number.isFinite(Number(x));
+  if (ok(la) && ok(ln)) return Number(la) === 0 && Number(ln) === 0 ? null : { lat: Number(la), lng: Number(ln), at: t };
+  for (const k of Object.keys(o)) { const f = findPos(o[k], t, depth + 1); if (f) return f; }
+  return null;
+}
 // Status: signals is an object (or, in older examples, a list of one-key objects).
 function readStatus(d, v) {
   let sig = d.signals || {};
   if (Array.isArray(sig)) sig = Object.assign({}, ...sig);
-  const pos = sig.position || {}, pv = pos.value && typeof pos.value === "object" ? pos.value : pos;
-  const lat = Number(pv.latitude), lng = Number(pv.longitude);
-  if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0) || pv.latitude === undefined) return { ...v, noLocation: true };
+  const pos = findPos(sig.position) || findPos(d.position);
+  if (!pos) return { ...v, noLocation: true, answer: JSON.stringify(d).slice(0, 700) };
+  const { lat, lng } = pos;
   const ign = val(sig.ignitionStatus ?? sig.ignition_status);
   return { ...v, vin: String(d.vin || v.vin).toUpperCase(), lat, lng,
     heading: Number.isFinite(Number(val(sig.heading))) && val(sig.heading) !== null ? Number(val(sig.heading)) : null,
     ignition: ign === undefined || ign === null ? null : /^(on|run|running|start|accessory)$/i.test(String(ign)) ? 1 : 0,
-    at: toUtc(pos.timestamp || pv.timestamp) || nowUtc() };
+    at: toUtc(pos.at) || nowUtc() };
 }
 
 const miles = (a, b, c, d) => { const R = 3958.8, r = (x) => (x * Math.PI) / 180; const x = Math.sin(r(c - a) / 2) ** 2 + Math.cos(r(a)) * Math.cos(r(c)) * Math.sin(r(d - b) / 2) ** 2; return 2 * R * Math.asin(Math.sqrt(x)); };
@@ -163,6 +172,8 @@ export async function fordPull(env, { minGapSec = 0, raw = false } = {}) {
     }
     const res = await ingest(env, results);
     const summary = { ok: true, at: started, vehicles: list.length, located: results.filter((v) => !v.noLocation).length, saved: res.saved, unmatched: res.unmatched, errors: errors.slice(0, 5) };
+    const none = results.find((v) => v.noLocation);
+    if (none) summary.no_location_answer = none.answer; // what Ford sent, to tell "no data yet" from "layout changed"
     if (tok.signals) summary.not_available = SIGNALS.filter((x) => !tok.signals.includes(x));
     if (!list.length) summary.note = "Ford returned no vehicles. Check that the trucks are on a paid Telematics product and that the API user is in their group in Fleet Marketplace.";
     await setS(env, "fordpro_last", JSON.stringify(summary));
