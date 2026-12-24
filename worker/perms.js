@@ -53,6 +53,7 @@ export function crmPermFor(path, method) {
   if (P(/^\/(assistant|agents)(\/|$)/)) return "assistant";
   if (P(/^\/jobs$/, "GET") || P(/^\/jobs\/next-no$/, "GET")) return "jobs_all";
   if (P(/^\/jobs$/, "POST") || P(/^\/jobs\/\d+$/, "PATCH")) return "jobs_edit";
+  if (P(/^\/permit-mail(\/\d+|\/key)?$/)) return "jobs_edit";
   if (P(/^\/permit-scan$/, "POST") || P(/^\/describe$/, "POST")) return "jobs_edit";
   if (P(/^\/jobs\/\d+\/auto-quote$/, "POST")) return "billing";
   if (P(/^\/permit-scan\/estimate$/, "POST")) return "billing";

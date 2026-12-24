@@ -3874,6 +3874,115 @@
       },
     });
   }
+  // What a job still owes: invoiced and not covered by payments (same rule as payment reminders).
+  const jobOwed = (j) => (!["Quote", "Unsuccessful"].includes(j.status) && j.invoice_sent && (j.total || 0) - (j.amount_paid || 0) > 0.5 ? j.total - (j.amount_paid || 0) : 0);
+  const histDate = (j) => { const t = String(j.completion_date || j.job_date || j.created_at || "").slice(0, 10); return t ? dayLabel(t, { month: "short", day: "numeric", year: "numeric" }) : ""; };
+  function histRow(j, showMoney) {
+    const owed = jobOwed(j), paid = j.amount_paid || 0;
+    const tag = !showMoney || !j.total || j.status === "Quote" || j.status === "Unsuccessful" ? "" : owed ? `<span class="overdue">${money(owed)} owed</span>` : paid >= j.total - 0.5 ? `<span class="hpaid">Paid</span>` : j.status === "Completed" && !j.invoice_sent ? `<span>Not invoiced</span>` : "";
+    return `<a class="jr" href="#/job/${j.id}"><div class="no">#${esc(j.job_no ?? "–")}</div><div class="bd"><div class="nm">${esc(j.site_address || "No address")}</div>
+      <div class="sub">${esc(histDate(j))}</div><div class="sub">${esc((j.description || "").split("\n")[0].slice(0, 110))}</div></div>
+      <div class="rt"><span class="pill ${stClass(j.status)}">${esc(stl(j.status))}</span>${j.total && showMoney ? `<span>${money(j.total)}</span>` : ""}${tag}</div></a>`;
+  }
+  function moneyBox(m) {
+    const k = (l, v, c, sub) => `<div class="kpi money ${c || ""}"><b>${money(v)}</b><span>${l}</span>${sub ? `<small>${sub}</small>` : ""}</div>`;
+    return `<div class="kpis cust">${k("Total billed", m.billed, "", m.booked ? `${money(m.booked)} more booked` : "")}${k("Paid", m.paid, "", m.years.length > 1 ? m.years.slice(0, 3).map((y) => `${y.year}: ${money(y.paid)}`).join(" · ") : "")}${k("Outstanding", m.owed, m.owed > 0 ? "warn" : "", m.owed_n ? `${m.owed_n} unpaid invoice${m.owed_n === 1 ? "" : "s"}` : "")}${k("Open estimates", m.quoted)}</div>
+      ${m.not_invoiced ? `<div class="mini" style="margin:-6px 0 12px">${money(m.not_invoiced)} of finished work hasn't been invoiced yet, so it isn't in Outstanding.</div>` : ""}`;
+  }
+
+  /* ---------- permit emails ---------- */
+  const mailScript = (key) => `// Septic Specialists: sends permit emails to the CRM. Keep this private.
+var CRM = "${location.origin}/api/crm/public/permit-mail";
+var KEY = "${key}";
+
+function start() {
+  ScriptApp.getProjectTriggers().forEach(function (t) { ScriptApp.deleteTrigger(t); });
+  ScriptApp.newTrigger("checkPermitEmails").timeBased().everyMinutes(10).create();
+  look(14);
+}
+function checkPermitEmails() { look(3); }
+
+function look(days) {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;
+  try {
+    var me = Session.getEffectiveUser().getEmail(), since = Date.now() - days * 86400000, found = {};
+    var q = "newer_than:" + days + "d has:attachment filename:pdf {permit septic 4016 OSTDS PBTS} -in:trash -in:spam -from:notification.intuit.com";
+    GmailApp.search(q, 0, 60).forEach(function (t) {
+      t.getMessages().forEach(function (m) {
+        if (m.getDate().getTime() < since || m.isInTrash()) return;
+        // Our own emails only count when they pass one along.
+        if (/@septicspecialistsllc\\.com/i.test(m.getFrom()) && !/^\\s*(fwd?|fw)\\s*:/i.test(m.getSubject())) return;
+        found[m.getHeader("Message-ID") || m.getId()] = m;
+      });
+    });
+    var ids = Object.keys(found), want = [];
+    for (var i = 0; i < Math.max(1, ids.length); i += 80) want = want.concat(send({ mailbox: me, check: ids.slice(i, i + 80) }).want || []);
+    want.forEach(function (id) {
+      var m = found[id], total = 0;
+      var files = m.getAttachments({ includeInlineImages: false, includeAttachedImages: false }).filter(function (a) {
+        if (!/\\.pdf$/i.test(a.getName()) || /invoice|receipt|insurance|workers|w-?9/i.test(a.getName()) || a.getSize() > 15000000) return false;
+        total += a.getSize(); return total < 25000000;
+      });
+      if (!files.length) return;
+      send({ mailbox: me, msg_id: id, from: m.getFrom(), people: "To: " + m.getTo() + " Cc: " + m.getCc(), subject: m.getSubject(), date: m.getDate().toISOString(), body: m.getPlainBody().slice(0, 8000),
+        files: files.map(function (a) { return { name: a.getName(), data: Utilities.base64Encode(a.getBytes()) }; }) });
+    });
+  } finally { lock.releaseLock(); }
+}
+function send(body) {
+  var r = UrlFetchApp.fetch(CRM, { method: "post", contentType: "application/json", headers: { Authorization: "Bearer " + KEY }, payload: JSON.stringify(body), muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) throw new Error("CRM said " + r.getResponseCode() + ": " + r.getContentText().slice(0, 200));
+  return JSON.parse(r.getContentText());
+}
+`;
+  function connectMailSheet(done) {
+    sheet("Connect a mailbox", `<p class="mini" style="margin-top:0">Do this once in each mailbox, on a computer. It takes about 3 minutes. If info@ or lorenp@ forwards into a mailbox you've already connected, skip it.</p>
+      <ol class="steps"><li>Sign in to Google as the mailbox (for example info@septicspecialistsllc.com).</li><li>Go to <a href="https://script.google.com/home/projects/create" target="_blank" rel="noopener">script.google.com</a> and start a new project.</li>
+        <li>Delete what's there and paste this in: <button type="button" class="btn small primary" data-mk>Make the script and copy it</button></li>
+        <li>Press Save, pick <b>start</b> in the list at the top, and press Run.</li><li>Google asks for permission. Choose the mailbox and allow it. If it says the app isn't verified, that's because it's your own script: choose Advanced, then continue.</li></ol>
+      <textarea class="i hidden" rows="6" readonly data-sc style="font-family:monospace;font-size:.78rem"></textarea>
+      <p class="mini">It only sends emails with a PDF that mention a permit, from the last 14 days on. Each script has its own private key, so don't share it.</p>`, {
+      wide: true, submitLabel: "Done", submit: async () => { done(); },
+      onOpen: (form) => { const b = form.querySelector("[data-mk]"), t = form.querySelector("[data-sc]"); b.addEventListener("click", async () => {
+        b.disabled = true;
+        try { if (!t.value) t.value = mailScript((await api("/permit-mail/key", { method: "POST", body: {} })).key); t.classList.remove("hidden"); try { await navigator.clipboard.writeText(t.value); } catch { t.select(); document.execCommand("copy"); } b.textContent = "Copied"; } catch (e) { toast(e.message); }
+        b.disabled = false; }); },
+    });
+  }
+  async function showPermitMail() {
+    $app.innerHTML = shell("more", loading());
+    const d = await api("/permit-mail"), need = d.items.filter((x) => x.status === "review"), rest = d.items.filter((x) => x.status !== "review");
+    const LBL = { made: "New job", attached: "Added to job", known: "Already had it", skipped: "Not a permit", error: "Couldn't read", new: "Waiting", working: "Reading" };
+    $app.innerHTML = shell("more", `<a class="back" href="#/more">${I.left} More</a><div class="pagehead"><h1>Permit emails</h1>${isAdmin() ? `<button class="btn ${d.connected ? "ghost" : "primary"}" data-connect>${I.plus} Connect a mailbox</button>` : ""}</div>
+      <p class="mini">Septic permits that arrive by email are read every few minutes. A new address gets a job card under the matching customer, or a new customer. An address that already has a job just gets the permit in its files.</p>
+      <div class="card"><h3>Mailboxes</h3>${d.mailboxes.map((m) => { const old = Date.now() - new Date(m.at) > 36e5 * 3; return `<div class="contact"><div class="bd"><b>${esc(m.email)}</b><div class="mini ${old ? "overdue" : ""}">${old ? "Hasn't checked in since" : "Last checked"} ${esc(new Date(m.at).toLocaleString("en-US", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }))}</div></div></div>`; }).join("") || `<div class="none">${d.connected ? "Script made. Waiting for the mailbox to check in." : "No mailbox is connected yet."}</div>`}${d.waiting ? `<div class="mini">${d.waiting} email${d.waiting === 1 ? "" : "s"} waiting to be read</div>` : ""}
+        ${isAdmin() && d.connected ? `<button type="button" class="linkbtn" data-off>Disconnect all mailboxes</button>` : ""}</div>
+      ${need.length ? `<div class="card"><h3>Needs a customer<span class="count">${need.length}</span></h3>${need.map((x) => `<div class="pmrow" data-id="${x.id}"><b>${esc(x.address || x.name)}</b><div class="mini">${esc([x.permit_no, x.applicant && "Owner: " + x.applicant].filter(Boolean).join(" · "))}</div><div class="mini">From ${esc(x.from_addr || "")}: ${esc(x.subject || "")}</div>${x.note ? `<div class="pschk">${esc(x.note)}</div>` : ""}
+        <div class="wdbtns">${x.plan && x.plan.customer_id ? `<button type="button" class="btn small primary" data-use="${x.plan.customer_id}">Use ${esc(x.plan.customer)}</button>` : x.plan && x.plan.new_name ? `<button type="button" class="btn small primary" data-mknew>New customer: ${esc(x.plan.new_name)}</button>` : ""}<button type="button" class="btn small ghost" data-pick>Pick a customer</button><button type="button" class="btn small ghost" data-skip>Skip</button></div></div>`).join("")}</div>` : ""}
+      <div class="card"><h3>Recent</h3>${rest.map((x) => `<${x.job_id ? `a href="#/job/${x.job_id}"` : "div"} class="pmrow"><span class="pill ${x.status === "made" ? "" : "dim"}">${LBL[x.status] || esc(x.status)}</span> <b>${esc(x.job_no ? `#${x.job_no} · ` : "")}${esc(x.address || x.name)}</b>${x.customer ? `<div class="mini">${esc(x.customer)}${x.new_customer ? " (new customer)" : ""}</div>` : ""}<div class="mini">${esc(x.subject || "")} · ${esc(x.from_addr || "")}</div>${x.note && x.status !== "skipped" ? `<div class="mini">${esc(x.note)}</div>` : ""}${x.status === "error" && x.mail_status === "error" ? `<button type="button" class="linkbtn" data-retry="${x.id}">Try again</button>` : ""}</${x.job_id ? "a" : "div"}>`).join("") || `<div class="none">Nothing yet.</div>`}</div>`);
+    const act = async (id, body) => { try { const r = await api(`/permit-mail/${id}`, { method: "POST", body }); toast(r.job_no ? `Job #${r.job_no} made` : "Done"); showPermitMail(); } catch (e) { toast(e.message, 5000); } };
+    { const c = $app.querySelector("[data-connect]"); if (c) c.addEventListener("click", () => connectMailSheet(showPermitMail)); }
+    { const o = $app.querySelector("[data-off]"); if (o) o.addEventListener("click", async () => { if (confirm("Disconnect every mailbox? New permits won't come in until you connect again.")) { await api("/permit-mail/key", { method: "POST", body: { reset: true } }); showPermitMail(); } }); }
+    $app.querySelectorAll("[data-retry]").forEach((b) => b.addEventListener("click", (e) => { e.preventDefault(); act(b.dataset.retry, { retry: true }); }));
+    need.forEach((x) => {
+      const r = $app.querySelector(`.pmrow[data-id="${x.id}"]`), on = (s, f) => { const b = r.querySelector(s); if (b) b.addEventListener("click", async () => { b.disabled = true; await f(b); b.disabled = false; }); };
+      on("[data-use]", (b) => act(x.id, { customer_id: +b.dataset.use })); on("[data-mknew]", () => act(x.id, { new_customer: { name: x.plan.new_name, email: x.plan.new_email, phone: x.plan.new_phone } })); on("[data-skip]", () => act(x.id, { skip: true }));
+      on("[data-pick]", () => pickMailCustomer(x, act));
+    });
+  }
+  function pickMailCustomer(x, act) {
+    const s = sheet("Who is the customer?", `<p class="mini" style="margin-top:0">${esc(x.address)}</p><input class="i" data-q placeholder="Search customers"><div data-res></div><label class="f">Or a new customer</label><input class="i" name="name" placeholder="Name" value="${esc((x.plan && x.plan.new_name) || "")}"><div class="grid2"><input class="i" name="email" type="email" placeholder="Email" value="${esc((x.plan && x.plan.new_email) || "")}"><input class="i" name="phone" type="tel" placeholder="Phone" value="${esc((x.plan && x.plan.new_phone) || "")}"></div>`, {
+      submitLabel: "Make new customer", submit: async (f) => { if (!f.name.trim()) throw new Error("Pick a customer above, or type the new one's name."); await act(x.id, { new_customer: { name: f.name, email: f.email, phone: f.phone } }); },
+      onOpen: (form) => { let t; const q = form.querySelector("[data-q]"), res = form.querySelector("[data-res]"); q.addEventListener("input", () => { clearTimeout(t); t = setTimeout(async () => {
+        const v = q.value.trim(); if (v.length < 2) return (res.innerHTML = "");
+        const L = (await api(`/customers?q=${encodeURIComponent(v)}`)).customers.slice(0, 8);
+        res.innerHTML = L.map((c) => `<button type="button" class="pick" data-c="${c.id}"><b>${esc(c.name)}</b><small>${esc(c.address || c.email || "")}</small></button>`).join("") || `<div class="none">No match.</div>`;
+        res.querySelectorAll("[data-c]").forEach((b) => b.addEventListener("click", () => { form.querySelector("[data-close]").click(); act(x.id, { customer_id: +b.dataset.c }); }));
+      }, 250); }); },
+    });
+    return s;
+  }
   async function showCustomer(id) {
     $app.innerHTML = shell("customers", loading());
     const d = await api(`/customers/${id}`);
@@ -3881,7 +3990,12 @@
     $app.innerHTML = shell("customers", `<a class="back" href="#/customers">${I.left} Customers</a>
       <div class="jh"><h1>${esc(c.name)}<small>${c.address ? `<a href="${mapLink(c.address)}" target="_blank" rel="noopener">${esc(c.address)}</a>` : ""}</small></h1>
         <button class="btn ghost" data-edit>${I.edit} Edit</button><button class="btn primary" data-new>${I.plus} New job</button></div>
-      <div class="cols"><div><div class="card"><h3>Jobs<span class="count">${d.jobs.length}</span></h3><div class="jlist">${d.jobs.map(jobRow).join("") || `<div class="none">No jobs.</div>`}</div></div></div>
+      ${d.money ? moneyBox(d.money) : ""}
+      ${d.also && d.also.length ? `<div class="note-info">This customer is in here ${d.also.length + 1} times. The history and totals below include all of them: ${d.also.map((x) => `<a href="#/customer/${x.id}">${esc(x.address || x.name)}</a>`).join(" · ")}</div>` : ""}
+      <div class="cols"><div><div class="card"><h3>Job history<span class="count" data-hn>${d.jobs.length}</span></h3>
+        ${d.jobs.length > 1 ? `<div class="chips" data-hf><button type="button" class="chip on" data-f="">All</button>${d.money && d.money.owed > 0 ? `<button type="button" class="chip" data-f="owed">Owes</button>` : ""}<button type="button" class="chip" data-f="open">Open</button><button type="button" class="chip" data-f="Completed">Completed</button><button type="button" class="chip" data-f="Quote">Estimates</button></div>` : ""}
+        ${d.jobs.length > 12 ? `<input class="i" data-hq placeholder="Find by address, job # or work" style="margin:6px 0 10px">` : ""}
+        <div data-hist></div></div></div>
       <div><div class="card"><h3>Details</h3><dl class="kv"><dt>Mobile</dt><dd>${tel(c.mobile) || "—"}</dd><dt>Phone</dt><dd>${tel(c.phone) || "—"}</dd>
         <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd></dl>
         <label class="check" style="margin-top:10px"><input type="checkbox" data-custdep ${c.no_deposit ? "" : "checked"}> Ask for a deposit when they approve an estimate${S.meta.default_deposit_pct ? ` (${S.meta.default_deposit_pct}%)` : " (the default is off)"}</label>
@@ -3889,6 +4003,20 @@
         <div class="card"><h3>Contacts</h3>${d.contacts.map((x) => `<div class="contact"><div class="bd"><div class="ty">${esc(x.type || "")}${x.is_primary ? " · PRIMARY" : ""}</div><b>${esc([x.first, x.last].filter(Boolean).join(" "))}</b>
           <div class="mini">${[tel(x.mobile), tel(x.phone), esc(x.email || "")].filter(Boolean).join(" · ")}</div></div></div>`).join("") || `<div class="none">No contacts.</div>`}</div>
         <div class="card" id="collect">${loading()}</div></div></div>`);
+    {
+      const box = $app.querySelector("[data-hist]"), hq = $app.querySelector("[data-hq]"); let f = "", all = false;
+      const paint = () => {
+        const q = hq ? hq.value.trim().toLowerCase().replace(/^#/, "") : "";
+        const L = d.jobs.filter((j) => (!f || (f === "owed" ? jobOwed(j) > 0 : f === "open" ? j.status === "Work Order" : j.status === f)) && (!q || `${j.job_no || ""} ${j.site_address || ""} ${j.description || ""}`.toLowerCase().includes(q)));
+        box.innerHTML = L.slice(0, all ? 1000 : 40).map((j) => histRow(j, !!d.money)).join("") || `<div class="none">${d.jobs.length ? "None like that." : "No jobs yet."}</div>`;
+        if (L.length > 40 && !all) box.insertAdjacentHTML("beforeend", `<button type="button" class="btn small ghost" data-hall>Show all ${L.length}</button>`);
+        const b = box.querySelector("[data-hall]"); if (b) b.addEventListener("click", () => { all = true; paint(); });
+        $app.querySelector("[data-hn]").textContent = L.length;
+      };
+      $app.querySelectorAll("[data-hf] [data-f]").forEach((b) => b.addEventListener("click", () => { f = b.dataset.f; $app.querySelectorAll("[data-hf] .chip").forEach((x) => x.classList.toggle("on", x === b)); paint(); }));
+      if (hq) hq.addEventListener("input", paint);
+      paint();
+    }
     $app.querySelector("[data-edit]").addEventListener("click", () => customerSheet(c, () => showCustomer(id)));
     $app.querySelector("[data-custdep]").addEventListener("change", async (e) => {
       try { await api(`/customers/${id}`, { method: "PATCH", body: { no_deposit: e.target.checked ? 0 : 1 } }); c.no_deposit = e.target.checked ? 0 : 1; toast(e.target.checked ? "Deposits on for this customer's estimates" : "No deposits for this customer's estimates"); }
@@ -4005,6 +4133,7 @@
         ${isOffice() && can("assistant") ? `<a class="row" href="#/agents"><span>Agents<br><small>Office admin, collections, bookkeeper, operations, CSR, marketing and accountant</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="#/staff"><span>Staff & schedule colours<br><small>Who shows on the schedule, and which login is theirs</small></span>›</a>` : ""}
         ${isOffice() && can("texts") ? `<a class="row" href="#/texts"><span>Texts<br><small>${S.meta.sms_enabled ? "Replies and texts not matched to a job" : "Texting isn't connected yet"}</small></span>${S.meta.unread_texts ? `<b class="nbadge">${S.meta.unread_texts}</b>` : "›"}</a>` : ""}
+        ${isOffice() && can("jobs_edit") ? `<a class="row" href="#/permit-mail"><span>Permit emails<br><small>New permits by email become job cards</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/applicant"><span>Permit applications<br><small>Agent &amp; submitted by: ${esc(agentInfo().name)}</small></span>›</a>` : ""}
         ${isAdmin() ? `<a class="row" href="#/texting"><span>Texting (Twilio)<br><small>${S.meta.sms_enabled ? "Connected · " + esc(S.meta.sms_from || "") : "Not connected yet"}</small></span>›</a>` : ""}
         ${can("team") ? `<a class="row" href="#/team"><span>Team<br><small>Work by day, week and month: installs, service calls, pump-outs, loads and revenue per person</small></span>›</a>` : `<a class="row" href="#/progress"><span>My progress<br><small>Your installs, service calls, pump-outs and loads by day, week and month</small></span>›</a>`}
@@ -4137,6 +4266,7 @@
       if (p === "/materials" && can("settings")) return await showMaterials();
       if (p === "/wording" && can("settings")) return showWording();
       if (p === "/forms" && can("settings")) return await showForms();
+      if (p === "/permit-mail" && can("jobs_edit")) return await showPermitMail();
       if (p === "/suppliers" && can("settings")) return await showSuppliers();
       if ((m = p.match(/^\/form\/(\d+)$/)) && can("settings")) return await showFormSetup(+m[1]);
       if (p === "/collections" && can("payments")) return await showCollections();
@@ -4168,7 +4298,7 @@
     } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
   /* ---------- notifications bell ---------- */
-  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", suggestion: "edit", task: "check", reminder: "bell", agent: "chart" };
+  const NICON = { text: "sms", email: "mail", approved: "file", paid: "money", inspection: "cal", permit: "file", suggestion: "edit", task: "check", reminder: "bell", agent: "chart" };
   const nAgo = (t) => { const d = new Date(String(t).replace(" ", "T") + "Z"), m = Math.round((Date.now() - d) / 60000); if (isNaN(m)) return ""; if (m < 60) return `${Math.max(1, m)} min ago`; if (m < 1440) return `${Math.round(m / 60)} hr ago`; return d.toLocaleDateString("en-US", { month: "short", day: "numeric" }); };
   function paintBell() {
     const n = (S.notif && S.notif.count) || 0;

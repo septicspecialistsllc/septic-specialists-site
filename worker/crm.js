@@ -30,6 +30,7 @@ import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
 import { describeJob, autoQuote } from "./jobai.js";
+import { permitMailIn, permitMailPage, permitMailKey, permitMailAct, permitMailNotifs, runPermitMail as readPermitMail } from "./permitmail.js";
 import { listTemplates, jobLines, saveTemplate, editTemplate } from "./esttemplates.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import { handleAgents, agentNotifications } from "./agents.js";
@@ -142,7 +143,7 @@ export async function handleCrm(request, env, ctx) {
   const path = url.pathname.replace(/^\/api\/crm/, "") || "/";
   await loadDepositDefault(env).catch(() => {});
   const method = request.method;
-  if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && path !== "/public/stripe/webhook" && !sameOrigin(request)) return bad("Forbidden", 403);
+  if (method !== "GET" && method !== "HEAD" && !path.startsWith("/public/twilio/") && path !== "/public/stripe/webhook" && path !== "/public/permit-mail" && !sameOrigin(request)) return bad("Forbidden", 403);
 
   try {
     // Customer-facing quote / invoice link (no login; the token is random per job).
@@ -155,6 +156,7 @@ export async function handleCrm(request, env, ctx) {
     if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})$/)) && method === "GET") return publicPay(env, pm[1], url);
     if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})\/quote$/)) && method === "POST") return payQuote(request, env, pm[1]);
     if ((pm = path.match(/^\/public\/pay\/([0-9a-f]{64})\/confirm$/)) && method === "POST") return payConfirm(request, env, pm[1], url, ctx);
+    if (path === "/public/permit-mail" && method === "POST") return permitMailIn(request, env);
     if (path === "/public/stripe/webhook" && method === "POST") return stripeWebhook(request, env, ctx);
     if (path === "/public/qbo/callback" && method === "GET") return qboCallback(env, url);
     // Payment reminder calls (Twilio voice) and the customer's "what you owe" page.
@@ -259,6 +261,9 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/invoicing" && method === "GET") return office() || invoicing(env, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1], ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/pricing$/)) && method === "PUT") return office() || savePricing(request, env, user, +m[1], ctx);
+    if (path === "/permit-mail" && method === "GET") return office() || permitMailPage(env);
+    if (path === "/permit-mail/key" && method === "POST") return isAdmin(user) ? permitMailKey(request, env) : bad("Only an admin can connect a mailbox.", 403);
+    if ((m = path.match(/^\/permit-mail\/(\d+)$/)) && method === "POST") return office() || permitMailAct(request, env, +m[1], { createJob, systemNote });
     if (path === "/describe" && method === "POST") return office() || describeJob(request, env);
     if ((m = path.match(/^\/jobs\/(\d+)\/auto-quote$/)) && method === "POST") return office() || autoQuote(request, env, +m[1]);
     if (path === "/estimate-templates" && method === "GET") return office() || listTemplates(env);
@@ -325,7 +330,7 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/customers" && method === "GET") return office() || listCustomers(env, url);
     if (path === "/customers" && method === "POST") return office() || saveCustomer(request, env, user, null);
     if ((m = path.match(/^\/customers\/(\d+)$/))) {
-      if (method === "GET") return office() || getCustomer(env, +m[1]);
+      if (method === "GET") return office() || getCustomer(env, +m[1], user);
       if (method === "PATCH") return office() || saveCustomer(request, env, user, +m[1]);
     }
     // Payment reminders
@@ -740,6 +745,8 @@ export async function createJob(request, env, user) {
     if (!v.description) v.description = tpl.description || tpl.name;
     if (!v.category_id && tpl.category_id) v.category_id = tpl.category_id;
   }
+  // The customer's billing address carries over; the job only brings its own site address.
+  if (customerId && !v.billing_address) { const cb = await env.CRM_DB.prepare("SELECT billing_address, address FROM crm_customers WHERE id = ?").bind(customerId).first(); if (cb) v.billing_address = cb.billing_address || cb.address || null; }
   const today = nyNowString().slice(0, 10);
   let jobNo = null, sm8Uuid = null;
   if (await syncOn(env)) {
@@ -1321,15 +1328,48 @@ async function listCustomers(env, url) {
   return json({ customers: rows.results });
 }
 
-async function getCustomer(env, id) {
+export const runPermitMail = (env) => readPermitMail(env, { createJob, systemNote });
+
+// The same customer entered more than once (ServiceM8 made a new record per site for some builders): same name, and the
+// same phone, email or billing address. "Vance, Hayden" and "Hayden Vance" are the same name.
+const nameKey = (s) => String(s || "").toLowerCase().replace(/\(deleted\)/g, "").replace(/[^a-z0-9 ,&]/g, "").split(/[\s,]+/).filter(Boolean).sort().join(" ");
+async function sameCustomer(env, c) {
+  const key = nameKey(c.name), digits = (s) => String(s || "").replace(/\D/g, "").slice(-10), low = (s) => String(s || "").trim().toLowerCase();
+  const first = key.split(" ").sort((a, b) => b.length - a.length)[0]; if (!first || first.length < 3) return [];
+  const rows = (await env.CRM_DB.prepare("SELECT id, name, email, phone, mobile, address, billing_address FROM crm_customers WHERE id <> ? AND name LIKE ? AND (active = 1 OR EXISTS (SELECT 1 FROM crm_jobs j WHERE j.customer_id = crm_customers.id AND j.active = 1)) LIMIT 100").bind(c.id, `%${first}%`).all()).results;
+  const phones = [digits(c.phone), digits(c.mobile)].filter((x) => x.length === 10), bill = low(c.billing_address || c.address);
+  return rows.filter((r) => nameKey(r.name) === key && ([r.phone, r.mobile].some((p) => phones.includes(digits(p))) || (low(c.email) && low(r.email) === low(c.email)) || (bill && low(r.billing_address || r.address) === bill)));
+}
+
+async function getCustomer(env, id, user) {
   const c = await env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(id).first();
   if (!c) return bad("Customer not found.", 404);
   delete c.raw;
+  const also = await sameCustomer(env, c), ids = [id, ...also.map((x) => x.id)].slice(0, 60), inIds = ids.map(() => "?").join(",");
   const [contacts, jobs] = await Promise.all([
     env.CRM_DB.prepare("SELECT * FROM crm_customer_contacts WHERE customer_id = ? AND active = 1 ORDER BY is_primary DESC, id").bind(id).all(),
-    env.CRM_DB.prepare(`${JOB_SELECT} WHERE j.customer_id = ? AND j.active = 1 ORDER BY j.job_no DESC LIMIT 200`).bind(id).all(),
+    env.CRM_DB.prepare(`${JOB_SELECT.replace("j.total,", "j.total, ifnull(j.amount_paid, 0) AS amount_paid, j.invoice_date, j.created_at,")} WHERE j.customer_id IN (${inIds}) AND j.active = 1 ORDER BY COALESCE(j.completion_date, j.job_date, j.created_at) DESC, j.id DESC LIMIT 1000`).bind(...ids).all(),
   ]);
-  return json({ customer: c, contacts: contacts.results, jobs: jobs.results });
+  const out = { customer: c, contacts: contacts.results, jobs: jobs.results, also: also.map((x) => ({ id: x.id, name: x.name, address: x.address })) };
+  if (can(user, "billing") || can(user, "payments")) out.money = await customerMoney(env, ids, inIds);
+  else for (const j of out.jobs) { delete j.amount_paid; }
+  return json(out);
+}
+
+// Billed = finished or invoiced work. Owed = the same rule the payment reminders use. Estimates count only as "open estimates".
+async function customerMoney(env, ids, inIds) {
+  const r = await env.CRM_DB.prepare(`SELECT
+      SUM(CASE WHEN j.status = 'Completed' OR (j.status = 'Work Order' AND j.invoice_sent = 1) THEN ifnull(j.total, 0) ELSE 0 END) AS billed,
+      SUM(ifnull(j.amount_paid, 0)) AS paid,
+      SUM(CASE WHEN j.status <> 'Quote' AND ifnull(j.invoice_sent, 0) = 1 AND ifnull(j.total, 0) - ifnull(j.amount_paid, 0) > 0.5 THEN j.total - ifnull(j.amount_paid, 0) ELSE 0 END) AS owed,
+      SUM(CASE WHEN j.status <> 'Quote' AND ifnull(j.invoice_sent, 0) = 1 AND ifnull(j.total, 0) - ifnull(j.amount_paid, 0) > 0.5 THEN 1 ELSE 0 END) AS owed_n,
+      SUM(CASE WHEN j.status = 'Completed' AND ifnull(j.invoice_sent, 0) = 0 AND ifnull(j.total, 0) - ifnull(j.amount_paid, 0) > 0.5 THEN j.total - ifnull(j.amount_paid, 0) ELSE 0 END) AS not_invoiced,
+      SUM(CASE WHEN j.status = 'Work Order' AND ifnull(j.invoice_sent, 0) = 0 THEN ifnull(j.total, 0) ELSE 0 END) AS booked,
+      SUM(CASE WHEN j.status = 'Quote' THEN ifnull(j.total, 0) ELSE 0 END) AS quoted
+    FROM crm_jobs j WHERE j.customer_id IN (${inIds}) AND j.active = 1 AND j.status <> 'Unsuccessful'`).bind(...ids).first();
+  const years = (await env.CRM_DB.prepare(`SELECT substr(p.paid_at, 1, 4) AS year, SUM(p.amount) AS paid FROM crm_payments p JOIN crm_jobs j ON j.id = p.job_id WHERE p.active = 1 AND j.active = 1 AND j.customer_id IN (${inIds}) GROUP BY 1 ORDER BY 1 DESC LIMIT 6`).bind(...ids).all()).results;
+  for (const k of Object.keys(r)) r[k] = r2(r[k] || 0);
+  return { ...r, years: years.filter((y) => /^\d{4}$/.test(y.year || "")).map((y) => ({ year: y.year, paid: r2(y.paid) })) };
 }
 
 async function insertCustomer(env, b, user) {
@@ -2231,6 +2271,7 @@ async function notifications(env, user) {
     items.push({ kind: "inspection", at: m.created_at, title: `Inspection message from ${m.user_name || "inspector"}`, body: short(`${m.address || ""}: ${m.body || ""}`), href: `/permits/#/p/${m.permit_id}?chat=${m.inspection_id}` });
   if (isAdmin(user)) for (const g of await q(env.CRM_DB, `SELECT id, user_name, area, body, created_at FROM crm_suggestions WHERE created_at >= ? ORDER BY created_at DESC LIMIT 10`, since))
     items.push({ kind: "suggestion", at: g.created_at, title: `Suggestion from ${g.user_name || "someone"}`, body: short(g.body), href: "/portal/#suggestions" });
+  if (can(user, "jobs_edit")) try { items.push(...(await permitMailNotifs(env, since))); } catch (e) { console.log("permit mail notifs", String(e)); }
   if (can(user, "assistant")) items.push(...(await agentNotifications(env, since)));
   try { items.push(...(await dueTaskNotifications(env, user))); } catch (e) { console.log("task notifs", String(e)); }
   items.sort((a, b) => String(b.at).localeCompare(String(a.at)));
