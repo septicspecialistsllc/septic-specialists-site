@@ -16,7 +16,7 @@ h2{font-size:clamp(26px,5vw,34px)}h3{font-size:21px}p{margin:0}
 button,a.b{font:700 16px/1.2 Archivo,system-ui,sans-serif;min-height:48px;border-radius:12px;cursor:pointer}
 button:focus-visible,a:focus-visible{outline:3px solid #e8a200;outline-offset:2px}
 .w{width:min(1080px,100%);margin:auto;padding-inline:18px}
-.k{background:var(--soft);border:1px solid var(--line);border-radius:7px;padding:1px 7px;font-weight:700;color:var(--head);-webkit-box-decoration-break:clone;box-decoration-break:clone}
+.k{background:var(--soft);border:1px solid var(--line);border-radius:7px;padding:1px 7px;font-weight:700;color:var(--head);overflow-wrap:anywhere;-webkit-box-decoration-break:clone;box-decoration-break:clone}
 .mut{color:var(--mut);font-size:15px}[hidden]{display:none!important}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style></head><body>
@@ -80,7 +80,7 @@ const L=[
 {id:"log-in",g:0,t:["Get into the portal","Entra al portal"],
  w:["One login opens everything: your jobs, materials, trucks and hours.","Un solo usuario abre todo: tus trabajos, materiales, camiones y horas."],
  s:[["Open the email from the office and choose your password. The link works for 7 days.","Abre el correo de la oficina y crea tu contraseña. El enlace sirve por 7 días."],
- ["On your phone go to **septicspecialistsllc.com/team**.","En tu teléfono entra a **septicspecialistsllc.com/team**."],
+ ["On your phone go to **@@/team**.","En tu teléfono entra a **@@/team**."],
  ["Type your email and password, then tap **Log in**.","Escribe tu correo y contraseña, y toca **Log in** (Entrar)."],
  ["Save it to your home screen. iPhone: Share, then Add to Home Screen. Android: the menu, then Add to Home screen.","Guárdalo en tu pantalla de inicio. iPhone: Compartir, luego Agregar a inicio. Android: el menú, luego Agregar a pantalla principal."]],
  p:["Team login",["f","Email",3],["f","Password"],["g","Log in",3],["h","Forgot password?"]],
@@ -260,7 +260,7 @@ const TR=[
 ["Stop using ServiceM8 for a crew only when they've had 5 workdays in a row with nothing missing.","Deja de usar ServiceM8 con una cuadrilla solo cuando lleve 5 días de trabajo seguidos sin que falte nada."]]]];
 const get=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch{return d}},set=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch{}};
 let l=get("ssTrainLang",/^es/i.test(navigator.language)?1:0),KEY="ssTrainInstaller",st={};
-const m=document.getElementById("m"),t=a=>a[l],f=a=>t(a).replace(/\*\*(.+?)\*\*/g,'<span class="k">$1</span>');
+const m=document.getElementById("m"),t=a=>a[l],f=a=>t(a).replace("@@",location.host).replace(/\*\*(.+?)\*\*/g,'<span class="k">$1</span>');
 const s=id=>st[id]||{},ok=x=>s(x.id).did&&s(x.id).q;
 const mark=(id,o)=>{st[id]={...s(id),...o};set(KEY,st)};
 function home(){const n=L.filter(ok).length,nx=L.find(x=>!ok(x))||L[0];
