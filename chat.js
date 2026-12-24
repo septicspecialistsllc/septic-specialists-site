@@ -114,7 +114,7 @@
     fetch("/api/chat", {
       method: "POST",
       headers: { "Content-Type": "application/json", Accept: "application/json" },
-      body: JSON.stringify({ messages: state.messages.slice(-24) }),
+      body: JSON.stringify({ messages: state.messages.slice(-24), attr: window.ssAttr ? window.ssAttr() : "" }),
     })
       .then(function (r) { return r.json(); })
       .then(function (j) {

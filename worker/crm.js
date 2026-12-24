@@ -27,6 +27,7 @@ import {
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { hubParalegal } from "./legal.js";
+import { hubMarketing } from "./marketing.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
@@ -493,6 +494,7 @@ async function hub(env, user) {
   await hubStaff(env, user, out);
   await hubFleet(env, user, out);
   await hubParalegal(env, user, out);
+  await hubMarketing(env, user, out);
   return json(out);
 }
 

@@ -1,3 +1,5 @@
+/* where this visitor came from (Marketing app leads): kept from their first arrival, replaced when a new ad or campaign link brings them back */
+(function(){try{var K='ss_attr',P=new URLSearchParams(location.search),keys=['utm_source','utm_medium','utm_campaign','utm_term','gclid','gbraid','wbraid','fbclid','msclkid'],has=keys.some(function(k){return P.get(k)}),cur=null;try{cur=JSON.parse(localStorage.getItem(K)||'null')}catch(e){}var ref=document.referrer&&document.referrer.indexOf(location.host)<0?document.referrer:'';if(!cur||has||(ref&&!cur.ref&&!cur.utm_source&&!cur.gclid)||Date.now()-(cur.ts||0)>90*864e5){var a={landing:location.pathname+(has?location.search:''),ref:ref,ts:Date.now()};keys.forEach(function(k){if(P.get(k))a[k]=P.get(k).slice(0,200)});localStorage.setItem(K,JSON.stringify(a))}}catch(e){}window.ssAttr=function(){try{return localStorage.getItem('ss_attr')||''}catch(e){return ''}}})();
 var mb=document.querySelector('.menu-btn'),nv=document.getElementById('nav');
 if(mb)mb.addEventListener('click',function(){nv.classList.toggle('open');mb.setAttribute('aria-expanded',nv.classList.contains('open'))});
 document.querySelectorAll('.yr').forEach(function(e){e.textContent=new Date().getFullYear()});
@@ -56,7 +58,7 @@ if(document.body.dataset.page==='thank-you'&&tagId){
 var cf=document.getElementById('contact-form');
 if(cf)cf.addEventListener('submit',function(e){
   e.preventDefault();
-  var d=new FormData(cf), btn=cf.querySelector('button[type=submit]');
+  var d=new FormData(cf), btn=cf.querySelector('button[type=submit]');if(window.ssAttr)d.append('attr',ssAttr());
   if(!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(d.get('email')||'').trim())){var er=document.getElementById('cf-err');er.textContent='Please add a valid email address so we can send your confirmation and invoice.';er.hidden=false;return;}
   if(C.formEndpoint){
     btn.disabled=true;btn.textContent='Sending…';

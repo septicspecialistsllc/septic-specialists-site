@@ -29,11 +29,13 @@ import { sm8SetStaffActive } from "./crm.js";
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
 const MAX_FILE = 25 * 1024 * 1024;
-const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "staff"];
-const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", staff: "Staff" };
+const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"];
+const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", marketing: "Marketing", staff: "Staff" };
+// Marketing: owners (admins) only by default; office staff only when switched on for them in Staff → Access.
+const OPT_IN = { staff: ["marketing"] };
 const ROLE_APPS = {
-  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "staff"],
-  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "staff"],
+  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"],
+  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"],
   crew: ["crm", "inventory", "driver", "fleet", "helper", "staff"],
   driver: ["crm", "driver", "fleet", "helper", "staff"],
   inspector: ["permits"],
@@ -144,7 +146,7 @@ export function accessFor(user, raw) {
   const a = parseAccess(raw);
   const allowed = ROLE_APPS[user.role] || [];
   const apps = {};
-  for (const k of APPS) apps[k] = allowed.includes(k) && !(a.apps && a.apps[k] === false);
+  for (const k of APPS) apps[k] = allowed.includes(k) && ((OPT_IN[user.role] || []).includes(k) ? !!(a.apps && a.apps[k] === true) : !(a.apps && a.apps[k] === false));
   const manage = user.role === "admin" || (user.role === "staff" && a.manage === true && apps.staff);
   // Fleet: office logins record maintenance and edit equipment; a field login can be given that too (e.g. the mechanic).
   const fleetManage = apps.fleet && (user.role === "admin" || user.role === "staff" || a.fleet_manage === true);
@@ -171,6 +173,7 @@ export function appForPath(pathname) {
   if ((m = pathname.match(/^\/api\/permits(\/.*)?$/))) return /^\/auth\//.test(m[1] || "") ? null : "permits";
   if (pathname === "/api/inventory" || pathname.startsWith("/api/inventory/")) return "inventory";
   if (pathname === "/api/fleet" || pathname.startsWith("/api/fleet/")) return "fleet";
+  if (pathname === "/api/marketing" || (pathname.startsWith("/api/marketing/") && !pathname.startsWith("/api/marketing/public/"))) return "marketing";
   if ((m = pathname.match(/^\/api\/crm(\/.*)?$/))) {
     const p = m[1] || "/";
     if (/^\/(hub|suggestions|public\/|stats\/me$)/.test(p)) return null;
@@ -682,7 +685,11 @@ async function saveAccess(request, env, C, emp) {
   if (uid === C.user.id && (role !== "admin" || !active)) return bad("You can't remove your own admin access.");
   const allowed = ROLE_APPS[role] || [];
   const off = {};
-  for (const k of APPS) if (allowed.includes(k) && b.apps && b.apps[k] === false) off[k] = false;
+  for (const k of APPS) {
+    if (!allowed.includes(k) || !b.apps) continue;
+    if ((OPT_IN[role] || []).includes(k)) { if (b.apps[k] === true) off[k] = true; } // opt-in apps keep the yes
+    else if (b.apps[k] === false) off[k] = false;
+  }
   if (uid === C.user.id) delete off.staff;
   const access = {};
   if (Object.keys(off).length) access.apps = off;

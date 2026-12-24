@@ -25,6 +25,7 @@ import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { runPhotoImport } from "./photoimport.js";
 import { handleCrm, syncChanges, runPermitMail, boardData, retryUnsyncedItems, runPhotoReminders, systemNote } from "./crm.js";
 import { runWeatherNotes } from "./weather.js";
+import { handleMarketing, logLead } from "./marketing.js";
 import { runDueAgents } from "./agents.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
 import { runCollections } from "./collections.js";
@@ -57,6 +58,7 @@ export default {
     if (url.pathname === "/api/staff" || url.pathname.startsWith("/api/staff/")) return handleStaff(request, env, ctx);
     if (url.pathname === "/api/helper" || url.pathname.startsWith("/api/helper/")) return handleHelper(request, env, ctx);
     if (url.pathname === "/api/paralegal" || url.pathname.startsWith("/api/paralegal/")) return handleLegal(request, env, ctx);
+    if (url.pathname === "/api/marketing" || url.pathname.startsWith("/api/marketing/")) return handleMarketing(request, env, ctx);
     if (url.pathname === "/api/fleet" || url.pathname.startsWith("/api/fleet/")) return handleFleet(request, env, ctx);
     // App access set in the Staff app (a login can have CRM, Permits, Inventory or Truck receipts switched off).
     if (/^\/api\/(permits|inventory|crm)(\/|$)/.test(url.pathname)) {
@@ -195,6 +197,7 @@ async function handleLead(request, env, ctx) {
     preferred_time: clean(data.preferred_time, 200),
     language: clean(data.language, 20),
     sms: smsConsentLine(data, request, "website estimate form"),
+    attr: typeof data.attr === "string" ? data.attr.slice(0, 2000) : null,
   };
   if (!lead.phone || lead.phone.replace(/\D/g, "").length < 7)
     return json({ error: "Please include a phone number." }, 400);
@@ -238,6 +241,9 @@ async function deliverLead(env, lead, source) {
   });
   console.log("lead delivery", JSON.stringify(report));
   const anyOk = settled.some((r) => r.status === "fulfilled");
+  // Marketing app: keep the lead with where the visitor came from and the ServiceM8 job it made.
+  const smIdx = tasks.findIndex((t) => t[0] === "servicem8");
+  await logLead(env, { source, lead, sm8_uuid: smIdx >= 0 && settled[smIdx].status === "fulfilled" ? settled[smIdx].value : null, attr: lead.attr });
   if (anyOk && env.RESEND_API_KEY && validEmail(lead.email)) {
     try {
       await sendCustomerEmail(env, lead.email, "We got your request – Septic Specialists", {
@@ -651,6 +657,7 @@ async function bookPumpOut(env, ctx, input, source) {
     return fail(502, "Something went wrong booking your pump-out. Please call " + PHONE + ".");
   }
 
+  await logLead(env, { source, lead: { name: b.name, phone: b.phone, email: b.email, address: b.address, service: "Septic pump-out (booked online)", details: b.notes || "" }, sm8_uuid: jobUuid, attr: input.attr });
   let scheduled = false;
   try {
     await addJobContacts(env, jobUuid, b.name, b.phone, b.email);
@@ -915,13 +922,13 @@ const TOOLS = [
   },
 ];
 
-async function runTool(env, ctx, name, input) {
+async function runTool(env, ctx, name, input, extra = {}) {
   try {
     if (name === "submit_estimate_request") {
       const lead = {
         name: clean(input.name, 120), phone: clean(input.phone, 40), email: clean(input.email, 160),
         address: clean(input.address, 300), service: clean(input.service, 120), details: clean(input.details, 2000),
-        preferred_time: clean(input.preferred_time, 200), language: clean(input.language, 20),
+        preferred_time: clean(input.preferred_time, 200), language: clean(input.language, 20), attr: extra.attr || null,
       };
       if (!lead.phone || lead.phone.replace(/\D/g, "").length < 7) return { ok: false, error: "A valid phone number is required." };
       if (!validEmail(lead.email)) return { ok: false, error: "A valid email address is required. Ask the visitor for it." };
@@ -936,7 +943,7 @@ async function runTool(env, ctx, name, input) {
     }
     if (name === "book_pump_out") {
       delete input._sms_line;
-      const r = await bookPumpOut(env, ctx, input, "Website chat");
+      const r = await bookPumpOut(env, ctx, { ...input, attr: extra.attr }, "Website chat");
       return r.body;
     }
     return { error: "Unknown tool" };
@@ -994,7 +1001,7 @@ async function handleChat(request, env, ctx) {
       const results = [];
       for (const block of out.content) {
         if (block.type !== "tool_use") continue;
-        const result = await runTool(env, ctx, block.name, block.input || {});
+        const result = await runTool(env, ctx, block.name, block.input || {}, { attr: typeof body.attr === "string" ? body.attr.slice(0, 2000) : null });
         if ((block.name === "submit_estimate_request" || block.name === "book_pump_out") && result.ok) submitted = true;
         results.push({ type: "tool_result", tool_use_id: block.id, content: JSON.stringify(result) });
       }

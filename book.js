@@ -46,6 +46,7 @@
 
     var payload = { booking_id: bookingId };
     d.forEach(function (v, k) { payload[k] = v; });
+    if (window.ssAttr) payload.attr = window.ssAttr();
     btn.disabled = true; btn.textContent = 'Booking…';
     fetch('/api/book-pumping', { method: 'POST', headers: { 'Content-Type': 'application/json', Accept: 'application/json' }, body: JSON.stringify(payload) })
       .then(function (r) { return r.json().catch(function () { return {}; }); })

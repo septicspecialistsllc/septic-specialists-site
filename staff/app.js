@@ -661,6 +661,7 @@
     fleet: () => "check equipment out and in, log miles and hours, report problems",
     helper: () => "photo, video and voice help with problems on site",
     paralegal: () => "notices, liens, demand letters and small claims (needs the Payments permission)",
+    marketing: () => "Google Ads, Business Profile, Facebook, reviews, posts and leads (owners only unless switched on here)",
     staff: () => "their own dashboard",
   };
 
