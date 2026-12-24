@@ -5,7 +5,8 @@
  *   POST https://api.fordpro.com/vehicle-status-api/token          form clientId, clientSecret → access_token
  *        (expires_in is a clock time in epoch ms; tokens last 5 minutes)
  *   GET  /vehicle-status-api/v3/vehicles?page=1&size=500             enrolled vehicles: vehicleUuid, vin, vehicleName
- *   GET  /vehicle-status-api/v2/vehicles/:vehicleUuid/status?signalFilter=position,heading,ignition_status,odometer
+ *   GET  /vehicle-status-api/v2/vehicles/:vehicleUuid/status?signalFilter=position,heading,ignitionStatus,odometer
+ *        (a signal name Ford doesn't know fails the whole request with 400 "Invalid filters provided: [name]")
  *   Rate limit 100 requests/second per client.
  *
  * Credentials: a service account from developerportal.ford.com → Credential Management, kept in Cloudflare
@@ -16,7 +17,7 @@
  * cron, and at most once a minute while someone has a map open.
  */
 const HOST = "https://api.fordpro.com/vehicle-status-api";
-const SIGNALS = "position,heading,ignition_status,odometer";
+const SIGNALS = ["position", "heading", "ignitionStatus", "odometer"];
 const getS = async (env, k) => { const r = await env.DB.prepare("SELECT value FROM fleet_settings WHERE key = ?").bind(k).first(); return r ? r.value : null; };
 const setS = (env, k, v) => (v === null || v === undefined || v === ""
   ? env.DB.prepare("DELETE FROM fleet_settings WHERE key = ?").bind(k).run()
@@ -62,6 +63,21 @@ async function call(env, path, tok) {
   return JSON.parse(text);
 }
 
+// One vehicle's status. If Ford rejects a signal name, drop it and ask again, so an optional signal can't cost us the location.
+async function status(env, id, tok) {
+  let want = tok.signals || SIGNALS;
+  for (;;) {
+    try { return await call(env, `/v2/vehicles/${encodeURIComponent(id)}/status?signalFilter=${want.join(",")}`, tok); }
+    catch (e) {
+      const m = e.status === 400 && /Invalid filters provided: \[([^\]]*)\]/i.exec(e.message);
+      const bad = m ? m[1].split(",").map((x) => x.trim()) : [];
+      const left = want.filter((x) => !bad.includes(x));
+      if (left.length === want.length || !left.includes("position")) throw e;
+      tok.signals = want = left;
+    }
+  }
+}
+
 // Enrolled vehicles (cached 30 minutes; refreshed sooner if a vehicle goes missing).
 async function vehicles(env, tok, force) {
   if (!force) { try { const c = JSON.parse((await getS(env, "fordpro_vehicles")) || "null"); if (c && Date.now() - c.at < 30 * 60e3) return c.list; } catch {} }
@@ -84,7 +100,7 @@ function readStatus(d, v) {
   const pos = sig.position || {}, pv = pos.value && typeof pos.value === "object" ? pos.value : pos;
   const lat = Number(pv.latitude), lng = Number(pv.longitude);
   if (!Number.isFinite(lat) || !Number.isFinite(lng) || (lat === 0 && lng === 0) || pv.latitude === undefined) return { ...v, noLocation: true };
-  const ign = val(sig.ignition_status);
+  const ign = val(sig.ignitionStatus ?? sig.ignition_status);
   return { ...v, vin: String(d.vin || v.vin).toUpperCase(), lat, lng,
     heading: Number.isFinite(Number(val(sig.heading))) && val(sig.heading) !== null ? Number(val(sig.heading)) : null,
     ignition: ign === undefined || ign === null ? null : /^(on|run|running|start|accessory)$/i.test(String(ign)) ? 1 : 0,
@@ -141,12 +157,13 @@ export async function fordPull(env, { minGapSec = 0, raw = false } = {}) {
     // A few at a time: well under Ford's 100 requests a second.
     for (let i = 0; i < list.length; i += 6) {
       await Promise.all(list.slice(i, i + 6).map(async (v) => {
-        try { results.push(readStatus(await call(env, `/v2/vehicles/${encodeURIComponent(v.id)}/status?signalFilter=${SIGNALS}`, tok), v)); }
+        try { results.push(readStatus(await status(env, v.id, tok), v)); }
         catch (e) { errors.push(`${v.name || v.vin}: ${e.message}`); if (e.status === 404) await setS(env, "fordpro_vehicles", ""); }
       }));
     }
     const res = await ingest(env, results);
     const summary = { ok: true, at: started, vehicles: list.length, located: results.filter((v) => !v.noLocation).length, saved: res.saved, unmatched: res.unmatched, errors: errors.slice(0, 5) };
+    if (tok.signals) summary.not_available = SIGNALS.filter((x) => !tok.signals.includes(x));
     if (!list.length) summary.note = "Ford returned no vehicles. Check that the trucks are on a paid Telematics product and that the API user is in their group in Fleet Marketplace.";
     await setS(env, "fordpro_last", JSON.stringify(summary));
     return raw ? { ...summary, parsed: results.slice(0, 50).map(({ vin, name, lat, lng, at, noLocation, ignition }) => ({ vin, name, lat, lng, at, noLocation, ignition })) } : summary;
