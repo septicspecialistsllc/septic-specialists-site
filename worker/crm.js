@@ -26,6 +26,7 @@ import {
 } from "./permits.js";
 import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
+import { hubParalegal } from "./legal.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
@@ -491,6 +492,7 @@ async function hub(env, user) {
   if (out.apps.driver) out.trucks = await safe(async () => { const b = await boardData(env); return { pit_runs: b.pit_runs.length, pumpouts: b.pumpouts.length, pit_done: b.pit_done.length, pump_done: b.pump_done.length }; });
   await hubStaff(env, user, out);
   await hubFleet(env, user, out);
+  await hubParalegal(env, user, out);
   return json(out);
 }
 
@@ -2750,7 +2752,7 @@ async function refreshJobMessages(env, job) {
 }
 
 // What installers / service techs don't see in the diary: estimates, invoices, money, permits, agreements, office tasks.
-const FIELD_HIDE = /\b(estimates?|invoices?|quotes?|quoted|payments?|paid|deposits?|refund|surcharge|balance|owed|stripe|quickbooks|qbo|permits?|agreements?|contracts?|repeat(s|ing)?|application)\b|\$\s?\d|^(Task|Reminder) (added|done)|^Linked to permit|\/api\/crm\/public\//i;
+const FIELD_HIDE = /\b(liens?|notice (to owner|of commencement)|demand letter|court papers|estimates?|invoices?|quotes?|quoted|payments?|paid|deposits?|refund|surcharge|balance|owed|stripe|quickbooks|qbo|permits?|agreements?|contracts?|repeat(s|ing)?|application)\b|\$\s?\d|^(Task|Reminder) (added|done)|^Linked to permit|\/api\/crm\/public\//i;
 async function buildDiary(env, job, { notes, files, visits, office, field }) {
   const items = [];
   const at = (utc) => (utc ? utc.replace(" ", "T") + "Z" : null);
@@ -3134,7 +3136,7 @@ function inRing([x, y], ring) {
 // Biggest outer ring of an ArcGIS polygon (lon/lat).
 const mainRing = (g) => (g && g.rings ? g.rings.slice().sort((a, b) => b.length - a.length)[0] : null);
 
-async function propertyLookup(env, url) {
+export async function propertyLookup(env, url) {
   const address = clean(url.searchParams.get("address"), 200);
   if (!address) return bad("Enter the property address.");
   const parcelsUrl = env.GIS_PARCELS_URL || PARCELS_URL, structUrl = env.GIS_STRUCTURES_URL || STRUCTURES_URL, geoUrl = env.GEOCODER_URL || GEOCODER_URL;

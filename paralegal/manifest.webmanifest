@@ -1,0 +1,15 @@
+{
+  "name": "Septic Specialists Paralegal",
+  "short_name": "Paralegal",
+  "description": "Notices, liens and small claims.",
+  "start_url": "/paralegal/",
+  "scope": "/paralegal/",
+  "display": "standalone",
+  "background_color": "#F6F8F2",
+  "theme_color": "#1F3D0C",
+  "icons": [
+    { "src": "/paralegal/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/paralegal/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/paralegal/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

@@ -344,3 +344,14 @@ Photo, video and voice troubleshooting for the installation and service crews. A
 - **Access:** on for every team login except inspectors. Turn it off for a person in Staff → Access. A person can only attach jobs they can see in the CRM. Customer names, phone numbers and prices aren't given to the helper.
 - **Limit:** 60 questions a day per person; set `HELPER_DAILY_LIMIT` to change it.
 - **Phone app:** needs microphone permission, which means a new build (`mobile/`).
+
+## Paralegal (/paralegal)
+
+Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien, releases and small claims papers, made from the CRM's jobs. Code: `worker/legal.js` (`/api/paralegal/*`), `worker/legaldocs.js` (the PDFs) and the `paralegal/` folder. The `legal_*` tables are created in the CRM database on first use.
+
+- **Access:** admin and office staff who also have the Payments permission. Turn it off per person in Staff → Access.
+- **Deadlines** count from the job's visits (pump-outs left out) until the office sets the first and last day: Notice to Owner 45 days from the first day, lien 90 days from the last day (warns at 45, due at 60, urgent at 75).
+- **Approval:** demand letters, liens, releases and court papers stay a watermarked draft until an admin approves them. The balance is checked again at approval.
+- **Weekday mornings (6:30):** prepares what's due from the records (drafts only) and emails the office the deadlines. Switch the email off in the app's Settings.
+- **Agent:** uses `ANTHROPIC_API_KEY`. It can look up, fill in and prepare. It can't approve, file or mark anything done.
+- **Nothing is filed automatically.** Recording is done in Simplifile and court filing at myflcourtaccess.com, by a person.

@@ -12,6 +12,7 @@
     staff: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2.5"/><path d="M5 17a4 4 0 0 1 8 0M15 9h3M15 13h3"/></svg>',
     fleet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h11v-5H8l-2 3H3zM14 13l3-7 4 4-2 2"/><circle cx="6" cy="19.5" r="1.5"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
     helper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 1 5-3.9l-2.6 2.6 1.9 1.9 2.6-2.6a4 4 0 0 1-5.2 4.8L8.500 17a2.100 2.100 0 0 1-3-3l7.700-7.700"/><path d="M4 4h5M4 8h3"/></svg>',
+    paralegal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 20h8M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -96,6 +97,13 @@
       <div class="quick"><a href="/fleet/">Scan</a>${f.manage ? `<a href="/fleet/#/due">Due</a><a href="/fleet/#/problems">Problems</a><a href="/fleet/#/log">Who used what</a>` : `<a href="/fleet/#/log">My history</a>`}</div>
       ${f.manage ? stats(stat(f.out, "Out now"), stat(f.due, "Service due", "warn"), stat(f.issues, "Problems", "bad")) : stats(stat(f.mine, "Out to you", "warn"), stat(f.out, "Out now"), stat(f.down, "Down"))}
       <a class="open" href="/fleet/">Open Fleet <span>›</span></a></div>`);
+    }
+    if (d.apps.paralegal) {
+      const g = d.paralegal || {};
+      tiles.push(`<div class="tile paralegal"><a class="hd" href="/paralegal/"><div class="ico">${I.paralegal}</div><div><h2>Paralegal</h2><div class="d">Notices to owner, liens, demand letters and small claims, with an agent that prepares them</div></div></a>
+      <div class="quick"><a href="/paralegal/#/">To do</a><a href="/paralegal/#/ask">Ask the paralegal</a></div>
+      ${stats(stat(g.late, "Urgent", "bad"), stat(g.now, "To do", "warn"), stat(g.approve, "To approve", "warn"))}
+      <a class="open" href="/paralegal/">Open Paralegal <span>›</span></a></div>`);
     }
     if (d.apps.staff) {
       const s = d.staff || {}, mg = s.manage;
