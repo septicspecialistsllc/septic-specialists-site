@@ -54,7 +54,7 @@ const isAdmin = (u) => u.role === "admin";
 class Stop extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
 
 /* Pump-outs, maintenance and inspections: no notice or lien by default (the office can switch it on for a job). */
-export const isRoutine = (cat, set) => (set === 0 || set === 1 ? !!set : /pump|maint|inspect|agreement|aerobic|\batu\b/i.test(cat || "") && !/install|repair|replac|new/i.test(cat || ""));
+export const isRoutine = (cat, set) => (set === 0 || set === 1 ? !!set : /pump|maint|warranty|meeting|inspect|agreement|aerobic|\batu\b/i.test(cat || "") && !/install|repair|replac|new/i.test(cat || ""));
 
 async function cfgOf(env) {
   const s = parse(await getSetting(env, "legal_cfg"));
@@ -73,7 +73,7 @@ export function stepsFor(j, docs, today) {
   if (j.closed) return out;
   const ntoDone = done("nto"), subbed = j.hired_by === "builder" || j.hired_by === "sub";
   const ntoLate = subbed && j.first_day && (ntoDone ? days(j.first_day, ntoDone.done_on) > 45 : days(j.first_day, today) > 45);
-  if (!j.routine && !(j.total > 0.5 && !owed)) { // paid in full: nothing left to protect
+  if (!j.routine && !(!owed && (j.total > 0.5 || j.status === "Completed"))) { // paid in full or nothing billed: nothing to protect
     const started = j.first_day, since = started ? days(started, today) : null;
     if (!j.hired_by && (since === null ? j.first_paid || j.next_visit : since <= 45))
       add("who", "Who hired us?", started ? addDays(started, 45) : null, since > 30 ? "late" : "now", "The owner, a builder or another contractor. It decides which notice is needed.");
