@@ -13,6 +13,7 @@
     fleet: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 18h11v-5H8l-2 3H3zM14 13l3-7 4 4-2 2"/><circle cx="6" cy="19.5" r="1.5"/><circle cx="12" cy="19.5" r="1.5"/></svg>',
     helper: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14.5 6.5a4 4 0 0 1 5-3.9l-2.6 2.6 1.9 1.9 2.6-2.6a4 4 0 0 1-5.2 4.8L8.500 17a2.100 2.100 0 0 1-3-3l7.700-7.700"/><path d="M4 4h5M4 8h3"/></svg>',
     paralegal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 20h8M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"/></svg>',
+    training: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9l10-5 10 5-10 5zM6 11.500V16c2 2.500 10 2.500 12 0v-4.500M22 9v6"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -113,6 +114,9 @@
            : stats(stat(s.to_sign, "To sign", "warn"), stat(s.my_pending, "Requests pending"), stat(s.new_stubs, "New pay stubs"))}
       <a class="open" href="/staff/">Open Staff <span>›</span></a></div>`);
     }
+    if (role === "crew" || role === "admin" || role === "staff") tiles.push(`<div class="tile training"><a class="hd" href="/training/"><div class="ico">${I.training}</div><div><h2>Training</h2><div class="d">Installer lessons for these apps · Capacitación en español</div></div></a>
+      ${role !== "crew" ? `<div class="quick"><a href="/training/#trainer">For the trainer</a></div>` : ""}
+      <a class="open" href="/training/">Open Training <span>›</span></a></div>`);
     const hr = new Date().getHours();
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
       <div class="hub"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>

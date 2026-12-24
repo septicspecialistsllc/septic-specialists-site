@@ -345,6 +345,10 @@ Photo, video and voice troubleshooting for the installation and service crews. A
 - **Limit:** 60 questions a day per person; set `HELPER_DAILY_LIMIT` to change it.
 - **Phone app:** needs microphone permission, which means a new build (`mobile/`).
 
+## Training (/training)
+
+Installer lessons in English and Spanish, one page: `training/index.html` (lessons are the `L` list; trainer notes are `TR`). A **Training** tile shows on the portal for installers / techs and the office. It needs a team login. Checkmarks are kept on each person's phone; the official record is Staff → Training. When a button is renamed in an app, change the lesson too.
+
 ## Paralegal (/paralegal)
 
 Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien, releases and small claims papers, made from the CRM's jobs. Code: `worker/legal.js` (`/api/paralegal/*`), `worker/legaldocs.js` (the PDFs) and the `paralegal/` folder. The `legal_*` tables are created in the CRM database on first use.

@@ -39,3 +39,7 @@
 /helper/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-cache
+
+/training/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache
