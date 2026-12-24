@@ -22,7 +22,8 @@ import { fordPull } from "./fordpro.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { runPhotoImport } from "./photoimport.js";
-import { handleCrm, syncChanges, runPermitMail, boardData, retryUnsyncedItems, runPhotoReminders } from "./crm.js";
+import { handleCrm, syncChanges, runPermitMail, boardData, retryUnsyncedItems, runPhotoReminders, systemNote } from "./crm.js";
+import { runWeatherNotes } from "./weather.js";
 import { runDueAgents } from "./agents.js";
 import { runTaskAlerts, runRepeatJobs } from "./tasks.js";
 import { runCollections } from "./collections.js";
@@ -80,6 +81,8 @@ export default {
       if (env.CRM_DB) {
         ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
         // "Take site photos" text to whoever checked in N minutes ago and hasn't added any photos yet.
+        // Weather in the job diary: forecast for bookings in the next week, actual conditions at check-in.
+        ctx.waitUntil(runWeatherNotes(env, systemNote).then((r) => (r.forecasts || r.checkins) && console.log("weather notes", JSON.stringify(r))).catch((e) => console.log("weather notes error", String(e))));
         ctx.waitUntil(runPhotoReminders(env, SITE_URL).then((r) => r.sent && console.log("photo reminders", JSON.stringify(r))).catch((e) => console.log("photo reminders error", String(e))));
         // Payment reminders (calls/texts/emails) to ticked customers, only inside the calling hours.
         ctx.waitUntil(runCollections(env, SITE_URL).then((r) => r.sent && console.log("collections", JSON.stringify(r))).catch((e) => console.log("collections error", String(e))));
