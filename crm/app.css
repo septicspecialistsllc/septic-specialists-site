@@ -716,3 +716,4 @@ table.mats td.pic{width:52px;padding-right:4px}
 .kpis.cust{margin-top:4px}.kpi.money b{font-size:1.35rem}.kpi.money small{display:block;color:var(--muted);font-size:.78rem;margin-top:3px}.hpaid{color:var(--leaf-dark,#3b6b14);font-weight:700}
 .pmrow{display:block;padding:10px 0;border-top:1px solid var(--line);color:inherit;text-decoration:none;overflow-wrap:anywhere}.pmrow:first-of-type{border-top:0}.pill.dim{opacity:.65}ol.steps{padding-left:20px;margin:0 0 12px}ol.steps li{margin:8px 0}
 [data-hf]{flex-wrap:wrap;overflow:visible}.cols>*,.jlist{min-width:0}
+@media (max-width:760px){.jlist.two{grid-template-columns:minmax(0,1fr)}.jr .bd{min-width:0}.jr .sub{overflow-wrap:anywhere}}
