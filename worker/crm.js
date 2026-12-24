@@ -29,6 +29,7 @@ import { hubFleet } from "./fleet.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
+import { describeJob, autoQuote } from "./jobai.js";
 import { listTemplates, jobLines, saveTemplate, editTemplate } from "./esttemplates.js";
 import { handleTasks, dueTaskNotifications } from "./tasks.js";
 import { handleAgents, agentNotifications } from "./agents.js";
@@ -258,6 +259,8 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/invoicing" && method === "GET") return office() || invoicing(env, url);
     if ((m = path.match(/^\/jobs\/(\d+)\/items$/)) && method === "POST") return office() || saveItem(request, env, user, null, +m[1], ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/pricing$/)) && method === "PUT") return office() || savePricing(request, env, user, +m[1], ctx);
+    if (path === "/describe" && method === "POST") return office() || describeJob(request, env);
+    if ((m = path.match(/^\/jobs\/(\d+)\/auto-quote$/)) && method === "POST") return office() || autoQuote(request, env, +m[1]);
     if (path === "/estimate-templates" && method === "GET") return office() || listTemplates(env);
     if ((m = path.match(/^\/estimate-templates\/job\/(\d+)$/)) && method === "GET") return office() || jobLines(env, +m[1]);
     if ((m = path.match(/^\/estimate-templates\/(\d+)$/)) && (method === "PATCH" || method === "DELETE")) return office() || editTemplate(request, env, +m[1]);

@@ -123,7 +123,7 @@
     scrim.innerHTML = `<form class="sheet" novalidate ${wide ? 'style="width:min(760px,100%)"' : ""}><div class="sh"><h2>${esc(title)}</h2><button type="button" class="iconbtn" data-close aria-label="Close">${I.x}</button></div>
       <div class="body">${inner}</div><div class="errbox"></div>
       ${submit ? `<div class="foot">${extraFoot}<button type="button" class="btn ghost" data-close>Cancel</button><button class="btn ${danger ? "danger" : "primary"}" type="submit">${esc(submitLabel)}</button></div>` : ""}</form>`;
-    const close = () => { scrim.remove(); if (!document.querySelector(".scrim")) document.body.style.overflow = ""; };
+    const close = () => { if (scrim.contains(document.activeElement)) document.activeElement.blur(); scrim.remove(); if (!document.querySelector(".scrim")) document.body.style.overflow = ""; };
     scrim.addEventListener("click", (e) => { if (e.target === scrim || e.target.closest("[data-close]")) close(); });
     const form = scrim.querySelector("form");
     form.addEventListener("submit", async (e) => {
@@ -367,8 +367,11 @@
   /* ---------- upload a permit: new job card + estimate (crm/permitscan.js) ---------- */
   const permitBtn = () => (can("jobs_edit") ? `<button class="btn ghost" data-permitup>${I.file} Upload permit</button>` : "");
   function permitScan(preset) {
-    window.PermitScan.open({ sheet, esc, I, money, api, apiP, S, opts, toast, can, today, pdfLibs, customerPicker, wireCustomerPicker, PR: window.CrmPricing,
-      goJob: (id) => { if (location.hash === `#/job/${id}`) route(); else location.hash = `#/job/${id}`; } }, preset);
+    window.PermitScan.open(scanCtx(), preset);
+  }
+  function scanCtx() {
+    return { sheet, esc, I, money, api, apiP, S, opts, toast, can, today, pdfLibs, customerPicker, wireCustomerPicker, PR: window.CrmPricing,
+      goJob: (id) => { if (location.hash === `#/job/${id}`) route(); else location.hash = `#/job/${id}`; } };
   }
   function newJob(preset = {}) {
     const tpls = S.meta.templates || [];
@@ -378,11 +381,12 @@
         <div><label class="f">Category</label><select class="i" name="category_id">${opts(S.meta.categories.filter((c) => c.active), "", "Pick one")}</select></div></div>
       <div class="grid2"><div><label class="f">Status</label><select class="i" name="status">${opts(["Quote", "Work Order"], "Quote")}</select></div>
         <div><label class="f">Queue</label><select class="i" name="queue_id">${opts(S.meta.queues.filter((q) => q.active), "", "None")}</select></div></div>
-      <label class="f">Job description</label><textarea class="i" name="description" placeholder="What needs doing"></textarea>
+      <label class="f">Job description</label><textarea class="i" name="description" rows="4" placeholder="What needs doing. A few words is fine."></textarea>${descTools()}
       ${S.meta.mode === "sync" && S.meta.sm8_connected ? `<p class="mini" style="margin-top:8px">It's also added to ServiceM8 with the same job number while you run both.</p>` : ""}`, {
       submitLabel: "Create job", wide: true,
       onOpen: (form) => {
         wireCustomerPicker(form, (c) => { const a = form.querySelector("[name=site_address]"); if (!a.value && c.address) a.value = c.address; });
+        wireDescTools(form, { category: () => catName(form) });
         form.querySelector("[name=template_id]").addEventListener("change", (e) => {
           const t = tpls.find((x) => x.id === +e.target.value); if (!t) return;
           const d = form.querySelector("[name=description]"); if (!d.value) d.value = t.description || t.name;
@@ -456,7 +460,7 @@
         })()}</div>` : ""}
       ${edit ? `<div class="stsel"><label class="f" for="status">Status</label><select class="i ${stClass(j.status)}" id="status">${opts(S.meta.statuses, j.status)}</select></div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(stl(j.status))}</span></p>`}
       <div class="cols"><div>
-        <div class="card"><h3>Job</h3>
+        <div class="card"><h3>Job${edit && can("jobs_edit") ? `<button type="button" class="btn small ghost act" data-desc>✨ ${j.description ? "Edit or rewrite" : "Write description"}</button>` : ""}</h3>
           <div class="body" style="white-space:pre-wrap">${esc(j.description || "No description.")}</div>
           <dl class="kv" style="margin-top:12px">${j.po_number ? `<dt>PO #</dt><dd>${esc(j.po_number)}</dd>` : ""}
             ${j.quote_date ? `<dt>Quoted</dt><dd>${esc(j.quote_date)}${j.quote_sent ? " · sent" : ""}</dd>` : ""}${j.work_order_date ? `<dt>Work order</dt><dd>${esc(j.work_order_date)}</dd>` : ""}${j.completion_date ? `<dt>Completed</dt><dd>${esc(j.completion_date)}</dd>` : ""}</dl>
@@ -554,6 +558,7 @@
     $app.querySelectorAll("[data-asbuilt]").forEach((el) => el.addEventListener("click", (e) => { e.stopPropagation(); asBuiltPopup(j, reload).catch((x) => toast(x.message)); }));
     setTimeout(() => { try { jobActionBar(j, d, reload, { edit, J }); } catch (e) { console.log("job bar", e); } }, 0);
     wireWorkDone(j, reload);
+    { const ds = $app.querySelector("[data-desc]"); if (ds) ds.addEventListener("click", () => descSheet(j, d, reload)); }
     const na = $app.querySelector("[data-navaddr]");
     if (na) na.addEventListener("click", (e) => {
       e.preventDefault();
@@ -589,17 +594,84 @@
     }
   }
 
+  /* ---------- job description: AI writes or cleans it up ---------- */
+  const catName = (form) => { const s = form.querySelector("[name=category_id]"); return s && s.value ? s.options[s.selectedIndex].text : ""; };
+  const descTools = (permit) => `<div class="wdbtns" data-dt><button type="button" class="btn small primary" data-dai>✨ Help me write</button><button type="button" class="btn small ghost hidden" data-dundo>Undo</button></div>
+    ${permit ? `<label class="check"><input type="checkbox" data-dpermit> Use the permit on this job</label>` : ""}`;
+  function wireDescTools(form, { category, permit } = {}) {
+    const ta = form.querySelector("[name=description]"), go = form.querySelector("[data-dai]"), undo = form.querySelector("[data-dundo]"), pb = form.querySelector("[data-dpermit]");
+    let old = "";
+    go.addEventListener("click", async () => {
+      const usePermit = !!(permit && pb && pb.checked);
+      if (ta.value.trim().length < 3 && !usePermit) { ta.focus(); return toast("Type a few words about the job first, then tap Help me write."); }
+      const was = go.textContent; go.disabled = true;
+      try {
+        let ptext = "";
+        if (usePermit) { go.textContent = "✨ Reading the permit…"; ptext = (await window.PermitScan.read(scanCtx(), permit)).summary; }
+        go.textContent = "✨ Writing…";
+        const before = ta.value, r = await api("/describe", { method: "POST", body: { current: before.trim(), permit: ptext, category: category ? category() : "" } });
+        old = before; ta.value = r.draft; ta.rows = Math.max(ta.rows, 9); undo.classList.remove("hidden"); toast("Check it over and change anything, then save.", 3500);
+      } catch (e) { toast(e.message, 5000); }
+      go.disabled = false; go.textContent = was;
+    });
+    undo.addEventListener("click", () => { ta.value = old; undo.classList.add("hidden"); });
+  }
+  // The permit PDF or photo already on this job, newest first.
+  function permitOn(d) {
+    const f = (d.files || []).find((x) => x.stored !== 0 && /permit|4016/i.test(x.name) && (/\.pdf$/i.test(x.name) || /^(application\/pdf|image\/(jpeg|png|webp))$/i.test(x.mime || "")));
+    if (f) return { url: `/api/crm/files/${f.id}`, name: f.name, mime: f.mime };
+    const p = ((d.permit && d.permit.top_docs) || []).find((x) => x.category === "permit" && !x.external_url);
+    return p ? { url: p.url || `/api/permits/doc/${p.id}`, name: p.name } : null;
+  }
+  function descSheet(j, d, done) {
+    const permit = can("jobs_edit") ? permitOn(d) : null;
+    sheet("Job description", `<p class="mini" style="margin-top:0">Type it in your own words, then tap Help me write to have it cleaned up. This prints on the estimate.</p>
+      <textarea class="i" name="description" rows="8" placeholder="e.g. replace tank, 3 bed house, gate code 1234">${esc(j.description || "")}</textarea>${descTools(permit)}`, {
+      wide: true, submitLabel: "Save description",
+      onOpen: (form) => wireDescTools(form, { permit, category: () => (catOf(j.category_id) || {}).name || "" }),
+      submit: async (f) => { await api(`/jobs/${j.id}`, { method: "PATCH", body: { description: f.description } }); toast("Saved"); done(); },
+    });
+  }
+
+  /* ---------- auto quote: estimate lines from the permit and / or the description ---------- */
+  function autoQuoteSheet(j, d, reload) {
+    const b = d.billing, permit = can("jobs_edit") ? permitOn(d) : null, desc = (j.description || "").trim(), n = b.items.length;
+    let alive = true;
+    const s = sheet("Auto quote", `<p class="mini" style="margin-top:0">Builds the estimate from your price list and how you quoted similar jobs. You check every line before it's added.</p>
+      ${n ? `<div class="note-info">This estimate already has ${n} line${n === 1 ? "" : "s"}. New ones are added to them.</div>` : ""}
+      ${permit ? `<label class="check"><input type="checkbox" name="permit" checked> <span><b>Use the permit</b><small class="mini" style="display:block">${esc(permit.name)}</small></span></label>` : `<div class="mini">No permit file on this job.${can("jobs_edit") ? ` <button type="button" class="linkbtn" data-aqup>Upload permit</button>` : ""}</div>`}
+      <label class="check"><input type="checkbox" name="desc" ${desc ? "checked" : "disabled"}> <span><b>Use the job description</b><small class="mini" style="display:block">${desc ? esc(desc.length > 160 ? desc.slice(0, 160) + "…" : desc) : "Nothing written yet"}</small></span></label>
+      <label class="f" for="aqx">Anything else to include?</label><textarea class="i" id="aqx" name="extra" rows="3" placeholder="e.g. 1060 tank, 375 sq ft of chambers, 4 loads of sand, 2 days"></textarea>`, {
+      submitLabel: "Build estimate",
+      onOpen: (form) => { const u = form.querySelector("[data-aqup]"); if (u) u.addEventListener("click", () => { form.querySelector("[data-close]").click(); permitScan({ job: { id: j.id, job_no: j.job_no, customer: j.customer, lines: n }, files: d.files }); }); },
+      submit: async (f, form) => {
+        const btn = form.querySelector("button[type=submit]");
+        if (!f.permit && !f.desc && f.extra.trim().length < 4) throw new Error("Tick the permit or description, or type what the job is.");
+        try {
+          let p = null;
+          if (f.permit) { btn.textContent = "Reading the permit…"; p = await window.PermitScan.read(scanCtx(), permit); }
+          btn.textContent = "Working out lines…";
+          const r = await api(`/jobs/${j.id}/auto-quote`, { method: "POST", body: { permit: p ? p.summary : "", system: p ? p.system : "", use_description: !!f.desc, extra: f.extra } });
+          if (!document.body.contains(form)) return; // closed while it was working
+          if (!r.lines.length) throw new Error(r.questions && r.questions.length ? `It needs to know more. ${r.questions.join(" ")} Answer in the box above and try again.` : "No lines came back. Say more about the job in the box above and try again.");
+          templateSheet(j, b, reload, { name: "Auto quote", lines: r.lines, questions: r.questions || [], checks: p ? (p.checks || []).filter((c) => c.level === "warn").map((c) => c.text) : [] });
+        } finally { btn.textContent = "Build estimate"; }
+      },
+    });
+    return s;
+  }
+
   function editJob(j, done) {
     sheet(`Edit job #${j.job_no}`, `
       <label class="f">Job address</label><input class="i" name="site_address" value="${esc(j.site_address || "")}">
       <label class="f">Billing address</label><input class="i" name="billing_address" value="${esc(j.billing_address || "")}">
       <div class="grid2"><div><label class="f">Category</label><select class="i" name="category_id">${opts(S.meta.categories.filter((c) => c.active || c.id === j.category_id), j.category_id || "", "None")}</select></div>
         <div><label class="f">PO #</label><input class="i" name="po_number" value="${esc(j.po_number || "")}"></div></div>
-      <label class="f">Job description</label><textarea class="i" name="description" rows="5">${esc(j.description || "")}</textarea>
+      <label class="f">Job description</label><textarea class="i" name="description" rows="5">${esc(j.description || "")}</textarea>${descTools()}
       <label class="f">Work done</label><textarea class="i" name="work_done" rows="4">${esc(j.work_done || "")}</textarea>
       <label class="check"><input type="checkbox" name="quote_sent" ${j.quote_sent ? "checked" : ""}> Quote sent</label>
       <label class="check"><input type="checkbox" name="invoice_sent" ${j.invoice_sent ? "checked" : ""}> Invoice sent</label>`, {
-      wide: true,
+      wide: true, onOpen: (form) => wireDescTools(form, { category: () => catName(form) }),
       submit: async (f) => {
         await api(`/jobs/${j.id}`, { method: "PATCH", body: { ...f, category_id: f.category_id || null, quote_sent: !!f.quote_sent, invoice_sent: !!f.invoice_sent } });
         toast("Saved"); done();
@@ -2268,7 +2340,7 @@
     return `<div class="card inv"><h3>Estimate & invoice ${state}<span class="act" style="display:flex;gap:6px">${bill ? `<button class="btn small ghost" data-item-add>${I.plus} Line</button>` : ""}</span></h3>${appr}
       ${b.items.length ? `<table class="t lines"><tr><th>Item</th><th class="n">Qty</th><th class="n">Price</th><th class="n">Tax</th><th class="n">Amount</th></tr>
         ${b.items.map((i) => `<tr data-item="${i.id}" class="click"><td>${esc(i.name)}${bill ? lineMargin(i, b) : ""}</td><td class="n">${+Number(i.qty).toFixed(3)}</td><td class="n">${money(i.price)}</td><td class="n">${i.tax_rate ? esc(i.tax_rate) + "%" : "—"}</td><td class="n">${money(i.qty * i.price)}</td></tr>`).join("")}</table>`
-        : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>${bill ? `<div class="tplrow"><button type="button" class="btn small primary" data-fromtpl>${I.file} Add from template</button><button type="button" class="btn small ghost" data-item-add>${I.plus} Add a line</button></div>` : ""}`}
+        : `<div class="none">${t.total ? `No line items (total from ServiceM8: ${money(t.total)}).` : "No line items yet. Add them from your materials or type your own."}</div>${bill ? `<div class="tplrow"><button type="button" class="btn small primary" data-autoquote>✨ Auto quote</button><button type="button" class="btn small ghost" data-fromtpl>${I.file} Add from template</button><button type="button" class="btn small ghost" data-item-add>${I.plus} Add a line</button></div>` : ""}`}
       <table class="t tots"><tr><td>Subtotal</td><td class="n">${money(t.subtotal)}</td></tr>${t.tax ? `<tr><td>Tax</td><td class="n">${money(t.tax)}</td></tr>` : ""}
         <tr class="big"><td>Total</td><td class="n">${money(t.total)}</td></tr>
         <tr class="dep" ${!bill && !t.deposit ? "hidden" : ""}><td>${bill ? `<label class="depsw" title="Ask the customer for a deposit when they approve"><input type="checkbox" data-depsw ${t.deposit ? "checked" : ""}><span>Deposit</span></label>` : "Deposit"}
@@ -2285,6 +2357,7 @@
         <button class="btn small ghost" data-textdoc="invoice">Text invoice</button>` : ""}
         ${pay && S.meta.stripe_enabled && t.balance >= 0.5 ? `<button class="btn small primary" data-paylink>${t.deposit_due >= 0.5 ? "Take deposit" : "Card / bank payment"}</button>` : ""}
         ${pay ? `<button class="btn small ghost" data-pay-add>Record payment</button>` : ""}
+        ${bill && b.items.length ? `<button type="button" class="btn small ghost" data-autoquote>✨ Auto quote</button>` : ""}
         ${bill && b.items.some((i) => i.kind !== "labor") ? `<button type="button" class="btn small ghost" data-savetpl>Save as template</button>` : ""}
         ${bill ? `<a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc?type=${j.status === "Quote" ? "quote" : "invoice"}">View / print</a>
         <a class="btn small ghost" target="_blank" rel="noopener" href="/api/crm/jobs/${j.id}/doc.pdf?type=${j.status === "Quote" ? "quote" : "invoice"}">PDF</a>` : ""}
@@ -2385,7 +2458,7 @@
       },
     });
   }
-  function templateSheet(j, b, reload) {
+  function templateSheet(j, b, reload, preset) {
     let pick = null, list = null, added = false;
     const s = sheet("Add from template", `<div data-tl>${loading()}</div>`, {
       wide: true, submitLabel: "Add lines",
@@ -2411,23 +2484,28 @@
           cp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } });
         };
         const showLines = (t) => {
-          pick = { ...t, lines: t.lines.map((l) => ({ ...l, on: true })) }; foot.classList.remove("hidden"); h.textContent = t.name;
+          pick = { ...t, lines: t.lines.map((l) => ({ ...l, on: !preset || l.price !== null })) }; foot.classList.remove("hidden"); h.textContent = t.name;
           const crew = crewText(t.labor), rates = S.meta.crew_rates || {}, okRates = (t.labor || []).every((l) => rates[l.crew] > 0);
           pick.useCrew = !!crew && okRates;
-          box.innerHTML = `<button type="button" class="linkbtn" data-back>‹ All templates</button>
-            ${pick.lines.map((l, i) => `<div class="psline"><label class="check"><input type="checkbox" data-on="${i}" checked><span>${esc(l.name.slice(0, 140))}</span></label>
-              <div class="psnum"><label>Qty<input class="i" inputmode="decimal" data-q="${i}" value="${esc(l.qty)}"></label><label>Price each<input class="i" inputmode="decimal" data-p="${i}" value="${esc(l.price ?? "")}" placeholder="Enter price"></label></div></div>`).join("")}
+          const ask = preset ? [...preset.questions, ...preset.checks] : [];
+          box.innerHTML = `${preset ? `${ask.length ? `<div class="pswarn"><b>Check these</b><ul>${ask.map((q) => `<li>${esc(q)}</li>`).join("")}</ul></div>` : ""}<p class="mini">Untick or change anything before you add it.</p>` : `<button type="button" class="linkbtn" data-back>‹ All templates</button>`}
+            ${pick.lines.map((l, i) => `<div class="psline ${l.on ? "" : "off"}"><label class="check"><input type="checkbox" data-on="${i}" ${l.on ? "checked" : ""}><span>${esc(l.name.slice(0, 140))}${l.why ? `<small>${esc(l.why)}</small>` : ""}</span></label>
+              <div class="psnum"><label>Qty<input class="i" inputmode="decimal" data-q="${i}" value="${esc(l.qty)}"></label><label>Price each<input class="i" inputmode="decimal" data-p="${i}" value="${esc(l.price ?? "")}" placeholder="Enter price"></label></div>
+              ${l.last_price && l.last_price !== l.price ? `<button type="button" class="linkbtn" data-last="${i}">Use ${money(l.last_price)}, charged on #${esc(l.last_job)}</button>` : preset && l.price !== null && !l.list_price ? `<div class="psm">Price charged on #${esc(l.last_job)}</div>` : ""}
+              ${l.check ? `<div class="pschk">Check: ${esc(l.check)}</div>` : ""}${preset && l.price === null ? `<div class="pschk">No price on file. Enter one and tick it to add this line.</div>` : ""}</div>`).join("")}
             ${crew ? `<label class="check" style="margin-top:8px"><input type="checkbox" data-crew ${okRates ? "checked" : "disabled"}> Crew labor: ${esc(crew)}${okRates ? "" : " (set your crew costs first)"}</label>` : ""}
             <div class="pstotal"><span>Total before labor</span><b data-tt></b></div>
             ${b.pricing && b.pricing.target !== null ? `<div class="mini">This job is set to ${mPct(b.pricing.target)} margin, so lines with a cost get priced from that unless you change the price here.</div>` : ""}`;
           const tot = () => (box.querySelector("[data-tt]").textContent = money(pick.lines.filter((l) => l.on).reduce((x, l) => x + (l.qty || 0) * (l.price || 0), 0)));
-          box.querySelector("[data-back]").addEventListener("click", () => (added ? toast("Some lines are already on the estimate. Finish adding the rest, or close this.") : showList()));
+          box.querySelectorAll("[data-last]").forEach((e) => e.addEventListener("click", () => { const l = pick.lines[+e.dataset.last]; l.price = l.last_price; l.price_mode = "manual"; box.querySelector(`[data-p="${e.dataset.last}"]`).value = l.price; e.remove(); tot(); }));
+          if (!preset) box.querySelector("[data-back]").addEventListener("click", () => (added ? toast("Some lines are already on the estimate. Finish adding the rest, or close this.") : showList()));
           box.querySelectorAll("[data-on]").forEach((e) => e.addEventListener("change", () => { pick.lines[+e.dataset.on].on = e.checked; e.closest(".psline").classList.toggle("off", !e.checked); tot(); }));
           box.querySelectorAll("[data-q]").forEach((e) => e.addEventListener("input", () => { pick.lines[+e.dataset.q].qty = numIn(e.value); tot(); }));
           box.querySelectorAll("[data-p]").forEach((e) => e.addEventListener("input", () => { const l = pick.lines[+e.dataset.p]; l.price = numIn(e.value); l.price_mode = "manual"; tot(); }));
           const cr = box.querySelector("[data-crew]"); if (cr) cr.addEventListener("change", () => (pick.useCrew = cr.checked));
           tot(); form.querySelector(".body").scrollTop = 0;
         };
+        if (preset) return showLines(preset);
         foot.classList.add("hidden");
         try { list = (await api("/estimate-templates")).templates; showList(); } catch (e) { box.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
       },
@@ -2549,6 +2627,7 @@
     const card = $app.querySelector(".card.inv"); if (!card) return;
     card.querySelectorAll("[data-item-add]").forEach((ia) => ia.addEventListener("click", () => itemSheet(j, null, reload, b.pricing)));
     { const ft = card.querySelector("[data-fromtpl]"); if (ft) ft.addEventListener("click", () => templateSheet(j, b, reload)); }
+    { const aq = card.querySelector("[data-autoquote]"); if (aq) aq.addEventListener("click", () => autoQuoteSheet(j, d, reload)); }
     { const st = card.querySelector("[data-savetpl]"); if (st) st.addEventListener("click", () => saveTemplateSheet(j)); }
     { const mb = card.querySelector("[data-margin]"); if (mb) mb.addEventListener("click", () => pricingSheet(j, b, reload)); }
     if ((S.jobCan || {}).billing !== false) card.querySelectorAll("[data-item]").forEach((r) => r.addEventListener("click", () => itemSheet(j, b.items.find((i) => i.id === +r.dataset.item), reload, b.pricing)));

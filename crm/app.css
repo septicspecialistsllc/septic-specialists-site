@@ -711,3 +711,5 @@ table.mats td.pic{width:52px;padding-right:4px}
 .check input[type=radio]{border-radius:50%}
 .pstarget{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:8px 0 4px}.pstarget .i{width:92px}.psm{padding-left:30px;margin-top:6px;font-size:.82rem;color:var(--muted)}
 .tplrow{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}.tplitem{display:flex;gap:6px;align-items:center;margin-bottom:6px}.tplitem .pick{margin:0;flex:1}
+/* phones: fit the estimate table on the screen (tax still shows in the totals) */
+@media (max-width:760px){table.lines tr>:nth-child(4):nth-last-child(2){display:none}table.lines td,table.lines th{padding:9px 4px}table.lines td:first-child{overflow-wrap:anywhere}}

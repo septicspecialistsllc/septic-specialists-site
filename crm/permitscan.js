@@ -271,5 +271,17 @@
     });
   }
 
-  window.PermitScan = { open };
+  // Read a permit that's already on a job (for the auto quote and the job description). Remembered until the page reloads.
+  const seen = new Map();
+  async function read(ctx, src) {
+    if (seen.has(src.url)) return seen.get(src.url);
+    const res = await fetch(src.url, { credentials: "same-origin" });
+    if (!res.ok) throw new Error("Couldn't open the permit on this job.");
+    const blob = await res.blob(), packet = await toPacket(ctx, [new File([blob], src.name || "permit.pdf", { type: blob.type || src.mime || "" })]);
+    if (packet.count > 60) throw new Error("That permit file is over 60 pages. Upload just the permit pages.");
+    const fd = new FormData(); fd.append("file", new Blob([packet.bytes], { type: "application/pdf" }), "permit.pdf"); fd.append("pages", packet.count);
+    const r = await ctx.api("/permit-scan", { method: "POST", raw: fd });
+    seen.set(src.url, r); return r;
+  }
+  window.PermitScan = { open, read };
 })();
