@@ -191,6 +191,12 @@
   }
 
   /* ---------- asset page ---------- */
+  // Tire pressure from Ford Pro, in psi, against the door-sticker pressure.
+  function tireCard(list) {
+    const at = list.map((t) => t.at).filter(Boolean).sort().pop();
+    return `<div class="card" id="tires"><h3>Tire pressure${at ? ` <span class="act mini">${esc(fmtDT(at))}</span>` : ""}</h3>${list.map((t) => `<div class="rowi"><div class="sp"><b>${esc(t.wheel)}</b>${t.want ? `<div class="mini">Should be ${t.want} psi</div>` : ""}</div>
+      <div class="acts"><b>${t.psi} psi</b>${t.status === "very low" ? `<span class="pill bad">Very low</span>` : t.status === "low" ? `<span class="pill warn">Low</span>` : t.status ? `<span class="pill ok">OK</span>` : ""}</div></div>`).join("")}</div>`;
+  }
   // Everything Ford Pro Telematics reports for this truck (latest values).
   function fordData(f) {
     const line = (x) => `<span>${esc(x.label)}${x.at ? `<small class="mini" style="display:block">${esc(fmtDT(x.at))}</small>` : ""}</span><b style="overflow-wrap:anywhere">${esc(typeof x.value === "number" ? x.value.toLocaleString() : String(x.value))}${x.unit ? (x.unit === "%" ? "" : " ") + esc(x.unit) : ""}</b>`;
@@ -265,6 +271,7 @@
             ${a.meter_type !== "none" && c.out_meter !== null ? `<div class="mini">${esc(meterTxt(c.out_meter, a.meter_type))}${c.in_meter !== null ? ` → ${esc(meterTxt(c.in_meter, a.meter_type))} (${Math.round(c.in_meter - c.out_meter).toLocaleString()} ${unit(a.meter_type)})` : ""}</div>` : ""}
             ${c.problem ? `<div class="mini" style="color:var(--red)">Problem: ${esc(c.problem)}</div>` : ""}</div><span class="mini">›</span></a>`).join("") : `<p class="mini">Nobody's checked it out yet.</p>`}</div>
         ${a.meter_type !== "none" ? `<div class="card"><h3>${a.meter_type === "hours" ? "Hour meter" : "Odometer"} readings</h3>${d.meter.length ? d.meter.slice(0, 10).map((r) => `<div class="rowi"><div class="sp"><b>${esc(meterTxt(r.value, a.meter_type))}</b><div class="mini">${esc(fmtDT(r.at))} · ${esc(r.user_name || "")} · ${esc(r.source || "")}</div></div></div>`).join("") : `<p class="mini">No readings yet.</p>`}</div>` : ""}
+        ${d.ford && d.ford.tires.length ? tireCard(d.ford.tires) : ""}
         <div class="card"><h3>Photos & papers ${mg() ? `<button class="act btn ghost small" id="addf">${I.plus} Add</button>` : ""}</h3>
           ${photos.length || docs.length ? gal([...photos, ...docs]) : `<p class="mini">${mg() ? "Add a photo of it (it shows on the list), the registration, title, manuals or warranty." : "Nothing yet."}</p>`}</div>
         <div class="card"><h3>Details</h3><div class="kv">

@@ -104,7 +104,7 @@ async function vehicles(env, tok, force) {
 }
 
 const signalsOf = (d) => { const s = (d && d.signals) || {}; return Array.isArray(s) ? Object.assign({}, ...s) : s; };
-const val = (s) => (s && typeof s === "object" && "value" in s ? s.value : s);
+const val = (s) => (s && typeof s === "object" ? ("value" in s ? s.value : "status" in s ? s.status : s) : s);
 // Find a latitude/longitude pair inside a position signal, however deeply Ford nests it.
 function findPos(o, at, depth = 0) {
   if (!o || typeof o !== "object" || depth > 5) return null;
@@ -120,7 +120,7 @@ function readStatus(d, v) {
   const pos = findPos(sig.position) || findPos(d.position);
   if (!pos) return { ...v, noLocation: true, sig, answer: JSON.stringify(d).slice(0, 700) };
   const { lat, lng } = pos;
-  const ign = val(sig[Object.keys(sig).find((k) => /^ignition(_?status)?$/i.test(k))]);
+  const ign = val(sig[Object.keys(sig).find((k) => /^ignition(_?(status|state))?$/i.test(k))]);
   return { ...v, sig, vin: String(d.vin || v.vin).toUpperCase(), lat, lng,
     heading: Number.isFinite(Number(val(sig.heading))) && val(sig.heading) !== null ? Number(val(sig.heading)) : null,
     ignition: ign === undefined || ign === null ? null : /^(on|run|running|start|accessory|true|1)$/i.test(String(ign)) ? 1 : 0,
@@ -228,9 +228,12 @@ function us(value, unit) {
   if (/^(bar)$/.test(u)) return { value: round(n * 14.5038, 0), unit: "psi" };
   if (/^(c|celsius|degc|degreescelsius|degreecelsius)$/.test(u)) return { value: round(n * 1.8 + 32, 0), unit: "°F" };
   if (/^(l|liters?|litres?)$/.test(u)) return { value: round(n * 0.264172, 1), unit: "gal" };
+  if (/^(s|sec|secs|seconds?)$/.test(u)) return { value: round(n / 3600, 0), unit: "hours" };
   if (/^(percent|percentage|pct|%)$/.test(u)) return { value: round(n, 0), unit: "%" };
   return { value: round(n, 2), unit: unit || "" };
 }
+// Ford's status feed is metric and doesn't label its units (checked against real answers, Dec 2026).
+const UNIT = { odometer: "km", tirePressure: "kPa", fuelLevel: "%", oilLifeRemaining: "%", batteryVoltage: "V", totalEngineTime: "sec" };
 const META = /^(timestamp|updateTime|time|unit|units|uom)$/i, PLACE = /^(position|location|gps|lat|lng|lon|latitude|longitude|altitude|heading|compass)/i;
 // Whatever shape a signal has → plain rows for the profile.
 function rowsOf(key, s, out = [], ctx = {}, depth = 0) {
@@ -243,25 +246,30 @@ function rowsOf(key, s, out = [], ctx = {}, depth = 0) {
     return out;
   }
   const c = { unit: s.unit || s.units || s.uom || ctx.unit, at: s.timestamp || s.updateTime || s.time || ctx.at };
-  if ("value" in s) rowsOf(key, s.value, out, c, depth + 1);
-  for (const k of Object.keys(s)) if (k !== "value" && !META.test(k) && !(depth && /^(vehicleWheel|wheel|vehicleDoor|door)$/.test(k))) rowsOf(`${key} · ${label(k)}`, s[k], out, c, depth + 1);
+  const main = "value" in s ? "value" : "status" in s ? "status" : null;
+  if (main) rowsOf(key, s[main], out, c, depth + 1);
+  for (const k of Object.keys(s)) if (k !== main && k !== "vehicleBattery" && !META.test(k) && !(depth && /^(vehicleWheel|wheel|vehicleDoor|door)$/.test(k))) rowsOf(`${key} · ${label(k)}`, s[k], out, c, depth + 1);
   return out;
 }
-// Miles from Ford's odometer. Null when Ford doesn't say miles or km: a guess would throw off the service reminders.
+// Miles from Ford's odometer (kilometers unless Ford labels it miles), with the time Ford read it.
 function odometer(sig) {
-  const k = Object.keys(sig).find((x) => /^odometer/i.test(x)); if (!k) return null;
-  const r = rowsOf("o", sig[k]).find((x) => isNum(x.value)); if (!r) return null;
-  if (r.unit === "mi") return Number(r.value) > 0 ? { miles: Math.floor(r.value) } : null;
-  if (/miles$/i.test(k)) return { miles: Math.floor(r.value) };
-  if (/(km|kilometers)$/i.test(k)) return { miles: Math.floor(r.value * 0.621371) };
-  return null;
+  const o = sig.odometer, x = rowsOf("o", o, [], { unit: UNIT.odometer }).find((y) => isNum(y.value));
+  return x && x.unit === "mi" && x.value > 0 ? { miles: Math.floor(x.value), at: toUtc(x.at) || nowUtc() } : null;
+}
+// Tire pressures in psi next to the door-sticker pressure. Low: 10% under; very low: 25% under (where the dash light comes on).
+function tires(sig) {
+  return (Array.isArray(sig.tirePressure) ? sig.tirePressure : []).filter((t) => t && isNum(t.value)).map((t) => {
+    const unit = t.unit || UNIT.tirePressure, psi = us(t.value, unit).value, want = isNum(t.wheelPlacardValue) && Number(t.wheelPlacardValue) > 0 ? us(t.wheelPlacardValue, unit).value : null;
+    const ratio = want ? Number(t.value) / Number(t.wheelPlacardValue) : null;
+    return { wheel: label(t.wheel || t.vehicleWheel || "Tire"), psi, want, status: ratio === null ? null : ratio <= 0.75 ? "very low" : ratio <= 0.9 ? "low" : "ok", at: toUtc(t.timestamp) };
+  });
 }
 
 async function saveProfiles(env, list) {
   await ensure(env);
   const have = new Map((await env.DB.prepare("SELECT vin, info, signals FROM fleet_ford").all()).results.map((r) => [r.vin, r]));
   const assets = new Map((await env.DB.prepare("SELECT id, upper(trim(vin)) AS vin, year, make, model, plate, meter, meter_type FROM fleet_assets WHERE active = 1 AND vin IS NOT NULL").all()).results.map((a) => [a.vin, a]));
-  const out = {}, today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const out = {}, dayOf = (t) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(t.replace(" ", "T") + "Z"));
   for (const v of list) {
     if (!v.vin) continue;
     const old = have.get(v.vin), info = JSON.stringify(v.info || {});
@@ -282,12 +290,12 @@ async function saveProfiles(env, list) {
     const o = odometer(v.sig || {}); if (!o || a.meter_type !== "miles") continue;
     out[v.vin.slice(-6)] = o.miles;
     if (a.meter !== null && a.meter !== undefined && o.miles <= a.meter) continue; // never roll the miles back
-    await env.DB.prepare("UPDATE fleet_assets SET meter = ?, meter_at = datetime('now') WHERE id = ? AND (meter IS NULL OR meter < ?)").bind(o.miles, a.id, o.miles).run();
+    await env.DB.prepare("UPDATE fleet_assets SET meter = ?, meter_at = ? WHERE id = ? AND (meter IS NULL OR meter < ?)").bind(o.miles, o.at, a.id, o.miles).run();
     // One line a day in the readings list, kept at the day's latest miles.
     const day = await env.DB.prepare("SELECT id, at FROM fleet_meter WHERE asset_id = ? AND source = 'Ford Pro' ORDER BY id DESC LIMIT 1").bind(a.id).first();
-    if (day && new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date(day.at.replace(" ", "T") + "Z")) === today)
-      await env.DB.prepare("UPDATE fleet_meter SET value = ?, at = datetime('now') WHERE id = ?").bind(o.miles, day.id).run();
-    else await env.DB.prepare("INSERT INTO fleet_meter (asset_id, value, source, user_name) VALUES (?, ?, 'Ford Pro', 'Automatic')").bind(a.id, o.miles).run();
+    if (day && dayOf(day.at) === dayOf(o.at))
+      await env.DB.prepare("UPDATE fleet_meter SET value = ?, at = ? WHERE id = ?").bind(o.miles, o.at, day.id).run();
+    else await env.DB.prepare("INSERT INTO fleet_meter (asset_id, value, source, user_name, at) VALUES (?, ?, 'Ford Pro', 'Automatic', ?)").bind(a.id, o.miles, o.at).run();
   }
   return out;
 }
@@ -300,8 +308,8 @@ export async function fordProfile(env, vin) {
   if (!r) return null;
   let info = {}, sig = {}; try { info = JSON.parse(r.info || "{}"); sig = JSON.parse(r.signals || "{}"); } catch {}
   const rows = [], about = [];
-  for (const k of Object.keys(sig)) if (!PLACE.test(k)) rowsOf(label(k), sig[k], rows);
+  for (const k of Object.keys(sig)) if (!PLACE.test(k) && k !== "odometer" && k !== "tirePressure") rowsOf(label(k), sig[k], rows, { unit: UNIT[k] }); // miles and tires have their own boxes
   for (const k of Object.keys(info)) if (!PLACE.test(k) && !/uuid$|Id$|^id$|^vin$/i.test(k)) rowsOf(label(k), info[k], about);
   for (const x of rows) x.at = toUtc(x.at);
-  return { rows: rows.slice(0, 200), about: about.slice(0, 60), updated_at: r.updated_at };
+  return { tires: tires(sig), rows: rows.slice(0, 200), about: about.slice(0, 60), updated_at: r.updated_at };
 }
