@@ -278,11 +278,11 @@ export function warningsOf(sig, near = false) {
   if (isNum(oil) && Number(oil) < (near ? 15 : 10)) out.push({ kind: "oil", level: Number(oil) <= 0 ? 2 : 1, what: "Oil life", short: `Oil ${Math.round(oil)}%`, detail: `${Math.round(oil)}% left` });
   return out;
 }
-// Warnings for every truck on Ford Pro, by VIN (the equipment list).
-export async function fordWarnings(env) {
+// Warnings, tires and oil life for every truck on Ford Pro, by VIN (equipment list, Service due, Problems).
+export async function fordHealth(env) {
   await ensure(env);
   const m = new Map();
-  for (const r of (await env.DB.prepare("SELECT vin, signals FROM fleet_ford").all()).results) { try { m.set(r.vin, warningsOf(JSON.parse(r.signals || "{}"))); } catch {} }
+  for (const r of (await env.DB.prepare("SELECT vin, signals FROM fleet_ford").all()).results) { try { const sig = JSON.parse(r.signals || "{}"), oil = val(sig.oilLifeRemaining); m.set(r.vin, { warnings: warningsOf(sig), tires: tires(sig), oil: isNum(oil) ? Math.round(oil) : null }); } catch {} }
   return m;
 }
 

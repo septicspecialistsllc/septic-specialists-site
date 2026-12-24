@@ -116,7 +116,7 @@
   /* ---------- shell ---------- */
   function shell(active, inner) {
     const nav = mg()
-      ? [["#/", "home", "Equipment", I.home], ["#/map", "map", "Map", I.map], ["#/due", "due", "Maintenance due", I.wrench], ["#/problems", "problems", "Problems", I.warn], ["#/log", "log", "Who used what", I.list], ["#/tags", "tags", "Print tags", I.scan]]
+      ? [["#/", "home", "Equipment", I.home], ["#/map", "map", "Map", I.map], ["#/due", "due", "Service due", I.wrench], ["#/problems", "problems", "Problems", I.warn], ["#/log", "log", "Who used what", I.list], ["#/tags", "tags", "Print tags", I.scan]]
       : canMap() ? [["#/", "home", "Home", I.home], ["#/map", "map", "Map", I.map], ["#/log", "log", "My history", I.list]]
       : [["#/", "home", "Home", I.home], ["#/log", "log", "My history", I.list]];
     const tabs = mg() ? nav.filter((n) => n[1] !== "tags" && n[1] !== "problems").map((n) => (n[1] === "due" ? [n[0], n[1], "Due", n[3]] : n[1] === "log" ? [n[0], n[1], "Used", n[3]] : n)) : nav;
@@ -164,7 +164,7 @@
     const [{ assets }, my] = await Promise.all([api("/assets"), api("/mine")]);
     S.assets = assets;
     const out = assets.filter((a) => a.co_id).length, down = assets.filter((a) => a.status !== "Available").length;
-    const due = assets.filter((a) => a.due === "overdue" || a.due === "soon").length, probs = assets.reduce((n, a) => n + a.open_issues, 0);
+    const due = assets.filter((a) => a.due === "overdue" || a.due === "soon").length, probs = assets.reduce((n, a) => n + a.open_issues + (a.low_tires ? 1 : 0), 0);
     const kinds = [...new Set(assets.map((a) => a.kind))];
     const main = $app.querySelector("main");
     main.innerHTML = `
@@ -177,7 +177,7 @@
         <p class="mini" style="margin:8px 0 0">Scan the QR tag on the equipment or the VIN sticker in the door, or pick it below.</p></div>` : ""}
       ${my.assigned.length ? `<div class="card"><h3>Assigned to you <span class="count">${my.assigned.length}</span></h3><div class="agrid">${my.assigned.map((x) => ({ ...x, ...(assets.find((y) => y.id === x.id) || {}) })).map((a) => `<a class="acard${hasIssue(a) ? " issue" : ""}" href="#/a/${a.id}">${thumb(a)}<div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc(a.unit_no ? "#" + a.unit_no : a.kind)}</div><div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${statusPill(a)}${warnPills(a)}</div></div></a>`).join("")}</div></div>` : ""}
       ${mg() ? `<div class="kpis"><div class="kpi"><b>${out}</b><span>Checked out now</span></div><a class="kpi ${due ? "warn" : ""}" href="#/due"><b>${due}</b><span>Service due</span></a>
-        <a class="kpi ${probs ? "warn" : ""}" href="#/problems"><b>${probs}</b><span>Open problems</span></a><div class="kpi ${down ? "bad" : ""}"><b>${down}</b><span>Down / out of service</span></div></div>` : ""}
+        <a class="kpi ${probs ? "warn" : ""}" href="#/problems"><b>${probs}</b><span>Problems</span></a><div class="kpi ${down ? "bad" : ""}"><b>${down}</b><span>Down / out of service</span></div></div>` : ""}
       <div class="pagehead" style="margin-top:14px"><h1 style="font-size:1.3rem">Equipment</h1><div class="grow"></div>${mg() ? `<button class="btn primary small" id="add">${I.plus} Add equipment</button>` : ""}</div>
       <div class="filters"><input class="i" id="q" placeholder="Search name, unit #, VIN, plate" style="flex:2;min-height:42px">
         <select class="i" id="k" style="flex:1;min-height:42px">${opts(kinds, "", "All types")}</select></div>
@@ -463,13 +463,13 @@
       },
     });
   }
-  function serviceSheet(d) {
+  function serviceSheet(d, pre = {}) {
     const a = d.asset;
     const open = d.issues.filter((i) => i.status === "Open");
     sheet(`Record service: ${a.name}`, `
       <div class="grid2">${field("Date", inp("date", today(), 'type="date" required'))}${a.meter_type !== "none" ? field(a.meter_type === "hours" ? "Hours at service" : "Miles at service", inp("meter", a.meter ?? "", 'inputmode="decimal"')) : "<div></div>"}</div>
-      <div class="grid2">${field("What was done", inp("title", "", 'required placeholder="e.g. Oil & filter change"'))}${field("Type", `<select class="i" name="kind">${opts(S.me.service_kinds, "Scheduled maintenance")}</select>`)}</div>
-      ${d.schedules.length ? `<label class="f">This takes care of</label>${d.schedules.map((s) => `<label class="check" style="margin:2px 0"><input type="checkbox" name="sch" value="${s.id}" ${s.status === "overdue" || s.status === "soon" ? "" : ""}> ${esc(s.name)} ${s.status === "overdue" ? `<span class="pill bad">overdue</span>` : s.status === "soon" ? `<span class="pill warn">due soon</span>` : ""}</label>`).join("")}` : ""}
+      <div class="grid2">${field("What was done", inp("title", pre.title || "", 'required placeholder="e.g. Oil & filter change"'))}${field("Type", `<select class="i" name="kind">${opts(S.me.service_kinds, "Scheduled maintenance")}</select>`)}</div>
+      ${d.schedules.length ? `<label class="f">This takes care of</label>${d.schedules.map((s) => `<label class="check" style="margin:2px 0"><input type="checkbox" name="sch" value="${s.id}" ${pre.schedule_id === s.id ? "checked" : ""}> ${esc(s.name)} ${s.status === "overdue" ? `<span class="pill bad">overdue</span>` : s.status === "soon" ? `<span class="pill warn">due soon</span>` : ""}</label>`).join("")}` : ""}
       ${open.length ? `<label class="f">Problems fixed</label>${open.map((i) => `<label class="check" style="margin:2px 0"><input type="checkbox" name="iss" value="${i.id}"> ${esc(i.text)}</label>`).join("")}` : ""}
       ${field("Details", ta("details", "", 'rows="2"'))}${field("Parts used", ta("parts", "", 'rows="2" placeholder="Part #s, oil type and quantity"'))}
       <div class="grid2">${field("Shop / vendor", inp("vendor", "", 'placeholder="In-house, or the shop name"'))}${field("Cost", inp("cost", "", 'inputmode="decimal"'))}</div>
@@ -539,24 +539,48 @@
   }
 
   /* ---------- office pages ---------- */
+  // Which one it is: two trucks can share a name, so add the unit # or the end of the VIN.
+  const whichOne = (x) => (x.unit_no ? "#" + x.unit_no : x.vin ? "VIN …" + String(x.vin).slice(-5) : "");
+  const todoHead = (x, name) => `<a href="#/a/${x.asset_id || x.id}" style="display:flex;gap:10px;align-items:center;text-decoration:none;color:inherit;margin-bottom:4px">${thumb(x)}<div class="sp"><b style="font-size:1.05rem">${esc(name)}</b><div class="mini">${esc(whichOne(x))}</div></div></a>`;
+  const byAsset = (list) => { const m = new Map(); for (const x of list) { if (!m.has(x.asset_id)) m.set(x.asset_id, []); m.get(x.asset_id).push(x); } return [...m.values()]; };
   async function duePage() {
     $app.innerHTML = shell("due", loading());
     const { due } = await api("/due");
-    const grp = (st) => due.filter((x) => x.status === st);
-    const row = (x) => `<a class="rowi" href="#/a/${x.asset_id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(x.asset)}${x.unit_no ? ` <span class="mini" style="display:inline">#${esc(x.unit_no)}</span>` : ""} — ${esc(x.name)}</b>
-      <div class="mini">${esc([x.left_meter !== null && x.left_meter !== undefined ? (x.left_meter <= 0 ? `${Math.round(-x.left_meter).toLocaleString()} ${unit(x.meter_type)} overdue` : `${Math.round(x.left_meter).toLocaleString()} ${unit(x.meter_type)} to go`) : "",
-        x.next_date ? (x.left_days < 0 ? `${-x.left_days} days overdue (${fmtDate(x.next_date)})` : `due ${fmtDate(x.next_date)}`) : "", x.status === "unknown" ? "Set when it was last done" : ""].filter(Boolean).join(" · "))}</div></div><span class="mini">›</span></a>`;
-    $app.querySelector("main").innerHTML = `<div class="pagehead"><h1>Maintenance due</h1></div>
-      <div class="two"><div><div class="card"><h3>Overdue <span class="count">${grp("overdue").length}</span></h3>${grp("overdue").map(row).join("") || `<p class="mini">Nothing overdue.</p>`}</div>
-        <div class="card"><h3>Due soon <span class="count">${grp("soon").length}</span></h3>${grp("soon").map(row).join("") || `<p class="mini">Nothing coming up.</p>`}</div></div>
-      <div><div class="card"><h3>Never recorded <span class="count">${grp("unknown").length}</span></h3><p class="mini" style="margin-top:0">Edit each schedule and enter when it was last done so the app can count down.</p>${grp("unknown").map(row).join("") || `<p class="mini">All set.</p>`}</div></div></div>`;
+    const now = due.filter((x) => x.status === "overdue"), soon = due.filter((x) => x.status === "soon"), unk = due.filter((x) => x.status === "unknown");
+    const why = (x) => [x.oil !== undefined && x.oil !== null ? `Oil life ${x.oil}%` : "",
+      x.left_meter !== null && x.left_meter !== undefined ? (x.left_meter <= 0 ? `${Math.round(-x.left_meter).toLocaleString()} ${unit(x.meter_type)} overdue` : `${Math.round(x.left_meter).toLocaleString()} ${unit(x.meter_type)} to go`) : "",
+      x.next_date ? (x.left_days < 0 ? `${-x.left_days} days overdue (${fmtDate(x.next_date)})` : `due ${fmtDate(x.next_date)}`) : ""].filter(Boolean).join(" · ");
+    const row = (x) => `<div class="rowi"><div class="sp"><b>${esc(x.name)}</b>${why(x) ? `<div class="mini">${esc(why(x))}</div>` : ""}<div style="margin-top:3px">${esc(x.todo)}</div></div>
+      <div class="acts">${x.paper ? `<a class="btn ghost small" href="#/a/${x.asset_id}">Open</a>` : `<button class="btn primary small" data-done="${due.indexOf(x)}">Record it done</button>`}</div></div>`;
+    const cards = (list, cls, tag) => byAsset(list).map((g) => `<div class="card">${todoHead(g[0], g[0].asset)}<span class="pill ${cls}">${tag}</span>${g.map(row).join("")}</div>`).join("");
+    const main = $app.querySelector("main");
+    main.innerHTML = `<div class="pagehead"><h1>Service due</h1></div>
+      <h2 style="font-size:1.1rem;margin:4px 0 8px">Do now <span class="count">${now.length}</span></h2>${cards(now, "bad", "Overdue") || `<div class="card"><p class="mini">Nothing overdue.</p></div>`}
+      <h2 style="font-size:1.1rem;margin:16px 0 8px">Coming up <span class="count">${soon.length}</span></h2>${cards(soon, "warn", "Due soon") || `<div class="card"><p class="mini">Nothing coming up.</p></div>`}
+      ${unk.length ? `<h2 style="font-size:1.1rem;margin:16px 0 8px">Missing info <span class="count">${unk.length}</span></h2><p class="mini" style="margin-top:0">The app can't tell if these are due until you fill these in.</p>
+        ${byAsset(unk).map((g) => `<div class="card">${todoHead(g[0], g[0].asset)}${g.map((x) => `<div class="rowi"><div class="sp"><b>${esc(x.name)}</b><div class="mini">${esc([x.every_meter && `every ${Math.round(x.every_meter).toLocaleString()} ${unit(x.meter_type)}`, x.every_months && `every ${x.every_months} months`].filter(Boolean).join(" or "))}${x.needs_meter ? ` · last done ${esc([x.last_date && fmtDate(x.last_date), meterTxt(x.last_meter, x.meter_type)].filter(Boolean).join(" at "))}` : ""}</div></div>
+          <div class="acts">${x.needs_meter ? `<button class="btn ghost small" data-miles="${x.asset_id}">Enter current ${x.meter_type === "hours" ? "hours" : "miles"}</button>` : `<button class="btn ghost small" data-when="${due.indexOf(x)}">Enter last done</button>`}</div></div>`).join("")}</div>`).join("")}` : ""}`;
+    main.querySelectorAll("[data-done]").forEach((b) => b.onclick = async () => { const x = due[+b.dataset.done]; serviceSheet(await api(`/assets/${x.asset_id}`), { title: x.name, schedule_id: x.schedule_id }); });
+    main.querySelectorAll("[data-miles]").forEach((b) => b.onclick = async () => meterSheet(await api(`/assets/${b.dataset.miles}`)));
+    main.querySelectorAll("[data-when]").forEach((b) => b.onclick = () => { const x = due[+b.dataset.when]; scheduleSheet({ asset: { id: x.asset_id, meter_type: x.meter_type } }, { ...x, id: x.schedule_id }); });
   }
   async function problemsPage() {
     $app.innerHTML = shell("problems", loading());
-    const { issues } = await api("/issues");
-    $app.querySelector("main").innerHTML = `<div class="pagehead"><h1>Open problems</h1></div><div class="card">
-      ${issues.length ? issues.map((i) => `<a class="rowi" href="#/a/${i.asset_id}" style="text-decoration:none;color:inherit"><div class="sp"><b>${esc(i.name)}: ${esc(i.text)}</b><div class="mini">${esc(i.reported_by || "")} · ${esc(fmtDT(i.reported_at))}</div></div>
-        <div class="acts">${i.severity === "Unsafe" ? `<span class="pill bad">Unsafe</span>` : ""}${i.asset_status !== "Available" ? `<span class="pill bad">${esc(i.asset_status)}</span>` : ""}</div></a>`).join("") : `<p class="mini">No open problems.</p>`}</div>`;
+    const { issues, tires, down } = await api("/issues");
+    const main = $app.querySelector("main"), total = issues.length + tires.length;
+    const downOnly = down.filter((a) => !issues.some((i) => i.asset_id === a.id));
+    main.innerHTML = `<div class="pagehead"><h1>Problems</h1></div>
+      ${tires.map((a) => `<div class="card">${todoHead(a, a.name)}<span class="pill ${a.very ? "bad" : "warn"}">${a.very ? "Very low tire" : "Low tires"}</span>
+        ${a.tires.map((t) => `<div class="rowi"><div class="sp"><b>${esc(t.wheel)} tire</b><div class="mini">${t.psi} psi now, should be ${t.want}</div></div><div class="acts">${t.add ? `<b${t.status === "very low" ? ` style="color:var(--red)"` : ""}>Add ${t.add} psi</b>` : ""}</div></div>`).join("")}
+        <p style="margin:8px 0 0"><b style="display:inline">What to do:</b> ${esc(a.todo)}</p>
+        ${a.before ? `<div class="err" style="margin-top:8px">“${esc(a.before.text)}” was reported on this one ${esc(fmtDT(a.before.reported_at))} and marked fixed. Check that the repair held.</div>` : ""}
+        <p class="mini" style="margin:8px 0 0">This clears by itself when the truck reports good pressure.</p></div>`).join("")}
+      ${byAsset(issues).map((g) => `<div class="card">${todoHead(g[0], g[0].name)}${g[0].asset_status !== "Available" ? `<span class="pill bad">${esc(g[0].asset_status)}</span>` : ""}
+        ${g.map((i) => `<div class="rowi"><div class="sp"><b>${esc(i.text)}</b><div class="mini">Reported by ${esc(i.reported_by || "someone")} · ${esc(fmtDT(i.reported_at))}</div>${i.severity === "Unsafe" ? `<div style="margin-top:3px">Unsafe: don't use it until this is fixed.</div>` : ""}</div>
+          <div class="acts">${i.severity === "Unsafe" ? `<span class="pill bad">Unsafe</span>` : ""}<button class="btn primary small" data-fixp="${i.id}">Mark fixed</button></div></div>`).join("")}</div>`).join("")}
+      ${downOnly.map((a) => `<div class="card">${todoHead(a, a.name)}<span class="pill bad">${esc(a.status)}</span><p style="margin:8px 0 0"><b style="display:inline">What to do:</b> Finish the repair, then record the service and mark it back in service. If it's already good to go, change its status under Edit.</p></div>`).join("")}
+      ${total + downOnly.length ? "" : `<div class="card"><p>No problems right now.</p></div>`}`;
+    main.querySelectorAll("[data-fixp]").forEach((b) => b.onclick = () => { const i = issues.find((x) => x.id === +b.dataset.fixp); fixSheet(i.id, { id: i.asset_id, name: i.name, status: i.asset_status }); });
   }
   async function logPage() {
     $app.innerHTML = shell("log", loading());

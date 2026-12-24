@@ -18,7 +18,7 @@
  * Data: fleet_* tables in the logins database (DB), created on first use (copy in fleet-db/schema.sql).
  * Photos and files: FLEET_FILES if bound, otherwise CRM_FILES under fleet/.
  */
-import { fordProfile, fordPull, fordSave, fordStatus, fordWarnings } from "./fordpro.js";
+import { fordProfile, fordPull, fordSave, fordStatus, fordHealth } from "./fordpro.js";
 import { currentUser, json, bad, clean, nn, readJson, sendMail, mailHtml, mailText } from "./permits.js";
 import { ensureSchema as ensureStaffSchema, accessOf, nyToday, addDays, addMonths } from "./staff.js";
 import { twilioOn, twilioSend, e164 } from "./crm.js";
@@ -150,6 +150,32 @@ function dueOf(s, a, today) {
   return out;
 }
 const RANK = { overdue: 3, soon: 2, unknown: 1, ok: 0 };
+const vinKey = (a) => String(a.vin || "").trim().toUpperCase();
+const healthMap = (env) => fordHealth(env).catch((e) => (console.log("ford health", String(e)), new Map()));
+// Schedules with where they stand. On a Ford Pro truck the oil change also goes by the truck's own oil life reading.
+function schedDue(a, list, today, h) {
+  const out = list.map((s) => ({ ...s, ...dueOf(s, a, today) }));
+  if (!h || h.oil === null || h.oil === undefined) return out;
+  const st = h.oil < 10 ? "overdue" : h.oil < 20 ? "soon" : "ok", oils = out.filter((s) => /\boil\b/i.test(s.name));
+  for (const s of oils) { s.oil = h.oil; if (s.status === "unknown" || RANK[st] > RANK[s.status]) s.status = st; }
+  if (!oils.length && st !== "ok") out.push({ id: null, asset_id: a.id, name: "Oil & filter", ...dueOf({}, a, today), status: st, oil: h.oil });
+  return out;
+}
+// Plain "what to do" for each kind of service.
+function todoOf(x) {
+  if (x.status === "unknown") return "Find out when this was last done and enter it, so the app can count down.";
+  const n = x.name;
+  if (/\boil\b/i.test(n)) return `Change the oil and filter${x.oil !== undefined && x.oil !== null ? ", then reset the oil life on the dash" : ""}.`;
+  if (/rotat/i.test(n)) return "Rotate the tires. Check tread and set the pressures while it's up.";
+  if (/brake/i.test(n)) return "Inspect the pads, rotors, lines and fluid. Replace what's worn.";
+  if (/dot|annual/i.test(n)) return "Book the annual inspection and keep the report in the truck.";
+  if (/registration|tag/i.test(n)) return "Renew the registration, then update the date under Edit.";
+  if (/insurance/i.test(n)) return "Get the new insurance card, then update the date under Edit.";
+  if (/greas|lube/i.test(n)) return "Grease all the fittings.";
+  if (/filter/i.test(n)) return "Check the filter and replace it if it's dirty.";
+  return x.notes || "Get this done, then record it.";
+}
+const TIRE_TODO = { "very low": "Don't drive it until it's aired up. Look for a nail, a cut or a leaking valve, and repair or replace the tire if it loses air again.", low: "Add air before the next trip, then check it again in a day or two." };
 function dateDue(label, d, today) {
   if (!d) return null;
   const left = Math.round((Date.parse(d) - Date.parse(today)) / 864e5);
@@ -222,6 +248,7 @@ export async function hubFleet(env, user, out) {
       issues: await one("SELECT COUNT(*) n FROM fleet_issues i JOIN fleet_assets a ON a.id = i.asset_id WHERE i.status = 'Open' AND a.active = 1"),
       down: await one("SELECT COUNT(*) n FROM fleet_assets WHERE active = 1 AND status != 'Available'"),
     };
+    for (const h of (await healthMap(env)).values()) if (h.tires.some((t) => t.status === "low" || t.status === "very low")) f.issues++;
     if (acc.fleetManage) f.due = (await dueList(env)).filter((d) => d.status === "overdue" || d.status === "soon").length;
     if (user.role === "admin" || user.role === "staff") f.alerts = await one("SELECT COUNT(*) n FROM fleet_alerts WHERE status != 'Resolved'");
     out.fleet = f;
@@ -339,10 +366,12 @@ async function listAssets(env, url) {
     FROM fleet_assets a LEFT JOIN fleet_checkouts c ON c.asset_id = a.id AND c.in_at IS NULL
     ${all ? "" : "WHERE a.active = 1"} ORDER BY a.active DESC, a.kind, a.unit_no, a.name`).all()).results;
   const sched = (await env.DB.prepare("SELECT * FROM fleet_schedules WHERE active = 1").all()).results;
-  const ford = await fordWarnings(env).catch(() => new Map());
+  const ford = await healthMap(env);
   for (const a of rows) {
-    a.warnings = [...new Set((ford.get(String(a.vin || "").trim().toUpperCase()) || []).map((w) => w.short))];
-    const ds = sched.filter((s) => s.asset_id === a.id).map((s) => ({ name: s.name, ...dueOf(s, a, today) })).concat(datesDue(a, today));
+    const h = ford.get(vinKey(a));
+    a.warnings = [...new Set(((h && h.warnings) || []).map((w) => w.short))];
+    a.low_tires = h ? h.tires.filter((t) => t.status === "low" || t.status === "very low").length : 0;
+    const ds = schedDue(a, sched.filter((s) => s.asset_id === a.id), today, h).concat(datesDue(a, today));
     const worst = ds.reduce((w, d) => (RANK[d.status] > RANK[w] ? d.status : w), "ok");
     a.due = worst; a.due_items = ds.filter((d) => d.status === "overdue" || d.status === "soon").map((d) => d.name);
   }
@@ -419,13 +448,13 @@ async function assetDetail(env, C, a) {
     q("SELECT * FROM fleet_issues WHERE asset_id = ? ORDER BY status = 'Open' DESC, id DESC LIMIT 60", a.id),
     q("SELECT id, kind, ref_id, name, mime, size, by_name, at FROM fleet_files WHERE asset_id = ? ORDER BY id DESC LIMIT 400", a.id),
   ]);
-  for (const s of schedules) Object.assign(s, dueOf(s, a, today));
+  const dueNow = schedDue(a, schedules, today, a.vin ? (await healthMap(env)).get(vinKey(a)) : null);
   const open = checkouts.find((c) => !c.in_at) || null;
   let assigned = null;
   if (a.assigned_user_id) assigned = await env.DB.prepare("SELECT id, name FROM users WHERE id = ?").bind(a.assigned_user_id).first();
   const cost = await env.DB.prepare("SELECT COALESCE(SUM(cost), 0) total, COALESCE(SUM(CASE WHEN date >= ? THEN cost END), 0) year FROM fleet_service WHERE asset_id = ?").bind(today.slice(0, 4) + "-01-01", a.id).first();
   const gps = await env.DB.prepare("SELECT id, device_id, name, last_lat, last_lng, last_speed, last_at FROM fleet_gps_devices WHERE asset_id = ? AND active = 1 ORDER BY last_at DESC LIMIT 1").bind(a.id).first();
-  return json({ asset: a, assigned, open, schedules, dates_due: datesDue(a, today), service, checkouts, meter, issues, files, cost, today, can_manage: C.manage,
+  return json({ asset: a, assigned, open, schedules: dueNow.filter((s) => s.id), dates_due: datesDue(a, today), service, checkouts, meter, issues, files, cost, today, can_manage: C.manage,
     required_training: await requiredNames(env, a), my_missing: await missingTraining(env, a, C.user.id),
     assigned_missing: a.assigned_user_id ? await missingTraining(env, a, a.assigned_user_id) : [], gps: C.manage || C.office ? gps : null,
     ford: await fordProfile(env, a.vin).catch((e) => (console.log("ford profile", String(e)), null)) });
@@ -600,9 +629,21 @@ async function reportIssue(request, env, C, a) {
 }
 async function allIssues(env, url) {
   const open = url.searchParams.get("status") !== "all";
-  const rows = (await env.DB.prepare(`SELECT i.*, a.name, a.unit_no, a.status AS asset_status FROM fleet_issues i JOIN fleet_assets a ON a.id = i.asset_id
+  const rows = (await env.DB.prepare(`SELECT i.*, a.name, a.unit_no, a.vin, a.photo_id, a.kind, a.status AS asset_status FROM fleet_issues i JOIN fleet_assets a ON a.id = i.asset_id
     WHERE a.active = 1 ${open ? "AND i.status = 'Open'" : ""} ORDER BY i.severity = 'Unsafe' DESC, i.id DESC LIMIT 300`).all()).results;
-  return json({ issues: rows });
+  // Low tires straight from the trucks, and anything marked down.
+  const assets = (await env.DB.prepare("SELECT id, name, unit_no, vin, photo_id, kind, status FROM fleet_assets WHERE active = 1 ORDER BY name").all()).results;
+  const ford = await healthMap(env), tires = [];
+  for (const a of assets) {
+    const h = ford.get(vinKey(a)), low = h ? h.tires.filter((t) => t.status === "low" || t.status === "very low") : [];
+    if (!low.length) continue;
+    const very = low.some((t) => t.status === "very low");
+    // A tire problem already reported and marked fixed lately: it may not have held.
+    const before = await env.DB.prepare("SELECT text, reported_at, status, fixed_at FROM fleet_issues WHERE asset_id = ? AND status = 'Fixed' AND (text LIKE '%tire%' OR text LIKE '%flat%') AND fixed_at > datetime('now', '-30 days') ORDER BY id DESC LIMIT 1").bind(a.id).first();
+    tires.push({ ...a, very, tires: low.map((t) => ({ ...t, add: t.want ? Math.max(1, t.want - t.psi) : null })), todo: TIRE_TODO[very ? "very low" : "low"], before });
+  }
+  tires.sort((x, y) => y.very - x.very);
+  return json({ issues: rows, tires, down: assets.filter((a) => a.status !== "Available") });
 }
 async function updateIssue(request, env, C, id) {
   const b = await readJson(request);
@@ -668,13 +709,14 @@ async function dueList(env) {
   const today = nyToday();
   const assets = (await env.DB.prepare("SELECT * FROM fleet_assets WHERE active = 1").all()).results;
   const sched = (await env.DB.prepare("SELECT * FROM fleet_schedules WHERE active = 1").all()).results;
-  const out = [];
+  const ford = await healthMap(env), out = [];
   for (const a of assets) {
-    for (const s of sched.filter((x) => x.asset_id === a.id)) {
-      const d = dueOf(s, a, today);
-      if (d.status !== "ok") out.push({ asset_id: a.id, asset: a.name, unit_no: a.unit_no, meter_type: a.meter_type, meter: a.meter, schedule_id: s.id, name: s.name, ...d });
+    const who = { asset_id: a.id, asset: a.name, unit_no: a.unit_no, vin: a.vin, photo_id: a.photo_id, kind: a.kind, meter_type: a.meter_type, meter: a.meter };
+    for (const d of schedDue(a, sched.filter((x) => x.asset_id === a.id), today, ford.get(vinKey(a)))) {
+      if (d.status !== "ok") out.push({ ...who, ...d, asset_id: a.id, schedule_id: d.id, todo: todoOf(d),
+        needs_meter: d.status === "unknown" && !!d.every_meter && d.last_meter !== null && a.meter === null });
     }
-    for (const d of datesDue(a, today)) out.push({ asset_id: a.id, asset: a.name, unit_no: a.unit_no, ...d });
+    for (const d of datesDue(a, today)) out.push({ ...who, ...d, paper: true, todo: todoOf(d) });
   }
   return out.sort((x, y) => RANK[y.status] - RANK[x.status] || (x.left_days ?? 9e9) - (y.left_days ?? 9e9));
 }
