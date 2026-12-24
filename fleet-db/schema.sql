@@ -98,3 +98,6 @@ CREATE INDEX IF NOT EXISTS fleet_alerts_status ON fleet_alerts(status, at);
 -- Latest Ford Pro Telematics data per truck, by VIN (created automatically by worker/fordpro.js).
 CREATE TABLE IF NOT EXISTS fleet_ford (
     vin TEXT PRIMARY KEY, info TEXT, signals TEXT, updated_at TEXT NOT NULL DEFAULT (datetime('now')));
+-- Low tire / oil life warnings already emailed, and one-time stock photos (created automatically by worker/fleetwatch.js).
+CREATE TABLE IF NOT EXISTS fleet_ford_alerts (vin TEXT NOT NULL, kind TEXT NOT NULL, level INTEGER NOT NULL, at TEXT NOT NULL DEFAULT (datetime('now')), PRIMARY KEY (vin, kind));
+CREATE TABLE IF NOT EXISTS fleet_stock_photos (asset_id INTEGER PRIMARY KEY, tries INTEGER NOT NULL DEFAULT 0, error TEXT, done_at TEXT);

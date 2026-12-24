@@ -19,6 +19,7 @@
  */
 
 import { fordPull } from "./fordpro.js";
+import { runFordAlerts, runStockPhotos } from "./fleetwatch.js";
 import { handlePermits } from "./permits.js";
 import { handleInventory, inventoryMorningDigest } from "./inventory.js";
 import { runPhotoImport } from "./photoimport.js";
@@ -93,7 +94,10 @@ export default {
         if (new Date().getUTCMinutes() < 5 || env.REPEAT_EVERY_RUN) ctx.waitUntil(runRepeatJobs(env, ctx).then((r) => r.made.length && console.log("repeat jobs", JSON.stringify(r))).catch((e) => console.log("repeat jobs error", String(e))));
       }
       // Ford Pro trucks onto the GPS map (keeps trails filled in even when nobody has a map open).
-      if (env.FORDPRO_CLIENT_ID) ctx.waitUntil(fordPull(env).then((r) => r.saved && console.log("ford pro", JSON.stringify(r))).catch((e) => console.log("ford pro error", String(e))));
+      if (env.FORDPRO_CLIENT_ID) ctx.waitUntil(fordPull(env).then((r) => r.saved && console.log("ford pro", JSON.stringify(r))).catch((e) => console.log("ford pro error", String(e)))
+        .then(() => runFordAlerts(env, SITE_URL)).then((r) => r.sent && console.log("ford alerts", JSON.stringify(r))).catch((e) => console.log("ford alerts error", String(e))));
+      // White stock photos for trucks that have no picture yet.
+      if (env.DB) ctx.waitUntil(runStockPhotos(env).then((r) => (r.saved || (r.errors || []).length) && console.log("fleet stock photos", JSON.stringify(r))).catch((e) => console.log("fleet stock photos error", String(e))));
       const mm = new Date().getUTCMinutes(); if (mm < 15 || mm > 19) return;
     }
     if (event.cron === "15 * * * *" || event.cron === "*/5 * * * *") {

@@ -151,10 +151,13 @@
     : a.status === "Available" ? `<span class="pill ok">Available</span>` : `<span class="pill bad">${esc(a.status)}</span>`;
   const duePill = (a) => (a.due === "overdue" ? `<span class="pill bad">Service overdue</span>` : a.due === "soon" ? `<span class="pill warn">Service due soon</span>` : "");
   const thumb = (a, cls = "thumb") => `<div class="${cls}" ${a.photo_id ? `style="background-image:url(${fileUrl(a.photo_id)})"` : ""}>${a.photo_id ? "" : kindIcon(a.kind)}</div>`;
-  const acard = (a) => `<a class="acard" href="#/a/${a.id}" data-s="${esc([a.name, a.unit_no, a.make, a.model, a.vin, a.plate, a.kind, a.co_user].join(" ").toLowerCase())}">${thumb(a)}
+  // Light red tile: something on it needs attention (open problem, down, overdue service, low tire, low oil life).
+  const hasIssue = (a) => !!((a.warnings || []).length || a.open_issues || (a.status && a.status !== "Available") || (mg() && a.due === "overdue"));
+  const warnPills = (a) => (a.warnings || []).map((w) => `<span class="pill bad">${esc(w)}</span>`).join("");
+  const acard = (a) => `<a class="acard${hasIssue(a) ? " issue" : ""}" href="#/a/${a.id}" data-s="${esc([a.name, a.unit_no, a.make, a.model, a.vin, a.plate, a.kind, a.co_user].join(" ").toLowerCase())}">${thumb(a)}
     <div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc([a.unit_no && "#" + a.unit_no, a.year, a.make, a.model].filter(Boolean).join(" "))}</div>
     <div class="mini">${a.meter_type !== "none" ? esc(meterTxt(a.meter, a.meter_type)) : esc(a.kind)}</div>
-    <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${statusPill(a)}${mg() ? duePill(a) : ""}${a.open_issues ? `<span class="pill warn">${a.open_issues} problem${a.open_issues > 1 ? "s" : ""}</span>` : ""}</div></div></a>`;
+    <div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${statusPill(a)}${warnPills(a)}${mg() ? duePill(a) : ""}${a.open_issues ? `<span class="pill warn">${a.open_issues} problem${a.open_issues > 1 ? "s" : ""}</span>` : ""}</div></div></a>`;
 
   async function home() {
     $app.innerHTML = shell("home", loading());
@@ -172,7 +175,7 @@
           <div class="acts"><a class="btn ghost small" href="#/a/${c.asset_id}">Open</a><button class="btn primary small" data-in="${c.asset_id}">Check in</button></div></div>`).join("")}
         <button class="scanbtn" data-scan style="margin-top:${my.out.length ? 12 : 0}px">${I.scan} Scan to check out</button>
         <p class="mini" style="margin:8px 0 0">Scan the QR tag on the equipment or the VIN sticker in the door, or pick it below.</p></div>` : ""}
-      ${my.assigned.length ? `<div class="card"><h3>Assigned to you <span class="count">${my.assigned.length}</span></h3><div class="agrid">${my.assigned.map((a) => `<a class="acard" href="#/a/${a.id}">${thumb(a)}<div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc(a.unit_no ? "#" + a.unit_no : a.kind)}</div><div style="margin-top:4px">${statusPill(a)}</div></div></a>`).join("")}</div></div>` : ""}
+      ${my.assigned.length ? `<div class="card"><h3>Assigned to you <span class="count">${my.assigned.length}</span></h3><div class="agrid">${my.assigned.map((x) => ({ ...x, ...(assets.find((y) => y.id === x.id) || {}) })).map((a) => `<a class="acard${hasIssue(a) ? " issue" : ""}" href="#/a/${a.id}">${thumb(a)}<div class="sp"><b>${esc(a.name)}</b><div class="mini">${esc(a.unit_no ? "#" + a.unit_no : a.kind)}</div><div style="margin-top:4px;display:flex;gap:4px;flex-wrap:wrap">${statusPill(a)}${warnPills(a)}</div></div></a>`).join("")}</div></div>` : ""}
       ${mg() ? `<div class="kpis"><div class="kpi"><b>${out}</b><span>Checked out now</span></div><a class="kpi ${due ? "warn" : ""}" href="#/due"><b>${due}</b><span>Service due</span></a>
         <a class="kpi ${probs ? "warn" : ""}" href="#/problems"><b>${probs}</b><span>Open problems</span></a><div class="kpi ${down ? "bad" : ""}"><b>${down}</b><span>Down / out of service</span></div></div>` : ""}
       <div class="pagehead" style="margin-top:14px"><h1 style="font-size:1.3rem">Equipment</h1><div class="grow"></div>${mg() ? `<button class="btn primary small" id="add">${I.plus} Add equipment</button>` : ""}</div>
@@ -241,6 +244,7 @@
         ${d.gps && d.gps.last_at ? `<div class="mini" style="margin-top:4px">${I.pin.replace("<svg", '<svg width="13" height="13" style="vertical-align:-2px"')} GPS: last seen ${esc(fmtDT(d.gps.last_at))}${d.gps.last_speed > 3 ? ` · moving ${Math.round(d.gps.last_speed)} mph` : ""} · <a href="#/map?a=${a.id}">Show on map</a></div>` : ""}</div></div>
       ${d.my_missing.length && !d.open ? `<div class="${a.block_untrained ? "err" : "note-info"}" style="margin-bottom:10px">You're not signed off on: <b style="display:inline">${esc(d.my_missing.join(", "))}</b>. ${a.block_untrained ? "You can't check this out until the office signs off your training." : "If you check it out, the office will be told."}</div>` : ""}
       ${a.status !== "Available" && !d.open ? `<div class="err" style="margin-bottom:10px">Marked “${esc(a.status)}”. Don't use it until the office clears it.</div>` : ""}
+      ${d.ford && d.ford.warnings.length ? `<div class="err" style="margin-bottom:10px"><b>Needs attention:</b> ${esc(d.ford.warnings.map((w) => `${w.what} ${w.detail}`).join(" · "))}</div>` : ""}
       <div class="actbar">
         ${d.open ? (mine || mg() ? `<button class="btn primary" id="cin">Check in${mine ? "" : ` for ${esc(outBy.split(" ")[0])}`}</button>` : `<button class="btn" disabled>Out with ${esc(outBy.split(" ")[0])}</button>`)
           : `<button class="btn primary" id="cout" ${a.status !== "Available" && !mg() ? "disabled" : ""}>Check out</button>`}
