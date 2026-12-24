@@ -248,7 +248,7 @@ export async function hubFleet(env, user, out) {
       issues: await one("SELECT COUNT(*) n FROM fleet_issues i JOIN fleet_assets a ON a.id = i.asset_id WHERE i.status = 'Open' AND a.active = 1"),
       down: await one("SELECT COUNT(*) n FROM fleet_assets WHERE active = 1 AND status != 'Available'"),
     };
-    for (const h of (await healthMap(env)).values()) if (h.tires.some((t) => t.status === "low" || t.status === "very low")) f.issues++;
+    for (const h of (await healthMap(env)).values()) if (h.tires.some((t) => t.status === "low" || t.status === "very low") || (h.battery && h.battery.status !== "ok")) f.issues++;
     if (acc.fleetManage) f.due = (await dueList(env)).filter((d) => d.status === "overdue" || d.status === "soon").length;
     if (user.role === "admin" || user.role === "staff") f.alerts = await one("SELECT COUNT(*) n FROM fleet_alerts WHERE status != 'Resolved'");
     out.fleet = f;
@@ -371,6 +371,7 @@ async function listAssets(env, url) {
     const h = ford.get(vinKey(a));
     a.warnings = [...new Set(((h && h.warnings) || []).map((w) => w.short))];
     a.low_tires = h ? h.tires.filter((t) => t.status === "low" || t.status === "very low").length : 0;
+    a.low_battery = !!(h && h.battery && h.battery.status !== "ok");
     const ds = schedDue(a, sched.filter((s) => s.asset_id === a.id), today, h).concat(datesDue(a, today));
     const worst = ds.reduce((w, d) => (RANK[d.status] > RANK[w] ? d.status : w), "ok");
     a.due = worst; a.due_items = ds.filter((d) => d.status === "overdue" || d.status === "soon").map((d) => d.name);
@@ -633,9 +634,12 @@ async function allIssues(env, url) {
     WHERE a.active = 1 ${open ? "AND i.status = 'Open'" : ""} ORDER BY i.severity = 'Unsafe' DESC, i.id DESC LIMIT 300`).all()).results;
   // Low tires straight from the trucks, and anything marked down.
   const assets = (await env.DB.prepare("SELECT id, name, unit_no, vin, photo_id, kind, status FROM fleet_assets WHERE active = 1 ORDER BY name").all()).results;
-  const ford = await healthMap(env), tires = [];
+  const ford = await healthMap(env), tires = [], batteries = [];
   for (const a of assets) {
-    const h = ford.get(vinKey(a)), low = h ? h.tires.filter((t) => t.status === "low" || t.status === "very low") : [];
+    const h = ford.get(vinKey(a)), b = h && h.battery;
+    if (b && b.status !== "ok") batteries.push({ ...a, ...b, very: b.status === "very low", battery_status: b.status, status: a.status,
+      todo: b.status === "very low" ? "Charge or jump it before it's needed; it may not start. Have the battery and alternator tested today." : "Charge it, and check that nothing was left on. If it's low again in a day or two, have the battery and alternator tested." });
+    const low = h ? h.tires.filter((t) => t.status === "low" || t.status === "very low") : [];
     if (!low.length) continue;
     const very = low.some((t) => t.status === "very low");
     // A tire problem already reported and marked fixed lately: it may not have held.
@@ -643,7 +647,8 @@ async function allIssues(env, url) {
     tires.push({ ...a, very, tires: low.map((t) => ({ ...t, add: t.want ? Math.max(1, t.want - t.psi) : null })), todo: TIRE_TODO[very ? "very low" : "low"], before });
   }
   tires.sort((x, y) => y.very - x.very);
-  return json({ issues: rows, tires, down: assets.filter((a) => a.status !== "Available") });
+  batteries.sort((x, y) => x.volts - y.volts);
+  return json({ issues: rows, tires, batteries, down: assets.filter((a) => a.status !== "Available") });
 }
 async function updateIssue(request, env, C, id) {
   const b = await readJson(request);

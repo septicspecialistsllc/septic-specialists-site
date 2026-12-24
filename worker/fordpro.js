@@ -265,6 +265,13 @@ function tires(sig) {
   });
 }
 
+// 12-volt battery (the weakest one, if Ford reports two). Under 12.2 V is about half charged or less; under 11.8 V it may not start.
+function battery(sig) {
+  const l = (Array.isArray(sig.batteryVoltage) ? sig.batteryVoltage : [sig.batteryVoltage]).filter((x) => isNum(val(x)) && Number(val(x)) > 3 && Number(val(x)) < 20);
+  if (!l.length) return null;
+  const x = l.reduce((m, y) => (Number(val(y)) < Number(val(m)) ? y : m)), n = Number(val(x));
+  return { volts: Math.floor(n * 10) / 10, status: n < 11.8 ? "very low" : n < 12.2 ? "low" : "ok", at: toUtc(x.timestamp) };
+}
 // What needs attention on a truck. `near` uses slightly looser limits, to tell "fixed" from "right at the edge".
 export function warningsOf(sig, near = false) {
   const out = [];
@@ -274,6 +281,8 @@ export function warningsOf(sig, near = false) {
     const wheel = label(t.wheel || t.vehicleWheel || "A"), unit = t.unit || UNIT.tirePressure, very = ratio <= 0.75;
     out.push({ kind: "tire:" + (t.wheel || t.vehicleWheel || "?"), level: very ? 2 : 1, what: `${wheel} tire`, short: `${very ? "Very low" : "Low"} tire`, detail: `${us(t.value, unit).value} psi, should be ${us(t.wheelPlacardValue, unit).value}${very ? " (very low)" : ""}` });
   }
+  const b = battery(sig);
+  if (b && b.volts < (near ? 12.4 : 12.2)) out.push({ kind: "battery", level: b.status === "very low" ? 2 : 1, what: "Battery", short: `Battery ${b.volts} V`, detail: `${b.volts} volts, should be 12.4 or more${b.status === "very low" ? " (very low)" : ""}` });
   const oil = val(sig.oilLifeRemaining);
   if (isNum(oil) && Number(oil) < (near ? 15 : 10)) out.push({ kind: "oil", level: Number(oil) <= 0 ? 2 : 1, what: "Oil life", short: `Oil ${Math.round(oil)}%`, detail: `${Math.round(oil)}% left` });
   return out;
@@ -282,7 +291,7 @@ export function warningsOf(sig, near = false) {
 export async function fordHealth(env) {
   await ensure(env);
   const m = new Map();
-  for (const r of (await env.DB.prepare("SELECT vin, signals FROM fleet_ford").all()).results) { try { const sig = JSON.parse(r.signals || "{}"), oil = val(sig.oilLifeRemaining); m.set(r.vin, { warnings: warningsOf(sig), tires: tires(sig), oil: isNum(oil) ? Math.round(oil) : null }); } catch {} }
+  for (const r of (await env.DB.prepare("SELECT vin, signals FROM fleet_ford").all()).results) { try { const sig = JSON.parse(r.signals || "{}"), oil = val(sig.oilLifeRemaining); m.set(r.vin, { warnings: warningsOf(sig), tires: tires(sig), battery: battery(sig), oil: isNum(oil) ? Math.round(oil) : null }); } catch {} }
   return m;
 }
 

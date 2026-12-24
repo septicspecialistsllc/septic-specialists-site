@@ -1,6 +1,6 @@
 /**
  * Fleet jobs on the 5-minute cron:
- *  - Emails the office once when a Ford's tire goes low or its oil life drops under 10%, and again only if it gets worse
+ *  - Emails the office once when a Ford's tire or battery goes low or its oil life drops under 10%, and again only if it gets worse
  *    or comes back after being fixed.
  *  - Gives trucks with no picture a white stock photo. Done once per truck, so a picture someone picks or removes later sticks.
  */
@@ -30,7 +30,8 @@ export async function runFordAlerts(env, site, send = sendMail) {
     const who = `${t.name}${t.unit_no ? ` #${t.unit_no}` : ""} (VIN …${t.vin.slice(-5)})`;
     const rows = [["Truck", who], ...now.map((w) => [w.what, w.detail])];
     const button = { href: `${site}/fleet/#/a/${t.id}`, label: "Open in Fleet" };
-    const heading = fresh.every((w) => w.kind === "oil") ? "Oil life is low" : fresh.some((w) => w.kind === "oil") ? "Low tire and low oil life" : "Low tire pressure";
+    const has = (f) => fresh.some((w) => f(w.kind)), parts = [has((k) => k.startsWith("tire")) && "tire pressure", has((k) => k === "battery") && "battery voltage", has((k) => k === "oil") && "oil life"].filter(Boolean);
+    const heading = "Low " + (parts.length > 1 ? parts.slice(0, -1).join(", ") + " and " : "") + parts[parts.length - 1];
     let r; try { r = await send(env, { to: notifyTo(env), subject: `${heading}: ${who}`, html: mailHtml(heading, rows, [], button), text: mailText(heading, rows, [], button) }); } catch (e) { r = { ok: false, error: String(e) }; }
     if (r && r.ok) { sent++; continue; }
     console.log("ford alert mail failed", r && r.error);

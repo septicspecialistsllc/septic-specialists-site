@@ -151,7 +151,7 @@
     : a.status === "Available" ? `<span class="pill ok">Available</span>` : `<span class="pill bad">${esc(a.status)}</span>`;
   const duePill = (a) => (a.due === "overdue" ? `<span class="pill bad">Service overdue</span>` : a.due === "soon" ? `<span class="pill warn">Service due soon</span>` : "");
   const thumb = (a, cls = "thumb") => `<div class="${cls}" ${a.photo_id ? `style="background-image:url(${fileUrl(a.photo_id)})"` : ""}>${a.photo_id ? "" : kindIcon(a.kind)}</div>`;
-  // Light red tile: something on it needs attention (open problem, down, overdue service, low tire, low oil life).
+  // Light red tile: something on it needs attention (open problem, down, overdue service, low tire, low battery, low oil life).
   const hasIssue = (a) => !!((a.warnings || []).length || a.open_issues || (a.status && a.status !== "Available") || (mg() && a.due === "overdue"));
   const warnPills = (a) => (a.warnings || []).map((w) => `<span class="pill bad">${esc(w)}</span>`).join("");
   const acard = (a) => `<a class="acard${hasIssue(a) ? " issue" : ""}" href="#/a/${a.id}" data-s="${esc([a.name, a.unit_no, a.make, a.model, a.vin, a.plate, a.kind, a.co_user].join(" ").toLowerCase())}">${thumb(a)}
@@ -164,7 +164,7 @@
     const [{ assets }, my] = await Promise.all([api("/assets"), api("/mine")]);
     S.assets = assets;
     const out = assets.filter((a) => a.co_id).length, down = assets.filter((a) => a.status !== "Available").length;
-    const due = assets.filter((a) => a.due === "overdue" || a.due === "soon").length, probs = assets.reduce((n, a) => n + a.open_issues + (a.low_tires ? 1 : 0), 0);
+    const due = assets.filter((a) => a.due === "overdue" || a.due === "soon").length, probs = assets.reduce((n, a) => n + a.open_issues + (a.low_tires ? 1 : 0) + (a.low_battery ? 1 : 0), 0);
     const kinds = [...new Set(assets.map((a) => a.kind))];
     const main = $app.querySelector("main");
     main.innerHTML = `
@@ -566,8 +566,8 @@
   }
   async function problemsPage() {
     $app.innerHTML = shell("problems", loading());
-    const { issues, tires, down } = await api("/issues");
-    const main = $app.querySelector("main"), total = issues.length + tires.length;
+    const { issues, tires, batteries, down } = await api("/issues");
+    const main = $app.querySelector("main"), total = issues.length + tires.length + batteries.length;
     const downOnly = down.filter((a) => !issues.some((i) => i.asset_id === a.id));
     main.innerHTML = `<div class="pagehead"><h1>Problems</h1></div>
       ${tires.map((a) => `<div class="card">${todoHead(a, a.name)}<span class="pill ${a.very ? "bad" : "warn"}">${a.very ? "Very low tire" : "Low tires"}</span>
@@ -575,6 +575,10 @@
         <p style="margin:8px 0 0"><b style="display:inline">What to do:</b> ${esc(a.todo)}</p>
         ${a.before ? `<div class="err" style="margin-top:8px">“${esc(a.before.text)}” was reported on this one ${esc(fmtDT(a.before.reported_at))} and marked fixed. Check that the repair held.</div>` : ""}
         <p class="mini" style="margin:8px 0 0">This clears by itself when the truck reports good pressure.</p></div>`).join("")}
+      ${batteries.map((a) => `<div class="card">${todoHead(a, a.name)}<span class="pill ${a.very ? "bad" : "warn"}">${a.very ? "Very low battery" : "Low battery"}</span>
+        <div class="rowi"><div class="sp"><b>Battery ${a.volts} volts</b><div class="mini">Should be 12.4 or more${a.at ? ` · read ${esc(fmtDT(a.at))}` : ""}</div></div></div>
+        <p style="margin:8px 0 0"><b style="display:inline">What to do:</b> ${esc(a.todo)}</p>
+        <p class="mini" style="margin:8px 0 0">This clears by itself when the truck reports good voltage.</p></div>`).join("")}
       ${byAsset(issues).map((g) => `<div class="card">${todoHead(g[0], g[0].name)}${g[0].asset_status !== "Available" ? `<span class="pill bad">${esc(g[0].asset_status)}</span>` : ""}
         ${g.map((i) => `<div class="rowi"><div class="sp"><b>${esc(i.text)}</b><div class="mini">Reported by ${esc(i.reported_by || "someone")} · ${esc(fmtDT(i.reported_at))}</div>${i.severity === "Unsafe" ? `<div style="margin-top:3px">Unsafe: don't use it until this is fixed.</div>` : ""}</div>
           <div class="acts">${i.severity === "Unsafe" ? `<span class="pill bad">Unsafe</span>` : ""}<button class="btn primary small" data-fixp="${i.id}">Mark fixed</button></div></div>`).join("")}</div>`).join("")}
