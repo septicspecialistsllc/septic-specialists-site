@@ -4,7 +4,7 @@
 import { json, bad, readJson } from "./permits.js";
 import { agentPersona, proposeForAgent } from "./agents.js";
 
-const MODELS = ["claude-sonnet-5-5", "claude-sonnet-4-5"];
+const MODELS = ["claude-sonnet-5-5", "claude-sonnet-5-6"];
 const API = "https://api.anthropic.com/v1/messages";
 const MAX_ROUNDS = 10;
 // Claude's own web tools (run by Anthropic, not this Worker). Fetch can only open pages a search or the
@@ -223,7 +223,8 @@ export async function callClaude(env, body) {
     const res = await fetch(env.ANTHROPIC_URL || API, {
       method: "POST",
       headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-      body: JSON.stringify({ ...body, model }),
+      // 5.6 always thinks first, and that counts toward max_tokens: leave room for it.
+      body: JSON.stringify({ ...body, model, ...(/5-6/.test(model) ? { max_tokens: (body.max_tokens || 1000) + 4000 } : {}) }),
     });
     if (res.ok) return res.json();
     last = `${res.status} ${(await res.text()).slice(0, 300)}`;
@@ -232,6 +233,22 @@ export async function callClaude(env, body) {
     if (res.status !== 404 && !(res.status === 400 && /model/i.test(last))) break; // only retry on a missing model
   }
   throw new Error(/credit|billing/i.test(last || "") ? "The Anthropic account is out of credit. Add credit in the Anthropic console." : "The assistant couldn't reach Claude just now. Try again in a minute.");
+}
+
+// Get an answer as a filled-in form (a tool call). These models don't allow forcing a tool, so it's asked for
+// in the instructions, and asked once more if the answer comes back as plain text. Returns { input, stop } or null.
+export async function claudeForm(env, { tool, system, content, max_tokens }) {
+  const messages = [{ role: "user", content }];
+  for (let tries = 0; tries < 2; tries++) {
+    const out = await callClaude(env, { max_tokens, tools: [tool], tool_choice: { type: "auto" }, messages,
+      system: `${system}\n\nAlways answer by calling the ${tool.name} tool exactly once, with everything you found. Never answer in plain text, even if information is missing.` });
+    const call = (out.content || []).find((c) => c.type === "tool_use" && c.name === tool.name);
+    if (call) return { input: call.input || {}, stop: out.stop_reason };
+    console.log("claude form not filled", tool.name, out.stop_reason);
+    if (out.stop_reason === "max_tokens" || !(out.content || []).length) return null;
+    messages.push({ role: "assistant", content: out.content }, { role: "user", content: `Call the ${tool.name} tool now with your answer.` });
+  }
+  return null;
 }
 
 // One-off writing help (e.g. the message on an emailed estimate or invoice).

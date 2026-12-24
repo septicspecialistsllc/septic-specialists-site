@@ -14,6 +14,7 @@
  *   PERMITS_EMAIL_FROM   optional, default "Septic Specialists <info@septicspecialistsllc.com>"
  *   PERMITS_NOTIFY_TO    optional, who hears when the inspector records a result (default LEAD_EMAIL_TO)
  */
+import { claudeForm } from "./assistant.js";
 
 export const PERMIT_OPTIONS = {
   statuses: ["Not Started", "Applied", "Approved", "In Progress", "Waiting on Final", "Finalized", "Cancelled"],
@@ -851,7 +852,6 @@ async function archiveFinalized(env, user) {
 
 /* ------------------------------------------------------------------ read a permit with Claude */
 
-const READ_MODEL = "claude-sonnet-5-5";
 const READ_TOOL = {
   name: "record_permit",
   description: "Record the details printed on the septic permit.",
@@ -890,23 +890,14 @@ async function readPermit(request, env, user, id) {
   const source = isPdf
     ? { type: "document", source: { type: "base64", media_type: "application/pdf", data } }
     : { type: "image", source: { type: "base64", media_type: img, data } };
-  const res = await fetch("https://api.anthropic.com/v1/messages", {
-    method: "POST",
-    headers: { "x-api-key": env.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-    body: JSON.stringify({
-      model: READ_MODEL, max_tokens: 800,
+  let out;
+  try {
+    out = await claudeForm(env, { tool: READ_TOOL, max_tokens: 2000,
       system: "You read Florida Department of Health onsite sewage (OSTDS / septic) construction permits and applications for Septic Specialists LLC, a septic contractor in Northeast Florida. Copy values exactly as printed. Leave a field empty rather than guessing.",
-      tools: [READ_TOOL], tool_choice: { type: "tool", name: "record_permit" },
-      messages: [{ role: "user", content: [source, { type: "text", text: "Read this permit and record its details." }] }],
-    }),
-  });
-  if (!res.ok) {
-    console.log("read permit failed", res.status, (await res.text()).slice(0, 300));
-    return bad("Couldn't read the permit right now. Try again in a minute.", 502);
-  }
-  const out = await res.json();
-  const tool = (out.content || []).find((c) => c.type === "tool_use");
-  const f = tool ? tool.input : {};
+      content: [source, { type: "text", text: "Read this permit and record its details." }] });
+  } catch (e) { return bad(String(e.message || e), 502); }
+  if (!out) return bad("Couldn't read that permit. Try a clearer photo or scan.", 502);
+  const f = out.input;
   const found = {
     permit_no: clean(f.permit_no, 40).toUpperCase().replace(/\s+/g, ""),
     address: oneLine(f.address, 200),

@@ -618,7 +618,7 @@
   }
   // The permit PDF or photo already on this job, newest first.
   function permitOn(d) {
-    const f = (d.files || []).find((x) => x.stored !== 0 && /permit|4016/i.test(x.name) && (/\.pdf$/i.test(x.name) || /^(application\/pdf|image\/(jpeg|png|webp))$/i.test(x.mime || "")));
+    const f = (d.files || []).find((x) => /permit|4016/i.test(x.name) && (/\.pdf$/i.test(x.name) || /^(application\/pdf|image\/(jpeg|png|webp))$/i.test(x.mime || "")));
     if (f) return { url: `/api/crm/files/${f.id}`, name: f.name, mime: f.mime };
     const p = ((d.permit && d.permit.top_docs) || []).find((x) => x.category === "permit" && !x.external_url);
     return p ? { url: p.url || `/api/permits/doc/${p.id}`, name: p.name } : null;
