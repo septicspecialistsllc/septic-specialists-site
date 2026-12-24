@@ -165,13 +165,14 @@ nav.main a:hover{color:var(--forest-2)}
 
 /* areas */
 .towns{display:flex;flex-wrap:wrap;gap:.5rem;margin:1.6rem 0 2rem}
-.towns span{background:#fff;border:1px solid var(--line);padding:.45rem .9rem;border-radius:999px;font-weight:600;font-size:.92rem}
+.towns span,.towns a{background:#fff;border:1px solid var(--line);padding:.45rem .9rem;border-radius:999px;font-weight:600;font-size:.92rem}
 .counties{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
 .county{background:var(--forest);color:#e6f0d8;border-radius:var(--radius);padding:1.2rem}
 .county b{color:var(--lime-bright);font-family:'Fraunces',serif;font-size:1.15rem;display:block;margin-bottom:.3rem}
 .county span{font-size:.9rem}
 
 /* faq */
+.towns a{text-decoration:none;color:inherit}.towns a:hover{border-color:var(--lime)}
 .faq{max-width:840px}
 details{border-bottom:1px solid var(--line);padding:1.2rem 0}
 summary{cursor:pointer;font-weight:700;font-size:1.1rem;color:var(--forest);list-style:none;display:flex;justify-content:space-between;gap:1rem}
