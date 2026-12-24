@@ -129,6 +129,7 @@ CREATE TABLE IF NOT EXISTS crm_visits (
   note TEXT,
   checked_in_at TEXT, checked_out_at TEXT,
   photo_reminded_at TEXT,                       -- "take site photos" text sent after check-in
+  wx_forecast_for TEXT, wx_checkin_at TEXT,     -- weather notes in the diary (forecast for this start time / reading at check-in)
   active INTEGER NOT NULL DEFAULT 1,
   created_by TEXT,
   created_at TEXT NOT NULL DEFAULT (datetime('now'))
