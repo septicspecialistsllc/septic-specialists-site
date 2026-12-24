@@ -20,6 +20,7 @@ import { accessOf, nyToday, addDays, ensureSchema as ensureStaffSchema } from ".
 import { permsFor } from "./perms.js";
 import { COMPANY, getSetting, setSetting, jobTotals, propertyLookup, systemNote } from "./crm.js";
 import { callClaude, WEB_TOOLS } from "./assistant.js";
+import { MAIL_SCHEMA, stampsStatus, stampsConnect, stampsCallback, stampsDisconnect, setPractice, recipients, quote, buy, mailOf, labelPdf, voidMail, checkTracking } from "./stamps.js";
 import { renderDoc, usd, longDate } from "./legaldocs.js";
 
 const SCHEMA = [
@@ -31,6 +32,7 @@ const SCHEMA = [
     amount REAL, facts TEXT NOT NULL, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
     approved_by TEXT, approved_at TEXT, done_on TEXT, done_how TEXT, ref TEXT, done_by TEXT, served_on TEXT, served_how TEXT)`,
   `CREATE INDEX IF NOT EXISTS legal_docs_job ON legal_docs(job_id, type)`,
+  ...MAIL_SCHEMA,
 ];
 let ready = null;
 const ensureSchema = (env) => (ready ||= env.CRM_DB.batch(SCHEMA.map((s) => env.CRM_DB.prepare(s))).catch((e) => { ready = null; throw e; }));
@@ -142,10 +144,13 @@ export async function board(env) {
     ORDER BY j.id DESC LIMIT 3000`).bind(today).all()).results.map((j) => settle(j, today));
   const docs = await docsOf(env, rows.map((j) => j.id));
   const items = [], waiting = [];
+  const back = {};
+  for (const m of (await env.CRM_DB.prepare("SELECT m.job_id, m.to_name, m.tracking FROM legal_mail m JOIN legal_docs d ON d.id = m.doc_id WHERE m.status = 'bought' AND m.track_state = 'returned' AND d.status <> 'void' AND m.created_at >= datetime('now','-90 days')").all()).results) (back[m.job_id] ||= []).push(m);
   for (const j of rows) {
     const ds = docs[j.id] || [];
     const brief = { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: j.site_address, balance: j.balance, hired_by: j.hired_by, hired_guess: j.hired_by ? null : j.hired_guess };
     for (const s of stepsFor(j, ds, today)) items.push({ ...brief, ...s, days_left: s.due ? days(today, s.due) : null });
+    if (!j.closed && back[j.id]) items.push({ ...brief, key: "mail_back", label: "Certified mail came back", due: null, days_left: null, level: "late", doc: null, why: `${back[j.id].map((m) => m.to_name).join(", ")} didn't get it. Check the address and send it again, or ask the attorney.` });
     for (const d of ds) if (d.status === "draft" && (d.type === "release" || j.balance > 0.5)) waiting.push({ ...brief, doc_id: d.id, type: d.type, label: TYPES[d.type].label, amount: d.amount, created_by: d.created_by });
   }
   const L = { late: 0, now: 1, soon: 2 };
@@ -229,6 +234,7 @@ async function makeDoc(env, jobId, type, by) {
   if (!TYPES[type]) throw new Stop("That isn't one of the documents.");
   const m = await matter(env, jobId), miss = m.checks[type];
   if (miss.length) throw new Stop(`Can't prepare the ${TYPES[type].label} yet. It still needs: ${miss.join("; ")}.`);
+  if (await env.CRM_DB.prepare("SELECT 1 x FROM legal_mail m JOIN legal_docs d ON d.id = m.doc_id WHERE d.job_id = ? AND d.type = ? AND d.status = 'ready' AND m.status IN ('buying','bought')").bind(jobId, type).first()) throw new Stop("Certified postage was already bought for this one. Void the label first if it has to be redone.");
   const facts = factsFor(type, m);
   await renderDoc(type, facts, { draft: true }); // make sure it draws before it's saved
   await env.CRM_DB.prepare("UPDATE legal_docs SET status = 'void' WHERE job_id = ? AND type = ? AND status IN ('draft','ready')").bind(jobId, type).run();
@@ -253,7 +259,7 @@ async function saveMatter(env, jobId, b, by) {
     ON CONFLICT(job_id) DO UPDATE SET hired_by = excluded.hired_by, first_day = excluded.first_day, last_day = excluded.last_day, no_lien = excluded.no_lien, closed = excluded.closed, data = excluded.data, updated_by = excluded.updated_by, updated_at = datetime('now')`)
     .bind(jobId, n.hired_by, n.first_day, n.last_day, n.no_lien, n.closed, JSON.stringify(data), by),
     // Anything not signed off yet was made from the old details.
-    ...(changed ? [env.CRM_DB.prepare("UPDATE legal_docs SET status = 'void' WHERE job_id = ? AND status IN ('draft','ready')").bind(jobId)] : [])]);
+    ...(changed ? [env.CRM_DB.prepare("UPDATE legal_docs SET status = 'void' WHERE job_id = ? AND status IN ('draft','ready') AND id NOT IN (SELECT doc_id FROM legal_mail WHERE status IN ('buying','bought'))").bind(jobId)] : [])]);
 }
 
 async function lookupProperty(env, jobId, by, address) {
@@ -308,14 +314,16 @@ const AG_TOOLS = [
   { name: "lookup_property", description: "Look the property up in the county records and save the owner of record, mailing address, county, parcel ID and legal description on the job.", input_schema: { type: "object", properties: { job_no: { type: "integer" }, address: { type: "string", description: "Only if the job's own address is wrong or incomplete" } }, required: ["job_no"] } },
   { name: "save_details", description: "Save details the person told you or that you found in the records. Only include what changes. Saving throws away drafts made from the old details.", input_schema: { type: "object", properties: { job_no: { type: "integer" }, hired_by: { type: "string", enum: Object.keys(HIRED), description: "Only when the person said so" }, first_day: { type: "string", description: "YYYY-MM-DD, first day we worked. Only when the person said so" }, last_day: { type: "string", description: "YYYY-MM-DD, last day of real work (not warranty or a return trip). Only when the person said so" }, ...Object.fromEntries(FIELDS.map((k) => [k, { type: "string" }])) }, required: ["job_no"] } },
   { name: "prepare_document", description: "Prepare one document as a PDF from the job's details. It comes back with a link. Demand letters, liens, releases and court papers are drafts until an admin approves them.", input_schema: { type: "object", properties: { job_no: { type: "integer" }, type: { type: "string", enum: Object.keys(TYPES) } }, required: ["job_no", "type"] } },
+  { name: "certified_mail", description: "Who has to be mailed a copy of a document, the addresses, and the certified mail labels bought so far with tracking and delivery. Looking only: a person buys the postage on the document's page.", input_schema: { type: "object", properties: { doc_id: { type: "integer" } }, required: ["doc_id"] } },
 ];
-const agentPrompt = (user, cfg, jobNo) => `You are the paralegal agent for Septic Specialists LLC, a septic installer in Jacksonville and St. Augustine, Florida. You help the office put together and file Notices of Commencement, Notices to Owner, demand letters, construction liens, releases and small claims. Today is ${longDate(nyToday())}. You're talking with ${user.name}${isAdmin(user) ? ", an admin who can approve documents" : ", who can't approve documents (an admin does that)"}.${jobNo ? ` They have job #${jobNo} open.` : ""}
+const agentPrompt = (user, cfg, jobNo, stamps) => `You are the paralegal agent for Septic Specialists LLC, a septic installer in Jacksonville and St. Augustine, Florida. You help the office put together and file Notices of Commencement, Notices to Owner, demand letters, construction liens, releases and small claims. Today is ${longDate(nyToday())}. You're talking with ${user.name}${isAdmin(user) ? ", an admin who can approve documents" : ", who can't approve documents (an admin does that)"}.${jobNo ? ` They have job #${jobNo} open.` : ""}
 
 How it works here:
 - Hired by the property owner: no Notice to Owner. The document is a Notice of Commencement, which only the owner can sign (before a notary), recorded before work starts.
 - Hired by a builder or another subcontractor: a Notice to Owner, received by the owner within 45 days of our first day, with a copy to the general contractor. It is served (certified mail), never recorded, so it doesn't go through Simplifile.
 - Claim of Lien: recorded within 90 days of our last day of real work. Warranty work and touch-ups don't extend it. Signed before a notary, recorded through Simplifile, then served on the owner within 15 days. The company aims for day 60 and treats day 75 as the stop.
 - Hired by the owner and planning to sue on the lien: a contractor's final payment affidavit has to reach the owner at least 5 days before the suit. The attorney handles it.
+- Certified mail: the office buys and prints it from the company's Stamps.com account on the document's page (#/doc/ID), under Certified mail. ${stamps.connected ? (stamps.practice ? "It's connected but in practice mode, so labels are free samples that can't be mailed. An admin turns that off in Settings." : "It's connected.") : "It isn't connected yet: an admin does that in Settings. Until then they buy it on Stamps.com and type in the tracking number."} Use certified_mail to check who needs a copy and whether it was delivered. You can't buy postage: open the way for them with the document link.
 - Court: $8,000 or less is small claims and an officer or authorized employee can appear. Over $8,000 is county court, where the company generally needs an attorney. Court papers go through myflcourtaccess.com, not Simplifile.
 - This company has no building department on its jobs. The permits are septic permits.
 
@@ -337,11 +345,12 @@ async function agent(request, env, user) {
   const messages = (Array.isArray(b.messages) ? b.messages : []).filter((m) => m && (m.role === "user" || m.role === "assistant") && typeof m.content === "string" && m.content.trim()).slice(-20).map((m) => ({ role: m.role, content: m.content.slice(0, 6000) }));
   while (messages.length && messages[0].role !== "user") messages.shift();
   if (!messages.length || messages[messages.length - 1].role !== "user") return bad("Ask a question.");
-  const cfg = await cfgOf(env), by = `Paralegal agent (${user.name})`, system = agentPrompt(user, cfg, Number(b.job_no) || null), made = [];
+  const cfg = await cfgOf(env), by = `Paralegal agent (${user.name})`, system = agentPrompt(user, cfg, Number(b.job_no) || null, await stampsStatus(env, "")), made = [];
   const jobId = async (no) => { const r = await env.CRM_DB.prepare("SELECT id FROM crm_jobs WHERE job_no = ? AND active = 1").bind(Number(no) || -1).first(); if (!r) throw new Stop(`There's no job #${no}.`); return r.id; };
   const run = async (n, x) => {
     if (n === "to_do_list") { const d = await board(env); return { ...d, items: d.items.slice(0, 80), waiting: d.waiting.slice(0, 40), total_items: d.items.length }; }
     if (n === "find_jobs") return findJobs(env, x.search);
+    if (n === "certified_mail") { const d = await getDoc(env, Number(x.doc_id) || -1); return { document: TYPES[d.type].label, status: d.status, recipients: recipients(d.type, parse(d.facts)), mail: await mailOf(env, d.id), link: `#/doc/${d.id}` }; }
     const id = await jobId(x.job_no);
     if (n === "open_job") return outMatter(await matter(env, id));
     if (n === "lookup_property") return lookupProperty(env, id, by, x.address);
@@ -382,6 +391,8 @@ async function findJobs(env, search) {
 // Prepares what it can from the records (drafts only), then emails the office what's due.
 export async function legalMorning(env, origin) {
   if (!env.CRM_DB) return { made: 0 };
+  await ensureSchema(env);
+  await checkTracking(env).catch((e) => console.log("paralegal tracking", String(e)));
   let b = await board(env), made = 0, looked = 0;
   const cfg = await cfgOf(env);
   for (const i of b.items) {
@@ -422,6 +433,8 @@ export async function handleLegal(request, env) {
   const url = new URL(request.url), method = request.method, path = url.pathname.replace(/^\/api\/paralegal/, "") || "/";
   if (method !== "GET" && method !== "HEAD" && !sameOrigin(request)) return bad("Forbidden", 403);
   try {
+    // Back from the Stamps.com sign-in (checked by its one-time state value).
+    if (path === "/stamps/callback" && method === "GET") return stampsCallback(env, url);
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
     await ensureStaffSchema(env);
@@ -430,7 +443,7 @@ export async function handleLegal(request, env) {
     if (!(await accessOf(env, user)).apps.paralegal || !user.perms.payments || !user.perms.jobs_all) return bad("Your login doesn't have the Paralegal app. Ask an admin.", 403);
     await ensureSchema(env);
     let m;
-    if (path === "/me" && method === "GET") return json({ user: { name: user.name, role: user.role }, admin: isAdmin(user), agent: !!env.ANTHROPIC_API_KEY, settings: await cfgOf(env), types: TYPES, hired: HIRED });
+    if (path === "/me" && method === "GET") return json({ user: { name: user.name, role: user.role }, admin: isAdmin(user), agent: !!env.ANTHROPIC_API_KEY, settings: await cfgOf(env), stamps: await stampsStatus(env, url.origin), types: TYPES, hired: HIRED });
     if (path === "/board" && method === "GET") return json(await board(env));
     if (path === "/jobs" && method === "GET") return json(await findJobs(env, url.searchParams.get("q")));
     if (path === "/agent" && method === "POST") return agent(request, env, user);
@@ -441,6 +454,27 @@ export async function handleLegal(request, env) {
       if (!c.lienor || !c.lienor_address) return bad("The company name and address can't be blank.");
       for (const k of ["email_on", "reviewed"]) if (k in b) c[k] = !!b[k];
       await setSetting(env, "legal_cfg", JSON.stringify(c)); return json({ ok: true, settings: c });
+    }
+    if (path === "/stamps/connect" && method === "GET") return isAdmin(user) ? stampsConnect(env, user, url) : bad("Only an admin can connect Stamps.com.", 403);
+    if (path === "/stamps" && method === "PUT") {
+      if (!isAdmin(user)) return bad("Only an admin can change this.", 403);
+      const b = (await readJson(request)) || {};
+      if (b.disconnect) await stampsDisconnect(env); if ("practice" in b) await setPractice(env, !!b.practice);
+      return json({ ok: true, stamps: await stampsStatus(env, url.origin) });
+    }
+    if ((m = path.match(/^\/mail\/(\d+)\/(label|void)$/))) {
+      if (m[2] === "label" && method === "GET") return labelPdf(env, +m[1]);
+      if (m[2] === "void" && method === "POST") { await voidMail(env, user, +m[1]); return json({ ok: true }); }
+    }
+    if ((m = path.match(/^\/docs\/(\d+)\/mail(?:\/(quote|buy|track))?$/))) {
+      const d = await getDoc(env, +m[1]);
+      if (method === "GET" && !m[2]) return json({ recipients: recipients(d.type, parse(d.facts)), mail: await mailOf(env, d.id), stamps: await stampsStatus(env, url.origin) });
+      if (method !== "POST" || !m[2]) return bad("Not found", 404);
+      if (m[2] === "track") { await checkTracking(env, { docId: d.id }); return json({ mail: await mailOf(env, d.id) }); }
+      if (d.status === "draft") return bad("An admin has to approve it before it can be mailed.");
+      if (["lien", "release"].includes(d.type) && d.status !== "done") return bad("Record it first, then mail the owner the recorded copy.");
+      const b = (await readJson(request)) || {}, cfg = await cfgOf(env);
+      return json(m[2] === "quote" ? await quote(env, cfg, b) : await buy(env, cfg, user, d, b));
     }
     if ((m = path.match(/^\/jobs\/(\d+)(?:\/(property|docs))?$/))) {
       const id = +m[1];
@@ -466,6 +500,7 @@ export async function handleLegal(request, env) {
         await env.CRM_DB.prepare("UPDATE legal_docs SET served_on = ?, served_how = ? WHERE id = ?").bind(b.date, clean(b.how, 120) || null, id).run();
         await systemNote(env, d.job_id, user, `Claim of Lien served on the owner ${longDate(b.date)}${b.how ? " by " + clean(b.how, 120) : ""}`);
       } else if (act === "void") {
+        if ((await mailOf(env, id)).some((x) => ["bought", "buying"].includes(x.status) && !x.delivered_on)) return bad("Certified postage was bought for this. Void the label first.");
         const d = await getDoc(env, id); if (d.status === "done" && !isAdmin(user)) return bad("Only an admin can undo something that's marked done.", 403);
         await env.CRM_DB.prepare("UPDATE legal_docs SET status = 'void' WHERE id = ?").bind(id).run();
         if (d.status === "done") await systemNote(env, d.job_id, user, `${TYPES[d.type].label}: record removed (it was marked ${TYPES[d.type].done.toLowerCase()} by mistake)`);
@@ -474,7 +509,7 @@ export async function handleLegal(request, env) {
     }
     return bad("Not found", 404);
   } catch (e) {
-    if (e instanceof Stop) return bad(e.message, e.code);
+    if (e instanceof Stop || e.name === "MailError") return bad(e.message, e.code || 400);
     console.log("paralegal error", path, String((e && e.stack) || e));
     return bad("Something went wrong. Please try again.", 500);
   }

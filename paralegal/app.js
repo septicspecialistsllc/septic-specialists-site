@@ -31,11 +31,11 @@
     const sec = (title, list) => (list.length ? `<div class="card"><h3>${title}<span class="count">${list.length}</span></h3>${list.slice(0, 60).map((i) => `<a class="todo" href="#/job/${i.job_id}"><div class="r"><b>${esc(i.label)}</b><span class="when ${i.level}">${esc(dueText(i))}</span></div>
         <div>#${esc(i.job_no)} ${esc(i.customer || "No customer")}${i.balance > 0.5 ? ` · ${money(i.balance)} owed` : ""}</div><small>${esc(i.why)}${i.doc ? ` <b>${i.doc.status === "draft" ? "Draft made." : "Ready to print."}</b>` : ""}</small></a>`).join("")}${list.length > 60 ? `<p class="mini">And ${list.length - 60} more. Clear these first, or find a job under Jobs.</p>` : ""}</div>` : "");
     const f = (ks, l) => d.items.filter((i) => (!l || l.includes(i.level)) && ks.includes(i.key));
-    const NOTICE = ["who", "noc", "nto"], LIEN = ["lien", "serve_lien", "lien_expires", "release"], MISSED = ["nto_missed", "lien_missed"];
+    const NOTICE = ["who", "noc", "nto"], LIEN = ["lien", "serve_lien", "lien_expires", "release"], MISSED = ["nto_missed", "lien_missed", "mail_back"];
     shell("todo", `<h1>Notices & liens</h1><p class="lead">${d.items.length ? "Most urgent first in each list." : "Nothing needs attention right now."}</p>
       ${ME.settings.signer ? "" : `<div class="warnbox">Before the first lien: add who signs for the company in <a href="#/settings">Settings</a>.</div>`}
       ${d.waiting.length ? `<div class="card"><h3>Waiting for approval<span class="count">${d.waiting.length}</span></h3>${d.waiting.slice(0, 40).map((w) => `<a class="todo" href="#/doc/${w.doc_id}"><div class="r"><b>${esc(w.label)}</b><span class="when">${money(w.amount)}</span></div><div>#${esc(w.job_no)} ${esc(w.customer || "")}</div></a>`).join("")}</div>` : ""}
-      ${sec("Liens", f(LIEN))}${sec("Notices", f(NOTICE))}${sec("Demand letters", f(["demand"]))}${sec("Court", f(["court"]))}${sec("Deadline missed", f(MISSED))}`);
+      ${sec("Liens", f(LIEN))}${sec("Notices", f(NOTICE))}${sec("Demand letters", f(["demand"]))}${sec("Court", f(["court"]))}${sec("Problems", f(MISSED))}`);
   }
 
   /* ---------- jobs ---------- */
@@ -99,8 +99,8 @@
   const SF = `<a href="https://simplifile.com" target="_blank" rel="noopener">Simplifile</a>`;
   const HOWTO = {
     noc: (d) => [`Print it. The <b>owner</b> signs in front of a notary. Nobody can sign for them.`, `Scan it and record it in ${SF}: <b>${esc(d.county)} County</b>, document type <b>Notice of Commencement</b>.`, `Do this before work starts. Post a certified copy at the job site.`, `Enter the recording number below.`],
-    nto: () => [`Print it and sign it.`, `Mail it <b>certified, return receipt requested</b> to the owner and everyone under "Copies to". Keep the receipts.`, `This one isn't recorded, so it doesn't go in Simplifile.`, `Enter the mailing date and tracking number below.`],
-    demand: () => [`Print it and sign it.`, `Mail it certified, and email a copy to the customer from the job in the CRM.`, `Enter the date below. If it's still unpaid after 10 days, the next step shows up in To do.`],
+    nto: () => [`Print it and sign it.`, `Buy and print a certified mail label below for the owner and everyone under "Copies to". Hand the envelopes over at the post office counter and get a stamped receipt.`, `This one isn't recorded, so it doesn't go in Simplifile.`, `Enter the mailing date and tracking number below.`],
+    demand: () => [`Print it and sign it.`, `Buy and print the certified mail label below, and email a copy to the customer from the job in the CRM.`, `Enter the date below. If it's still unpaid after 10 days, the next step shows up in To do.`],
     lien: (d) => [`Check the legal description against the deed, and the amount against the invoice.`, `Print it. The person named on it signs in front of a <b>notary</b>.`, `Scan it and record it in ${SF}: <b>${esc(d.county)} County</b>, document type <b>Claim of Lien</b>.`, `Enter the recording number below.`, `Then send the owner a copy by certified mail within <b>15 days</b>.`],
     release: (d) => [`Print it and sign it in front of a notary.`, `Record it in ${SF}: <b>${esc(d.county)} County</b>, document type <b>Release of Lien</b>.`, `Send the owner a copy and enter the recording number below.`],
     court: (d) => (d.small ? [`Print it and sign it. Compare it with the clerk's own small claims form for ${esc(d.county)} County and use theirs if they ask for it.`, `Attach the signed estimate, the invoice, photos and the demand letter.`, `File it at <a href="https://www.myflcourtaccess.com" target="_blank" rel="noopener">myflcourtaccess.com</a>, by mail or at the clerk's office. You'll pay the filing fee, a summons fee and the sheriff's service fee.`, `Enter the case number below.`] : [`This is a summary for your attorney, not a court form. Over $8,000 the company generally needs one.`, `Send it with the signed estimate, the invoice, photos, notices and the demand letter.`, `Enter the date you sent it below.`]),
@@ -115,13 +115,55 @@
         <div class="need">Prepared by ${esc(d.created_by || "")}${d.approved_by ? ` · approved by ${esc(d.approved_by)}` : ""}${d.done_how ? ` · ${esc(d.done_how)}` : ""}${d.ref ? ` · ${esc(d.ref)}` : ""}</div>
         <div class="btns"><a class="btn ${d.status === "draft" ? "dark" : "primary"}" href="/api/paralegal/docs/${id}/pdf" target="_blank" rel="noopener">${d.status === "draft" ? "Read the draft" : "Open PDF to print"}</a></div></div></div>
       ${d.status === "draft" ? `<div class="card"><h3>Approval</h3>${ME.admin ? `<p>Read the draft first. Check the names, dates and the ${money(d.amount)}.${d.type === "lien" ? " A lien for more than you're owed can be thrown out and cost you money." : ""}</p><div class="btns"><button class="btn primary" id="ap">Approve</button></div>` : `<p>Heath or Lucy has to approve this before it can go out.</p>`}</div>` : ""}
-      ${d.status === "ready" ? `<div class="card"><h3>What to do</h3><ol class="steps">${HOWTO[d.type](d).map((s) => `<li>${s}</li>`).join("")}</ol></div><div class="card"><h3>Mark it ${esc(T.done.toLowerCase())}</h3>${mark("dn", hows, true, `Mark ${T.done.toLowerCase()}`)}</div>` : ""}
+      ${d.status === "ready" ? `<div class="card" id="todo1"><h3>What to do</h3><ol class="steps">${HOWTO[d.type](d).map((s) => `<li>${s}</li>`).join("")}</ol></div><div class="card"><h3>Mark it ${esc(T.done.toLowerCase())}</h3>${mark("dn", hows, true, `Mark ${T.done.toLowerCase()}`)}</div>` : ""}
+      <div id="mail"></div>
       ${d.type === "lien" && d.status === "done" ? `<div class="card"><h3>Copy to the owner</h3>${d.served_on ? `<p>Sent ${esc(day(d.served_on))}${d.served_how ? " by " + esc(d.served_how) : ""}.</p>` : `<p>Send the recorded lien to the owner by certified mail within 15 days of recording.</p>${mark("sv", ["certified mail", "hand delivery", "overnight delivery"], false, "Mark sent to the owner")}`}</div>` : ""}
       ${d.status !== "done" || ME.admin ? `<div class="btns"><button class="btn small danger" id="vd">${d.status === "done" ? "Undo: this wasn't " + esc(T.done.toLowerCase()) : "Throw this away"}</button></div>` : ""}`);
     const again = () => showDoc(id, seq);
+    if (d.status === "done" || (d.status === "ready" && !["lien", "release"].includes(d.type))) mailCard(id, d, n);
     act(q("#ap"), async () => { await api(`/docs/${id}/approve`, { method: "POST" }); toast("Approved"); again(); });
     for (const [f, p] of [["#dn", "done"], ["#sv", "served"]]) if (q(f)) q(f).addEventListener("submit", async (e) => { e.preventDefault(); const b = e.target.querySelector("[type=submit]"); b.disabled = true; try { await api(`/docs/${id}/${p}`, { method: "POST", body: Object.fromEntries(new FormData(e.target)) }); toast("Saved on the job"); again(); } catch (x) { toast(x.message); b.disabled = false; } });
     const vd = q("#vd"); if (vd) { let sure = false; act(vd, async () => { if (!sure) { sure = true; vd.textContent = "Tap again to confirm"; return; } await api(`/docs/${id}/void`, { method: "POST" }); location.hash = "#/job/" + d.job_id; }); }
+  }
+
+  /* ---------- certified mail (Stamps.com) ---------- */
+  const A = [["name", "Name"], ["line1", "Street"], ["line2", "Apt, suite or c/o"], ["city", "City"], ["state", "State"], ["zip", "ZIP"]];
+  async function mailCard(id, d, n) {
+    const box = q("#mail"); if (!box) return; let r;
+    try { r = await api(`/docs/${id}/mail`); } catch (e) { return; }
+    if (n !== seq || !r.recipients.length || !box.isConnected) return;
+    if (d.status === "ready") q("#todo1").after(box);
+    const live = (s) => r.mail.filter((m) => m.slot === s && !["void", "resent"].includes(m.status)).pop(), st = r.stamps;
+    const state = (m) => m.status === "practice" ? "Practice label. Don't mail it." : m.status === "buying" ? "No answer from Stamps.com yet" : m.track_state === "delivered" ? `Delivered${m.delivered_on ? " " + day(m.delivered_on) : ""}${m.signed_by ? ", signed by " + m.signed_by : ""}` : m.track_status || "Label bought";
+    box.innerHTML = `<div class="card"><h3>Certified mail</h3>${!st.connected ? `<div class="warnbox">Stamps.com isn't connected yet. ${ME.admin ? `<a href="#/settings">Connect it in Settings</a>` : "An admin can connect it in Settings"}. For now, buy the postage on Stamps.com with these addresses and type in the tracking number.</div>` : st.practice ? `<div class="warnbox">Practice mode: labels are free samples to test the printer. ${ME.admin ? `Turn it off in <a href="#/settings">Settings</a>` : "An admin can turn it off in Settings"} to buy real postage.</div>` : ""}
+      ${r.recipients.map((p) => { const m = live(p.slot); return `<div class="docrow"><b>${esc(m ? m.to_name : p.name)}</b> <span class="mini">${esc(p.role)}</span><div class="need">${esc(m ? m.to_address : [p.line1, p.line2, p.city, `${p.state} ${p.zip}`].filter((x) => x && x.trim()).join(", "))}</div>
+        ${m ? `<div class="need">${m.tracking ? `<a href="https://tools.usps.com/go/TrackConfirmAction?tLabels=${encodeURIComponent(m.tracking)}" target="_blank" rel="noopener">${esc(m.tracking)}</a> · ` : ""}<b>${esc(state(m))}</b>${m.cost != null && m.status === "bought" ? ` · ${money(m.cost)}` : ""}</div>` : ""}
+        <div class="btns">${m && m.has_label && m.status !== "buying" ? `<a class="btn small primary" href="/api/paralegal/mail/${m.id}/label" target="_blank" rel="noopener">Print label</a>` : ""}${m && m.status === "buying" ? `<button class="btn small primary" data-retry="${p.slot}">Try again</button><button class="btn small ghost" data-mvoid="${m.id}">Clear</button>` : ""}${m && m.status === "bought" && !m.track_state ? `<button class="btn small ghost" data-mvoid="${m.id}">Void label</button>` : ""}${st.connected && (!m || m.status === "practice" || m.track_state === "returned") ? `<button class="btn small ${m ? "ghost" : "primary"}" data-post="${p.slot}">${m && m.track_state === "returned" ? "Send again" : st.practice ? "Make a practice label" : "Get certified postage"}</button>` : ""}</div><div data-form="${p.slot}"></div></div>`; }).join("")}
+      ${r.mail.some((m) => m.status === "bought") ? `<div class="btns"><button class="btn small ghost" id="trk">Check delivery</button></div>` : ""}</div>`;
+    const again = () => mailCard(id, d, n), on = (s, fn) => box.querySelectorAll(s).forEach((b) => act(b, () => fn(b)));
+    // Fill in the tracking numbers where it's marked served or sent.
+    const ref = q("#dnr"), nums = r.mail.filter((m) => m.status === "bought" && m.tracking).map((m) => m.tracking).join(", "); if (ref && nums && !ref.value && ["nto", "demand"].includes(d.type)) ref.value = nums;
+    on("#trk", async () => { await api(`/docs/${id}/mail/track`, { method: "POST" }); toast("Updated"); again(); });
+    on("[data-retry]", async (b) => { try { await api(`/docs/${id}/mail/buy`, { method: "POST", body: { slot: b.dataset.retry } }); toast("Label ready"); } finally { again(); } });
+    box.querySelectorAll("[data-mvoid]").forEach((b) => { let sure = false; act(b, async () => { if (!sure) { sure = true; b.textContent = "Tap again to confirm"; return; } await api(`/mail/${b.dataset.mvoid}/void`, { method: "POST" }); toast("Done"); again(); }); });
+    box.querySelectorAll("[data-post]").forEach((b) => b.addEventListener("click", () => postForm(id, r.recipients.find((x) => x.slot === b.dataset.post), st, box, again)));
+  }
+  function postForm(id, p, st, box, again) {
+    const w = box.querySelector(`[data-form="${p.slot}"]`);
+    w.innerHTML = `<form>${A.map(([k, l]) => `<label class="f" for="m_${p.slot}${k}">${l}</label><input class="i" id="m_${p.slot}${k}" name="${k}" value="${esc(p[k])}">`).join("")}
+      <div class="g2"><div><label class="f" for="m_${p.slot}w">Weight (ounces)</label><input class="i" id="m_${p.slot}w" name="weight" type="number" inputmode="numeric" min="1" max="13" value="2"></div><div><label class="f" for="m_${p.slot}r">Proof of delivery</label><select class="i" id="m_${p.slot}r" name="receipt"><option value="electronic">Electronic signature</option><option value="card">Green card</option></select></div></div>
+      <p class="mini">Use a large flat envelope (9 x 12). The label prints 4 x 6. A green card also needs USPS Form 3811 on the envelope.</p>
+      <div data-q></div><div class="btns"><button class="btn small primary" type="submit">Check address and price</button></div></form>`;
+    const f = w.querySelector("form"), out = f.querySelector("[data-q]"), data = () => Object.fromEntries(new FormData(f)); let k = 0;
+    f.addEventListener("input", () => { k++; out.innerHTML = ""; });
+    f.addEventListener("submit", async (e) => { e.preventDefault(); const b = f.querySelector("[type=submit]"), mine = ++k; b.disabled = true;
+      try { const x = await api(`/docs/${id}/mail/quote`, { method: "POST", body: data() }); if (mine !== k) return;
+        out.innerHTML = `${x.suggested ? `<div class="warnbox">USPS has it as <b>${esc([x.suggested.line1, x.suggested.line2, x.suggested.city, x.suggested.state + " " + x.suggested.zip].filter(Boolean).join(", "))}</b>. <button type="button" class="linkbtn" data-use>Use that</button></div>` : ""}${x.address_check ? `<p class="mini" style="margin-top:10px">Address check: ${esc(x.address_check)}</p>` : ""}
+          <div class="money"><div><b>${money(x.cost)}</b>Certified postage</div>${x.balance != null ? `<div><b>${money(x.balance)}</b>Stamps.com balance</div>` : ""}</div>${!st.practice && x.balance != null && x.balance < x.cost ? `<div class="warnbox">There isn't enough in your Stamps.com balance. Add money at Stamps.com first.</div>` : `<div class="btns"><button type="button" class="btn dark" data-buy>${st.practice ? "Make the free practice label" : `Buy for ${money(x.cost)}`}</button></div>`}`;
+        const u = out.querySelector("[data-use]"); if (u) u.addEventListener("click", () => { for (const [n2, v] of Object.entries(x.suggested)) f.elements[n2].value = v; k++; f.requestSubmit(b.disabled ? undefined : b); });
+        act(out.querySelector("[data-buy]"), async () => { try { await api(`/docs/${id}/mail/buy`, { method: "POST", body: { ...data(), slot: p.slot, quoted: x.cost } }); toast("Label ready to print"); again(); } catch (err) { if (/didn't answer/.test(err.message)) again(); throw err; } });
+      } catch (err) { toast(err.message); } finally { b.disabled = false; } });
+    f.elements.name.focus({ preventScroll: true }); w.scrollIntoView({ block: "nearest" });
   }
 
   /* ---------- ask the paralegal ---------- */
@@ -161,14 +203,21 @@
       <div class="card"><h3>Our company on the forms</h3>${f("lienor", "Company claiming the lien", "The company your customer's contract is with. Ask the attorney if the license is under another company.")}${f("lienor_address", "Address")}${f("lienor_phone", "Phone")}${f("lienor_email", "Email")}${f("signer", "Who signs", "Printed on liens, notices and letters.")}${f("signer_title", "Their title")}</div>
       <div class="card"><h3>Contractor on Notices of Commencement</h3><p class="mini">Leave blank to use the company above.</p>${f("contractor", "Contractor")}${f("contractor_address", "Address")}${f("contractor_phone", "Phone")}${f("license", "License number (for your records)")}</div>
       <div class="card">${c("email_on", "Email the office the deadlines on weekday mornings")}${c("reviewed", "Our attorney has reviewed the forms")}</div>
-      ${ME.admin ? `<button class="btn primary block" type="submit">Save</button>` : ""}</form>`);
+      ${ME.admin ? `<button class="btn primary block" type="submit">Save</button>` : ""}</form>
+      <div class="card" style="margin-top:14px"><h3>Certified mail (Stamps.com)</h3>${(() => { const t = ME.stamps; if (!ME.admin) return `<p>${t.connected ? "Connected." : "Not connected yet."}</p>`;
+        if (!t.keys) return `<p>Not connected yet. It needs a free developer key from Stamps.com, one time:</p><ol class="steps"><li>Sign up at <a href="https://developer.stamps.com" target="_blank" rel="noopener">developer.stamps.com</a> and ask for REST API (SERA) production access for your own account.</li><li>Give them this redirect address:<br><b style="overflow-wrap:anywhere">${esc(t.redirect)}</b></li><li>In Cloudflare, add the two values they give you as secrets named <b>STAMPS_CLIENT_ID</b> and <b>STAMPS_CLIENT_SECRET</b>.</li><li>Come back here and tap Connect.</li></ol>`;
+        if (!t.connected) return `<p>The keys are in. Sign in with your Stamps.com account to finish.</p><div class="btns"><a class="btn primary" href="/api/paralegal/stamps/connect">Connect Stamps.com</a></div>`;
+        return `<p>Connected${t.by ? " by " + esc(t.by) : ""}. ${t.practice ? "<b>Practice mode is on.</b> Labels are free samples that can't be mailed. Print one, check it, then turn practice mode off." : "Labels use real postage from your balance."}</p><div class="btns"><button class="btn small ${t.practice ? "primary" : "ghost"}" id="prac">${t.practice ? "Turn off practice mode" : "Go back to practice mode"}</button><button class="btn small ghost" id="disc">Disconnect</button></div>`; })()}</div>`);
+    const put = async (body) => { ME.stamps = (await api("/stamps", { method: "PUT", body })).stamps; showSettings(); };
+    act(q("#prac"), () => put({ practice: !ME.stamps.practice })); act(q("#disc"), () => put({ disconnect: true }));
     q("#st").addEventListener("submit", async (e) => { e.preventDefault(); const b = Object.fromEntries(new FormData(e.target)); for (const k of ["email_on", "reviewed"]) b[k] = e.target[k].checked; try { ME.settings = (await api("/settings", { method: "PUT", body: b })).settings; toast("Saved"); } catch (x) { toast(x.message); } });
   }
 
   async function route() {
-    const n = ++seq, h = location.hash.replace(/^#/, "") || "/"; let m; scrollTo(0, 0);
+    const n = ++seq, h = location.hash.replace(/^#/, "").split("?")[0] || "/", msg = new URLSearchParams(location.hash.split("?")[1] || "").get("stamps"); let m; scrollTo(0, 0);
     try {
       if (!ME) ME = await api("/me");
+      if (msg) { history.replaceState(null, "", "#/settings"); toast(msg === "Connected" ? "Stamps.com is connected" : msg); }
       if ((m = h.match(/^\/job\/(\d+)$/))) return await showJob(+m[1], n);
       if ((m = h.match(/^\/doc\/(\d+)$/))) return await showDoc(+m[1], n);
       if (h === "/jobs") return showJobs(); if (h === "/ask") return showAsk(); if (h === "/settings") return showSettings();

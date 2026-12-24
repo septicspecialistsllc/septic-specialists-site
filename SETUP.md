@@ -354,4 +354,5 @@ Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien,
 - **Approval:** demand letters, liens, releases and court papers stay a watermarked draft until an admin approves them. The balance is checked again at approval.
 - **Weekday mornings (6:30):** prepares what's due from the records (drafts only) and emails the office the deadlines. Switch the email off in the app's Settings.
 - **Agent:** uses `ANTHROPIC_API_KEY`. It can look up, fill in and prepare. It can't approve, file or mark anything done.
+- **Certified mail (Stamps.com):** `worker/stamps.js`, REST API "SERA". Secrets `STAMPS_CLIENT_ID` and `STAMPS_CLIENT_SECRET` from developer.stamps.com, redirect address `<site>/api/paralegal/stamps/callback`, then Paralegal → Settings → Connect. Starts in practice mode (free sample labels). A person buys each label; tracking is checked on weekday mornings.
 - **Nothing is filed automatically.** Recording is done in Simplifile and court filing at myflcourtaccess.com, by a person.
