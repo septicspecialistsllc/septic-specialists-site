@@ -10,6 +10,7 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 android {
     namespace = "com.septicspecialistsllc.team"
     compileSdk = rootProject.ext.compileSdkVersion
+    buildFeatures { resValues = true }
     defaultConfig {
         applicationId "com.septicspecialistsllc.team"
         minSdkVersion rootProject.ext.minSdkVersion
@@ -17,7 +18,9 @@ android {
         versionCode((System.getenv("APP_BUILD_NUMBER") ?: "1") as int)
         versionName System.getenv("APP_VERSION") ?: "1.0"
         // Meta glasses: the app's ID and token from Meta's Wearables Developer Center. 0 = Developer Mode (our own test pairs).
-        manifestPlaceholders = [mwdat_application_id: System.getenv("META_WEARABLES_APP_ID") ?: "0", mwdat_client_token: System.getenv("META_WEARABLES_CLIENT_TOKEN") ?: "0"]
+        // Text resources, because a bare number in the manifest is read as a number and Meta's toolkit wants text.
+        resValue "string", "mwdat_application_id", System.getenv("META_WEARABLES_APP_ID") ?: "0"
+        resValue "string", "mwdat_client_token", System.getenv("META_WEARABLES_CLIENT_TOKEN") ?: "0"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         aaptOptions {
              // Files and dirs to omit from the packaged assets dir, modified to accommodate modern web apps.

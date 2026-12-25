@@ -74,7 +74,8 @@ jobs:
           target: google_apis
           arch: x86_64
           working-directory: mobile/android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest && (adb logcat -d | grep GLASSES || true) || (adb logcat -d | grep -iE "Glasses|mwdat|AndroidRuntime|System.out" | tail -n 120; exit 1)
+          # A freshly started emulator restarts apps while it settles, so give it a moment first.
+          script: sleep 45 && ./gradlew --no-daemon connectedDebugAndroidTest && (adb logcat -d | grep GLASSES || true) || (adb logcat -d | grep -iE "Glasses|mwdat|AndroidRuntime|System.out" | tail -n 120; exit 1)
       - name: Test results
         if: ${{ !cancelled() && !inputs.release }}
         run: find android/app/build/outputs/androidTest-results -name '*.xml' -exec grep -hE '<testsuite |<testcase|<failure|<skipped' {} +
@@ -103,7 +104,7 @@ jobs:
           path: mobile/android/app/build/outputs/bundle/release/*.aab
 
   ios:
-    runs-on: macos-26 # Meta's glasses toolkit needs Xcode 26.4 or newer
+    runs-on: macos-26-intel # Meta's glasses toolkit needs Xcode 26.4 or newer
     defaults:
       run:
         shell: bash
@@ -125,7 +126,7 @@ jobs:
         if: ${{ !inputs.release }}
         run: |
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-            -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+            -destination 'generic/platform=iOS' \
             CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:|warning: .*MetaGlasses" "$RUNNER_TEMP/build.log" | sort -u; tail -n 25 "$RUNNER_TEMP/build.log"; exit 1; }
           tail -n 3 "$RUNNER_TEMP/build.log"
 
