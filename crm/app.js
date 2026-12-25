@@ -3655,10 +3655,11 @@
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
         <div class="seg"><button data-view="agenda">List</button><button data-view="day">Day</button><button data-view="week">Week</button><button data-view="map" class="on">Map</button></div></div>
-      <div id="dalerts"></div>
+      <div id="dalerts"></div><div id="tgauge"></div>
       <div class="dispatch"><div class="card" style="padding:0;overflow:hidden"><div id="dmap" style="height:min(72vh,680px)"></div></div>
         <div class="card uns"><div id="droutes"></div><h3>On the map</h3><div id="dside">${loading()}</div><p class="mini" id="dupd"></p></div></div>`, { wide: true });
     const reload = () => showSchedule(new URLSearchParams());
+    truckGauge();
     $app.querySelectorAll("[data-nav]").forEach((b) => b.addEventListener("click", () => { const n = +b.dataset.nav; S.sched.day = n === 0 ? today() : addDays(day, n); reload(); }));
     document.getElementById("pick").addEventListener("change", (e) => { if (e.target.value) { S.sched.day = e.target.value; reload(); } });
     $app.querySelectorAll("[data-view]").forEach((b) => b.addEventListener("click", () => { S.sched.view = b.dataset.view; try { localStorage.setItem("crmSchedView", S.sched.view); } catch {} reload(); }));
@@ -3698,6 +3699,11 @@
     clearInterval(dmapTimer); await tick(); dmapTimer = setInterval(tick, 15000);
   }
 
+  // Live pump truck gauge from Tanks & service. Stays empty for logins without that app.
+  async function truckGauge() {
+    try { await loadScriptOnce("/service/gauge.js?v=1"); } catch { return; }
+    const el = document.getElementById("tgauge"); if (!el) return; el.style.maxWidth = "560px"; window.TruckGauge.mount(el, { small: true, link: "/service/#/route" });
+  }
   /* ---------- schedule / dispatch ---------- */
   const DAY_START = 7, DAY_HOURS = 11; // 7am – 6pm
   const pct = (s) => { const h = +s.slice(11, 13) + +s.slice(14, 16) / 60; return Math.max(0, Math.min(100, ((h - DAY_START) / DAY_HOURS) * 100)); };
@@ -3756,6 +3762,7 @@
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
         <div class="seg"><button data-view="agenda" class="${view === "agenda" ? "on" : ""}">List</button><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
         <button class="btn primary small" data-book>${I.plus} Book</button></div>
+      <div id="tgauge"></div>
       <div class="dispatch"><div>${view === "week" ? weekGrid : view === "agenda" ? agenda : dayGrid}
         <div class="legend">${[["Work Order", "Work order"], ["Quote", "Estimate"], ["Completed", "Completed"]].map(([k, l]) => `<span><i style="background:${SC[k]}"></i>${l}</span>`).join("")}<span class="mini">Stripe = who's going</span></div>
         <p class="mini" style="margin-top:6px">${view === "agenda" ? "Tap a booking to see or change it. Tap a job in To book to book it." : view === "day" ? "Drag a job from the right onto a person's row to book it (2 hours). Drag a booking to move it — everyone on that booking moves with it. Click an empty spot to book with details." : "Drag a booking to another day to move it. Switch to Day to drag new jobs onto someone's row."}</p></div>
@@ -3768,6 +3775,7 @@
             <div class="s">${side === "booked" ? `<b>${esc(localWhen(j.next_visit))}</b>${j.staff ? " · " + esc(j.staff) : ""}` : `Completed ${esc(String(j.completion_date || "").slice(0, 10))}`}</div></a>`).join("") || `<div class="none">${side === "booked" ? "Nothing booked from today on." : "Nothing completed in the last 30 days."}</div>`}</div></div></div>`, { wide: true });
 
     const reload = () => showSchedule(new URLSearchParams());
+    truckGauge();
     $app.querySelectorAll("[data-side]").forEach((b) => b.addEventListener("click", () => { S.sched.side = b.dataset.side; reload(); }));
     $app.querySelectorAll("[data-tbk]").forEach((b) => b.addEventListener("click", () => { S.sched.tbk = b.dataset.tbk; reload(); }));
     // Drag and drop: no pop-up. New jobs book 2 hours on that person; bookings keep their length and move everyone on them.

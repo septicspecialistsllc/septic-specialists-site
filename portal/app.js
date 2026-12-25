@@ -103,8 +103,9 @@
     }
     if (d.apps.service) {
       const k = d.service || {}, all = P("jobs_all");
-      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.service}</div><div><h2>Tanks & service</h2><div class="d">${all ? "Tank records, reminders, ATU contracts, hauling log, routes and job profit" : "Where the lid is, and the hauling log"}</div></div></a>
-      <div class="quick"><a href="/service/#/tanks">Find a tank</a><a href="/service/#/hauling">Hauling log</a>${all && P("schedule") ? `<a href="/service/#/route">Pump route</a>` : ""}</div>
+      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.service}</div><div><h2>Tanks & service</h2><div class="d">${all ? "Tank records, reminders, ATU contracts, hauling log, pump schedule and job profit" : "Where the lid is, and the hauling log"}</div></div></a>
+      <div class="quick"><a href="/service/#/tanks">Find a tank</a><a href="/service/#/hauling">Hauling log</a>${P("schedule") ? `<a href="/service/#/route">Pump schedule</a>` : ""}</div>
+      <div data-tgauge style="padding:0 14px"></div>
       ${stats(all ? lstat(k.drafts, "Reminders", "/service/#/reminders") : "", all ? lstat(k.visits, "ATU visits due", "/service/#/atu") : "", lstat(k.undumped, "Not dumped", "/service/#/hauling"))}
       <a class="open" href="/service/">Open Tanks & service <span>›</span></a></div>`);
     }
@@ -144,6 +145,7 @@
           <div class="acts"><button class="btn primary small" id="sg">Make a suggestion</button><a class="btn ghost small" href="#/suggestions">${role === "admin" ? "See all suggestions" : "My suggestions"}</a></div></div>
         <div class="foot"><span>Add this page to your phone's home screen to open everything from one icon.</span><button class="btn ghost small" id="lo">Log out</button></div></div>`;
     document.getElementById("sg").addEventListener("click", () => suggest());
+    const tg = $app.querySelector("[data-tgauge]"); if (tg && window.TruckGauge) window.TruckGauge.mount(tg, { small: true });
     document.getElementById("lo").addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
   }
 

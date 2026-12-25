@@ -19,6 +19,7 @@ import { getSetting, setSetting, myStaff, canSeeJob, ensureToken, systemNote, CO
 import { handleBusiness, expiring } from "./business.js";
 import { handlePhone } from "./phone.js";
 import { handleInspections, INSPECTION_SCHEMA, COUNTY_EMAILS } from "./atuform.js";
+import { handleTruck, TRUCK_SCHEMA } from "./truck.js";
 
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS svc_systems (
@@ -72,7 +73,7 @@ export const SCHEMA = [
     token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, email TEXT NOT NULL, ip TEXT, expires_at INTEGER NOT NULL, at INTEGER NOT NULL)`,
 ];
 let ready = null;
-export const ensureService = (env) => (ready ||= env.CRM_DB.batch([...SCHEMA, ...INSPECTION_SCHEMA].map((s) => env.CRM_DB.prepare(s))).then(() => env.CRM_DB.prepare("ALTER TABLE svc_inspections ADD COLUMN county_to TEXT").run().catch((e) => { if (!/duplicate column/i.test(String(e))) throw e; })).catch((e) => { ready = null; throw e; }));
+export const ensureService = (env) => (ready ||= env.CRM_DB.batch([...SCHEMA, ...INSPECTION_SCHEMA, ...TRUCK_SCHEMA].map((s) => env.CRM_DB.prepare(s))).then(() => env.CRM_DB.prepare("ALTER TABLE svc_inspections ADD COLUMN county_to TEXT").run().catch((e) => { if (!/duplicate column/i.test(String(e))) throw e; })).catch((e) => { ready = null; throw e; }));
 
 export class Stop extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
 export const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
@@ -86,7 +87,7 @@ export const isJea = (n) => /\b(jea|buckman)\b/i.test(n || "");
 const dateIn = (v, label, need) => { const s = clean(v, 10); if (!s) { if (need) throw new Stop(`Enter ${label}.`); return null; } if (!okDate(s)) throw new Stop(`Check ${label}.`); return s; };
 
 export const DEFAULT_CFG = { sending: false, customer_login: false, phone_on: false, phone_transfer: "", interval: 36, lead_days: 30, truck_gallons: 2500, stop_gallons: 1000,
-  sand_load: 160, dump_fee_1000: null, dump_fee_jea: null, me_permit: "", county_emails: {}, close_target: null, digest: true, est_days: [3, 10, 30] };
+  sand_load: 160, dump_fee_1000: null, dump_fee_jea: null, me_permit: "", county_emails: {}, close_target: null, digest: true, trucks: [], pump_minutes: 45, dump_minutes: 30, drive_pad: 20, day_start: "08:00", day_end: "17:00", dump_open: "", dump_close: "", dump_closed: [], est_days: [3, 10, 30] };
 export async function cfgOf(env) { try { return { ...DEFAULT_CFG, ...JSON.parse((await getSetting(env, "service_cfg")) || "{}") }; } catch { return { ...DEFAULT_CFG }; } }
 
 // One key per property: "5101 Fremont Street, Jacksonville, FL 32210" and "5101 fremont st jacksonville fl" are the same place.
@@ -398,35 +399,6 @@ async function haulReport(env, url) {
     rows: r.map((h) => [h.collected_on, h.address, h.place === "business" ? `Business: ${h.business_type}` : "Residence", h.waste, h.gallons, h.facility || "NOT DUMPED YET", h.facility_address, h.discharged_at, h.ack_name, h.ticket_no, h.truck, h.driver]) }] });
 }
 
-/* ================================================================== pump routes */
-
-export function bestOrder(shop, stops) {
-  const rad = Math.PI / 180, d = (a, b) => { const x = Math.sin((b.lat - a.lat) * rad / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin((b.lng - a.lng) * rad / 2) ** 2; return 7917.5 * Math.asin(Math.sqrt(x)); };
-  const len = (r) => { let t = 0, p = shop || r[0]; for (const s of r) { t += d(p, s); p = s; } return shop ? t + d(p, shop) : t; };
-  let left = [...stops], at = shop || left[0], r = [];
-  while (left.length) { left.sort((a, b) => d(at, a) - d(at, b)); at = left.shift(); r.push(at); }
-  for (let better = true, n = 0; better && n < 60; n++) { better = false; for (let i = 0; i < r.length - 1; i++) for (let j = i + 1; j < r.length; j++) { const t = [...r.slice(0, i), ...r.slice(i, j + 1).reverse(), ...r.slice(j + 1)]; if (len(t) < len(r) - 1e-6) { r = t; better = true; } } }
-  return { order: r, miles: Math.round(len(r) * 10) / 10, before: Math.round(len(stops) * 10) / 10 };
-}
-async function routePlan(env, C, url) {
-  const day = url.searchParams.get("day") || nyToday(); if (!okDate(day)) throw new Stop("Pick a day.");
-  const rows = await all(env, `SELECT v.id, v.start_at, v.end_at, v.staff_id, t.name AS staff, j.id AS job_id, j.job_no, j.site_address, j.lat, j.lng, c.name AS customer FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_staff t ON t.id = v.staff_id LEFT JOIN crm_customers c ON c.id = j.customer_id LEFT JOIN crm_categories k ON k.id = j.category_id
-    WHERE v.active = 1 AND j.active = 1 AND v.start_at >= ? AND v.start_at < ? AND (v.kind = 'pump' OR k.name LIKE 'Pump%') ORDER BY v.start_at`, day, addDays(day, 1));
-  const tank = new Map((await all(env, "SELECT addr_key, tank_gallons, dosing_gallons, lid_note, access_note FROM svc_systems WHERE active = 1")).map((s) => [s.addr_key, s]));
-  let shop = null; try { const p = JSON.parse((await getSetting(env, "shop_point")) || "null"); if (p) shop = { lat: p.lat, lng: p.lng }; } catch {}
-  const by = {}; for (const r of rows) { const g = (by[r.staff_id || 0] ||= { staff: r.staff || "Not assigned", stops: [], nomap: [] }); if (g.stops.concat(g.nomap).some((s) => s.job_id === r.job_id)) continue; const s = tank.get(addrKey(r.site_address)) || {};
-    const x = { ...r, gallons: (s.tank_gallons || 0) + (s.dosing_gallons || 0) || C.cfg.stop_gallons, known: !!s.tank_gallons, lid_note: s.lid_note, access_note: s.access_note }; (r.lat && r.lng ? g.stops : g.nomap).push(x); }
-  const routes = Object.values(by).map((g) => {
-    if (!g.stops.length) return { staff: g.staff, legs: [], nomap: g.nomap };
-    const b = bestOrder(shop, g.stops), legs = []; let on = 0;
-    for (const s of b.order) { if (on && on + s.gallons > C.cfg.truck_gallons) { legs.push({ dump: true, gallons: on }); on = 0; } legs.push(s); on += s.gallons; }
-    if (on) legs.push({ dump: true, gallons: on });
-    const pt = (p) => `${p.lat},${p.lng}`, last = b.order[b.order.length - 1], q = new URLSearchParams({ api: 1, travelmode: "driving", origin: pt(shop || b.order[0]), destination: pt(shop || last), waypoints: (shop ? b.order : b.order.slice(1, -1)).slice(0, 9).map(pt).join("|") });
-    return { staff: g.staff, legs, nomap: g.nomap, miles: b.miles, before: b.before, map: `https://www.google.com/maps/dir/?${q}`, map_partial: b.order.length > 9 };
-  });
-  return { day, truck_gallons: C.cfg.truck_gallons, routes };
-}
-
 /* ================================================================== home, settings, router, cron */
 
 async function home(env, C) {
@@ -442,8 +414,12 @@ async function saveCfg(env, C, b) {
   if (C.user.role !== "admin") throw new Stop("Only an admin can change these.", 403);
   const c = { ...C.cfg };
   for (const k of ["sending", "customer_login", "phone_on", "digest"]) if (k in b) c[k] = b[k] === true;
-  for (const [k, lo, hi, l] of [["interval", 1, 120, "Months between pump-outs"], ["lead_days", 1, 180, "Days ahead"], ["truck_gallons", 100, 20000, "Truck size"], ["stop_gallons", 50, 20000, "Usual gallons per stop"], ["sand_load", 0, 5000, "Sand cost"], ["dump_fee_1000", 0, 5000, "Dump fee"], ["dump_fee_jea", 0, 5000, "JEA fee per dump"]])
+  for (const [k, lo, hi, l] of [["interval", 1, 120, "Months between pump-outs"], ["lead_days", 1, 180, "Days ahead"], ["truck_gallons", 100, 20000, "Truck size"], ["stop_gallons", 50, 20000, "Usual gallons per stop"], ["sand_load", 0, 5000, "Sand cost"], ["pump_minutes", 5, 480, "Minutes at a pump-out"], ["dump_minutes", 5, 480, "Minutes at the dump station"], ["drive_pad", 0, 200, "Extra drive time"], ["dump_fee_1000", 0, 5000, "Dump fee"], ["dump_fee_jea", 0, 5000, "JEA fee per dump"]])
     if (k in b) { const v = numOrNull(b[k]); if (v === null ? !k.startsWith("dump_fee") : v < lo || v > hi) throw new Stop(`${l} has to be from ${lo} to ${hi}.`); c[k] = v; }
+  for (const [k, l, blank] of [["day_start", "Start of the day"], ["day_end", "End of the day"], ["dump_open", "Dump station opens", true], ["dump_close", "Dump station closes", true]]) if (k in b) { const v = clean(b[k], 5); if (!(blank && !v) && !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new Stop(`${l}: enter a time.`); c[k] = v; }
+  if (c.day_start >= c.day_end) throw new Stop("The day has to end after it starts."); if (c.dump_open && c.dump_close && c.dump_open >= c.dump_close) throw new Stop("The dump station has to close after it opens.");
+  if ("dump_closed" in b) c.dump_closed = [...new Set(String(b.dump_closed).split(/[\n,;]+/).map((x) => x.trim()).filter(Boolean).slice(0, 80).map((x) => { const m = x.match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/), d = m ? `${m[3]}-${m[1].padStart(2, "0")}-${m[2].padStart(2, "0")}` : x; if (!okDate(d)) throw new Stop(`Write each closed day like 1/1/2027 (check "${x.slice(0, 20)}").`); return d; }))].sort();
+  if ("trucks" in b) { c.trucks = String(b.trucks).split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 10).map((x) => { const m = x.match(/^(.{1,30}?)\s*[:,]\s*([\d,]+)$/), g = m && +m[2].replace(/,/g, ""); if (!m || g < 100 || g > 20000) throw new Stop(`Write each truck like 2601: 2500 (check "${x.slice(0, 30)}").`); return { name: clean(m[1], 30), gallons: g }; }); }
   if ("phone_transfer" in b) c.phone_transfer = clean(b.phone_transfer, 30);
   if ("county_emails" in b) { const o = {}; for (const line of String(b.county_emails).split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 67)) { const m = line.match(/^([A-Za-z. ]{2,40}?)\s*[:,-]\s*(\S+@\S+)$/); if (!m || !validEmail(m[2])) throw new Stop(`Write each county like this: Putnam: name@flhealth.gov (check "${line.slice(0, 40)}")`); o[clean(m[1].replace(/\bcounty\b/i, ""), 40)] = m[2]; } c.county_emails = o; }
   if ("me_permit" in b) c.me_permit = clean(b.me_permit, 60);
@@ -475,10 +451,11 @@ export async function handleService(request, env, ctx) {
     if (path.startsWith("/public/options/")) return handleBusiness(request, env, null, path, method, url, ctx);
     const user = await currentUser(request, env); if (!user) return bad("Please log in.", 401);
     await ensureStaff(env);
-    if (!(await accessOf(env, user)).apps.service) return bad("Your login doesn't have the Service app. Ask the office.", 403);
+    const access = await accessOf(env, user);
+    if (!access.apps.service) return bad("Your login doesn't have the Service app. Ask the office.", 403);
     const a = await env.DB.prepare("SELECT access FROM users WHERE id = ?").bind(user.id).first();
     user.perms = permsFor(user.role, a && a.access);
-    const C = { user, perms: user.perms, cfg: await cfgOf(env) }, need = (...k) => { if (!k.every((x) => C.perms[x])) throw new Stop("You don't have permission for that. Ask the office.", 403); };
+    const C = { user, perms: user.perms, apps: access.apps, cfg: await cfgOf(env) }, need = (...k) => { if (!k.every((x) => C.perms[x])) throw new Stop("You don't have permission for that. Ask the office.", 403); };
     const body = () => readJson(request);
     if (path === "/home" && method === "GET") return json(await home(env, C));
     if (path === "/settings" && method === "PUT") return json(await saveCfg(env, C, await body()));
@@ -514,7 +491,7 @@ export async function handleService(request, env, ctx) {
     if (path === "/hauls/report" && method === "GET") { need("schedule"); return await haulReport(env, url); }
     if ((m = path.match(/^\/hauls\/(\d+)\/void$/)) && method === "POST") { need("schedule"); const why = clean((await body()).reason, 200); if (!why) throw new Stop("Say why."); const r = await run(env, "UPDATE svc_hauls SET voided = ? WHERE id = ? AND load_id IS NULL", `${why} (${user.name}, ${nyToday()})`, +m[1]); if (!r.meta.changes) throw new Stop("It's already in a dumped load, so it has to stay in the log.", 409); return json({ ok: true }); }
     if (path === "/loads" && method === "POST") return json(await addLoad(env, C, await body()));
-    if (path === "/route" && method === "GET") { need("schedule", "jobs_all"); return json(await routePlan(env, C, url)); }
+    if (["/truck", "/plan", "/fit"].includes(path) && method === "GET") return json(await handleTruck(env, C, path, url, need));
     return await handleBusiness(request, env, C, path, method, url, ctx, need);
   } catch (e) {
     if (e instanceof Stop) return bad(e.message, e.code);
