@@ -362,6 +362,7 @@ Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien,
 - **Nothing is filed automatically.** Recording is done in Simplifile and court filing at myflcourtaccess.com, by a person.
 
 ## Tanks & service app (/service)
+- **Which truck uses what:** the dump truck (sand pits) uses Truck receipts (/driver). The pump truck uses Tanks & service (/service): run, pick-ups, dumps, cancelling a pump-out.
 - **Pump truck gauge and schedule** (worker/truck.js, service/gauge.js): how full the truck is, from pick-ups logged and not dumped (no sensor). Shown in Tanks & service, the CRM dispatch board and the portal, and refreshed every 15 seconds. Pump schedule times each day with OSRM drive times (no live traffic, a percentage is added in Settings), dump trips and closed days. "Fit in a pump-out" finds openings. JEA's closed days are typed into Settings from their emails.
 - Tank records, reminder drafts, ATU contracts, hauling log, pump routes, job profit, estimate options, renewals, scoreboard. Tables `svc_*` in septic-crm are created on first use (copy: crm-db/030-service.sql).
 - Customers are never messaged automatically. Reminder emails need the switch in Service → Settings AND a person pressing Send.

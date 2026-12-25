@@ -1,4 +1,4 @@
-/* Septic Specialists — driver portal: sand pit receipts (dump station receipts coming). */
+/* Septic Specialists — dump truck: sand pit receipts. The pump truck uses Tanks & service. */
 (() => {
   "use strict";
   const $app = document.getElementById("app");
@@ -27,9 +27,9 @@
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Truck receipts</small></div><div class="spacer"></div>
         ${me.role !== "driver" ? `<a class="portalbtn" href="/portal/" aria-label="Portal: all apps"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg><span>Portal</span></a>` : `<button class="btn ghost small" id="lo">Log out</button>`}</header>
       <div class="dv"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc((me.name || "").split(" ")[0])}</h1><p class="lead">Pick the receipt, the job and the pit. A copy goes to the job card and to the pit.</p>
+        <p class="mini" style="margin:-8px 0 14px">This is for the dump truck. On the pump truck? <a href="/service/#/hauling" style="font-weight:700">Open the hauling log</a></p>
         <div class="rc-big">
           <button type="button" class="rc-tile" data-k="pit"><span class="ic">⛰️</span><span><b>Sand pit receipt</b><small>Dump truck · one customer per receipt</small></span></button>
-          <button type="button" class="rc-tile" data-k="dump" disabled><span class="ic">🚛</span><span><b>Dump station receipt</b><small>Pump truck · several jobs per receipt · coming soon</small></span></button>
         </div>
         <div id="board"></div>
         ${!office && window.WorkStats ? `<h2>My progress</h2><div id="prog"></div>` : ""}

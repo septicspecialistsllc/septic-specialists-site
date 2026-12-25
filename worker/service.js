@@ -15,7 +15,7 @@
 import { currentUser, json, bad, clean, nn, readJson, sameOrigin, randomToken, sendMail, validEmail, esc } from "./permits.js";
 import { accessOf, nyToday, addDays, addMonths, ensureSchema as ensureStaff } from "./staff.js";
 import { permsFor } from "./perms.js";
-import { getSetting, setSetting, myStaff, canSeeJob, ensureToken, systemNote, COMPANY } from "./crm.js";
+import { getSetting, setSetting, myStaff, canSeeJob, ensureToken, systemNote, cancelPumpout, COMPANY } from "./crm.js";
 import { handleBusiness, expiring } from "./business.js";
 import { handlePhone } from "./phone.js";
 import { handleInspections, INSPECTION_SCHEMA, COUNTY_EMAILS } from "./atuform.js";
@@ -491,6 +491,10 @@ export async function handleService(request, env, ctx) {
     if (path === "/hauls/report" && method === "GET") { need("schedule"); return await haulReport(env, url); }
     if ((m = path.match(/^\/hauls\/(\d+)\/void$/)) && method === "POST") { need("schedule"); const why = clean((await body()).reason, 200); if (!why) throw new Stop("Say why."); const r = await run(env, "UPDATE svc_hauls SET voided = ? WHERE id = ? AND load_id IS NULL", `${why} (${user.name}, ${nyToday()})`, +m[1]); if (!r.meta.changes) throw new Stop("It's already in a dumped load, so it has to stay in the log.", 409); return json({ ok: true }); }
     if (path === "/loads" && method === "POST") return json(await addLoad(env, C, await body()));
+    if (path === "/pumpouts/cancel" && method === "POST") {
+      const id = intOrNull((await request.clone().json().catch(() => ({}))).job_id); if (!id || !(C.perms.schedule || (await canSeeJob(env, user, id)))) throw new Stop("That job isn't on your schedule.", 403);
+      return cancelPumpout(request, env, user);
+    }
     if (["/truck", "/plan", "/fit"].includes(path) && method === "GET") return json(await handleTruck(env, C, path, url, need));
     return await handleBusiness(request, env, C, path, method, url, ctx, need);
   } catch (e) {

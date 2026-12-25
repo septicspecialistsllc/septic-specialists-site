@@ -1,4 +1,4 @@
-/* Septic Specialists — truck receipts (sand pit now; dump station / pump-out later).
+/* Septic Specialists — dump truck receipts from the sand pits. The pump truck (pick-ups and dump station) is in Tanks & service.
    Shared by the driver portal (/driver/) and the CRM job card. Phone first: pick job → pick pit → loads → Send.
    The filled receipt PDF goes to the job card and is emailed to the pit. */
 (() => {
@@ -59,14 +59,8 @@
   let setupCache = null;
   const setup = async (fresh) => (setupCache && !fresh ? setupCache : (setupCache = await api("/driver/setup")));
 
-  /* ---------- choose the kind of receipt ---------- */
-  function choose({ job, onDone } = {}) {
-    const s = sheet("Truck receipt", `<div class="rc-big">
-      <button type="button" class="rc-tile" data-k="pit"><span class="ic">⛰️</span><span><b>Sand pit receipt</b><small>Dump truck loads from a sand pit · one customer per receipt</small></span></button>
-      <button type="button" class="rc-tile" data-k="dump" disabled><span class="ic">🚛</span><span><b>Dump station receipt</b><small>Pump truck at the dump station · coming soon</small></span></button>
-      <button type="button" class="rc-tile" data-k="pump" disabled><span class="ic">🧰</span><span><b>Pump-out</b><small>Coming soon</small></span></button></div>`);
-    s.el.querySelector('[data-k="pit"]').addEventListener("click", () => { s.close(); job ? pit({ job, onDone }) : pickJob({ onPick: (j) => pit({ job: j, onDone }) }); });
-  }
+  /* ---------- start a receipt: from a job, or pick the job first ---------- */
+  function choose({ job, onDone } = {}) { job ? pit({ job, onDone }) : pickJob({ onPick: (j) => pit({ job: j, onDone }) }); }
 
   /* ---------- pick a job (today's and upcoming first, or search) ---------- */
   function pickJob({ onPick, title = "Which job?" }) {
@@ -227,7 +221,7 @@
     } catch (e) { el.innerHTML = `<div class="err">${esc(e.message)}</div>`; }
   }
 
-  /* ---------- truck board: scheduled pit runs & pump-outs, and what's done ---------- */
+  /* ---------- dump truck board: scheduled pit runs, and receipts this week ---------- */
   const when = (v) => { if (!v) return "Not booked yet"; const d = new Date(String(v).replace(" ", "T")); return isNaN(d) ? v : d.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" }) + (/\d{2}:\d{2}/.test(v) && !/00:00:00$/.test(v) ? " " + d.toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }) : ""); };
   async function board(el, { only, onDone, jobHref } = {}) {
     el.innerHTML = `<div class="mini">Loading…</div>`;
@@ -237,11 +231,8 @@
     el.innerHTML = sec("pits", "Scheduled pit runs", b.pit_runs, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small>
           <small><b>${esc(j.delivered)} of ${esc(j.needed)} loads</b> · ${esc(j.remaining)} to go${j.material ? " · " + esc(j.material) : ""}</small></div>
           <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button><button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs scheduled. Jobs show here once a visit is booked.")
-      + sec("pumps", "Scheduled pump-outs", b.pumpouts, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small></div>
-          <button type="button" class="btn small ghost" data-cp="${j.id}">Cancel</button></div>`, "No pump-outs booked.")
       + sec("pitdone", "Pit receipts this week", b.pit_done, (r) => `<div class="rc-row"><div><b>${esc(r.receipt_no)}</b> · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}<small>${esc(mdY(r.receipt_date))} · ${esc(r.customer || "")} · ${esc(r.job_site || "")} · ${esc(r.supplier_name || "")} · truck ${esc(r.truck || "")}</small></div>
-          <span class="rc-acts">${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}${b.office ? `<button type="button" class="btn small ghost" data-void="${r.id}">Void</button>` : ""}</span></div>`, "None yet this week.")
-      + sec("pumpdone", "Pump-outs done this week", b.pump_done, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · completed ${esc(mdY(j.completion_date))}</small></div></div>`, "None yet this week.");
+          <span class="rc-acts">${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}${b.office ? `<button type="button" class="btn small ghost" data-void="${r.id}">Void</button>` : ""}</span></div>`, "None yet this week.");
     el.querySelectorAll("[data-pit]").forEach((btn) => btn.addEventListener("click", () => {
       const j = b.pit_runs.find((x) => x.id === +btn.dataset.pit);
       pit({ job: { id: j.id, job_no: j.job_no, customer: j.customer, site_address: j.site_address }, onDone: () => { board(el, { only, onDone, jobHref }); onDone && onDone(); } });
@@ -249,9 +240,6 @@
     const again = () => { board(el, { only, onDone, jobHref }); onDone && onDone(); };
     el.querySelectorAll("[data-cl]").forEach((btn) => btn.addEventListener("click", () => {
       const j = b.pit_runs.find((x) => x.id === +btn.dataset.cl); cancelLoads(j, again);
-    }));
-    el.querySelectorAll("[data-cp]").forEach((btn) => btn.addEventListener("click", () => {
-      const j = b.pumpouts.find((x) => x.id === +btn.dataset.cp); cancelPumpout(j, again);
     }));
     el.querySelectorAll("[data-void]").forEach((btn) => btn.addEventListener("click", () => voidReceipt(b.pit_done.find((x) => x.id === +btn.dataset.void), again)));
     if (location.hash && el.querySelector(location.hash)) el.querySelector(location.hash).scrollIntoView({ block: "start" });
@@ -271,17 +259,6 @@
     s.el.querySelector("[data-go]").addEventListener("click", async () => {
       s.err("");
       try { const r = await api("/driver/cancel-loads", { method: "POST", body: { job_id: j.id, loads: n.value, reason: s.el.querySelector("[data-why]").value } }); s.close(); done && done(r); }
-      catch (e) { s.err(e.message); }
-    });
-  }
-  function cancelPumpout(j, done) {
-    const s = sheet(`Cancel pump-out · #${j.job_no}`, `<div class="rc-head"><div><b>#${esc(j.job_no)} · ${esc(j.customer || "")}</b><small>${esc(street(j.site_address))} · booked ${esc(when(j.next_visit))}</small></div></div>
-      <p class="mini">Takes this booking off the schedule (and ServiceM8). The job stays open so it can be booked again.</p>
-      <label class="f">Why?</label><input class="i" data-why placeholder="e.g. customer cancelled, no access, rescheduling">
-      <button type="button" class="btn primary rc-send" data-go style="margin-top:14px">Cancel pump-out</button>`);
-    s.el.querySelector("[data-go]").addEventListener("click", async () => {
-      s.err("");
-      try { await api("/driver/cancel-pumpout", { method: "POST", body: { job_id: j.id, visit_id: j.visit_id, reason: s.el.querySelector("[data-why]").value } }); s.close(); done && done(); }
       catch (e) { s.err(e.message); }
     });
   }

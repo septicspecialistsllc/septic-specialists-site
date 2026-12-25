@@ -187,7 +187,6 @@ export async function handleCrm(request, env, ctx) {
     if (path === "/driver/jobs" && method === "GET") return driverJobs(env, url);
     if (path === "/driver/board" && method === "GET") return driverBoard(env, user);
     if (path === "/driver/cancel-loads" && method === "POST") return cancelLoads(request, env, user);
-    if (path === "/driver/cancel-pumpout" && method === "POST") return cancelPumpout(request, env, user);
     const vm = path.match(/^\/receipts\/(\d+)\/void$/);
     if (vm && method === "POST") return voidReceipt(request, env, user, +vm[1]);
     const sandm = path.match(/^\/jobs\/(\d+)\/sand$/);
@@ -491,7 +490,7 @@ async function hub(env, user) {
       };
     });
   }
-  if (out.apps.driver) out.trucks = await safe(async () => { const b = await boardData(env); return { pit_runs: b.pit_runs.length, pumpouts: b.pumpouts.length, pit_done: b.pit_done.length, pump_done: b.pump_done.length }; });
+  if (out.apps.driver) out.trucks = await safe(async () => { const b = await boardData(env); return { pit_runs: b.pit_runs.length, pit_done: b.pit_done.length }; });
   await hubStaff(env, user, out);
   await hubFleet(env, user, out);
   await hubParalegal(env, user, out);
@@ -4044,7 +4043,7 @@ export async function boardData(env) {
       AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 100`).bind(weekAgo + " 00:00:00").all()).results;
   return { pit_runs, pumpouts, pit_done, pump_done };
 }
-async function driverBoard(env, user) { return json({ ...(await boardData(env)), office: isOffice(user) }); }
+async function driverBoard(env, user) { const { pit_runs, pit_done } = await boardData(env); return json({ pit_runs, pit_done, office: isOffice(user) }); }
 
 // A job note, copied to ServiceM8 while it's still in use.
 async function jobNote(env, user, jobId, text) {
@@ -4072,7 +4071,7 @@ async function cancelLoads(request, env, user) {
   return json({ ok: true, cancelled: cut, needed });
 }
 // Cancel a scheduled pump-out: takes the next booking off the schedule (and off ServiceM8).
-async function cancelPumpout(request, env, user) {
+export async function cancelPumpout(request, env, user) {
   const b = await readJson(request) || {};
   const jobId = intOrNull(b.job_id), reason = clean(b.reason, 300);
   if (!reason) return bad("Say why the pump-out is cancelled.");

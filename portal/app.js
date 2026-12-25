@@ -91,8 +91,8 @@
       ${office ? stats(stat(v.low, "Low stock", "bad"), stat(v.open_lists, "Open job lists"), stat(v.items, "Items")) : stats(stat(v.open_lists, "Open job lists"))}
       <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
     const tk = d.trucks || {};
-    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">Pit runs, pump-outs and receipts · sent to the job and the pit</div></div></a>
-      ${d.trucks ? stats(lstat(tk.pit_runs, "Pit runs scheduled", "/driver/#pits"), lstat(tk.pumpouts, "Pump-outs scheduled", "/driver/#pumps")) + stats(lstat(tk.pit_done, "Pit receipts this week", "/driver/#pitdone"), lstat(tk.pump_done, "Pump-outs done this week", "/driver/#pumpdone")) : ""}
+    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">For the dump truck. Pit runs and receipts, sent to the job and the pit</div></div></a>
+      ${d.trucks ? stats(lstat(tk.pit_runs, "Pit runs scheduled", "/driver/#pits"), lstat(tk.pit_done, "Pit receipts this week", "/driver/#pitdone")) : ""}
       <a class="open" href="/driver/">Open receipts <span>›</span></a></div>`);
     if (d.apps.fleet) {
       const f = d.fleet || {};
@@ -103,7 +103,7 @@
     }
     if (d.apps.service) {
       const k = d.service || {}, all = P("jobs_all");
-      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.service}</div><div><h2>Tanks & service</h2><div class="d">${all ? "Tank records, reminders, ATU contracts, hauling log, pump schedule and job profit" : "Where the lid is, and the hauling log"}</div></div></a>
+      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.service}</div><div><h2>Tanks & service</h2><div class="d">${all ? "Tank records, reminders, ATU contracts, hauling log, pump schedule and job profit" : "For the pump truck. Your run, pick-ups, dumps and where the lid is"}</div></div></a>
       <div class="quick"><a href="/service/#/tanks">Find a tank</a><a href="/service/#/hauling">Hauling log</a>${P("schedule") ? `<a href="/service/#/route">Pump schedule</a>` : ""}</div>
       <div data-tgauge style="padding:0 14px"></div>
       ${stats(all ? lstat(k.drafts, "Reminders", "/service/#/reminders") : "", all ? lstat(k.visits, "ATU visits due", "/service/#/atu") : "", lstat(k.undumped, "Not dumped", "/service/#/hauling"))}

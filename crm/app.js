@@ -4163,7 +4163,7 @@ function send(body) {
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>` : ""}
         ${S.me.role !== "driver" ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>` : ""}
-        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Pit runs, pump-outs and receipts</small></span>›</a>` : ""}
+        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Dump truck: pit runs and receipts</small></span>›</a><a class="row" href="/service/#/hauling"><span>Hauling log<br><small>Pump truck: pick-ups and dumps</small></span>›</a>` : ""}
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
       </div>`);
     { const cr = $app.querySelector("[data-crewrates]"); if (cr) cr.addEventListener("click", crewRatesSheet); }
