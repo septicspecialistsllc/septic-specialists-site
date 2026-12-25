@@ -60,7 +60,7 @@
       try { await go(v, f); close(); } catch (x) { err.innerHTML = `<div class="err">${esc(x.message)}</div>`; b.disabled = false; } });
     document.body.appendChild(el); document.body.style.overflow = "hidden"; return { f, close };
   }
-  const tabs = () => { const all = ME.perms.jobs_all; return PUMP ? [["#/", "hauling", "Truck"], ["#/route", "route", "Schedule"], ["#/tanks", "tanks", "Tanks"], ["#/board", "board", "Score"], all && ["#/more", "more", "More"]].filter(Boolean) : [["#/", "work", "Work"], all && ["#/atu", "atu", "ATU"], all && ["#/inspections", "insp", "Inspections"], ["#/board", "board", "Score"], all && ["#/more", "more", "More"]].filter(Boolean); };
+  const tabs = () => { const all = ME.perms.jobs_all; if (!ME.apps[APP]) return []; return PUMP ? [["#/", "hauling", "Truck"], ["#/route", "route", "Schedule"], ["#/tanks", "tanks", "Tanks"], ["#/board", "board", "Score"], all && ["#/more", "more", "More"]].filter(Boolean) : [["#/", "work", "Work"], all && ["#/atu", "atu", "ATU"], all && ["#/inspections", "insp", "Inspections"], ["#/board", "board", "Score"], all && ["#/more", "more", "More"]].filter(Boolean); };
   const shell = (on, inner) => { $app.innerHTML = `<header class="top"><a class="home" href="/portal/" aria-label="Back to the portal">‹</a><div class="brand">Septic Specialists<small>${NAME}</small></div><div class="spacer"></div><div class="who">${esc(ME.user.name)}</div></header>
     <main class="pl">${inner}</main><nav class="bot" aria-label="Sections">${tabs().map(([h, k, l]) => `<a href="${h}" class="${on === k ? "on" : ""}" ${on === k ? 'aria-current="page"' : ""}>${l}</a>`).join("")}</nav>`; };
   const back = (h, l) => `<a class="back" href="${h}">‹ ${l}</a>`;
@@ -405,6 +405,7 @@
       if (PUMP && /^#\/(atu|inspect|inspections|profit|options|calls|score)/.test(h) && ME.apps.service) { location.replace("/service/" + h); return; }
       if ((m = h.match(/^#\/inspect\/(job\/)?(\d+)$/))) { await showInspect(n, (m[1] ? "job=" : "system=") + m[2]); if (n === seq) scrollTo(0, 0); return; }
       if ((m = h.match(/^#\/fit(?:\/(\d+))?$/))) { await showFit(n, m[1]); if (n === seq) scrollTo(0, 0); return; }
+      if (!ME.apps[APP] && !/^#\/(tank|inspect)\//.test(h)) { location.href = "/portal/"; return; }
       if (h === "#/tanks/atu") { TF = "atu"; location.replace("#/tanks"); return; }
       if ((m = h.match(/^#\/tank\/(\d+)$/))) return await showTank(n, m[1]); if ((m = h.match(/^#\/profit\/(\d+)$/))) return await showProfitJob(n, m[1]);
       const R = { "#/tanks": showTanks, "#/reminders": showReminders, "#/atu": showAtu, "#/hauling": showHauling, "#/route": showRoute, "#/profit": showProfit, "#/options": showOptions, "#/renewals": showRenewals, "#/score": showScore, "#/calls": showCalls, "#/settings": showSettings, "#/more": showMore, "#/inspections": showInspections, "#/board": showBoard, "#/work": showWork };

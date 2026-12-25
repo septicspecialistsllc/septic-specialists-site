@@ -247,6 +247,8 @@ export async function makeDrafts(env, origin) {
   const steps = [...cfg.est_days].sort((a, b) => a - b);
   for (const j of await all(env, `SELECT j.id AS job_id, j.job_no, j.site_address, j.quote_date, j.total, j.doc_token, ${who} FROM crm_jobs j JOIN crm_customers c ON c.id = j.customer_id AND c.active = 1
       WHERE j.active = 1 AND j.status = 'Quote' AND j.quote_sent = 1 AND j.approved_at IS NULL AND ifnull(j.total, 0) > 0 AND j.quote_date >= ? AND j.quote_date <= ?
+      /* The CSR agent already has a message to them waiting, or sent one this week: one follow-up per customer. */
+      AND NOT EXISTS (SELECT 1 FROM crm_agent_actions a WHERE a.sends = 1 AND (a.job_id = j.id OR a.customer_id = j.customer_id) AND (a.status IN ('pending', 'working') OR (a.status = 'done' AND a.decided_at >= datetime('now', '-7 days'))))
       AND NOT EXISTS (SELECT 1 FROM crm_jobs w WHERE w.customer_id = j.customer_id AND w.active = 1 AND w.status IN ('Work Order', 'Completed') AND w.site_address = j.site_address AND w.id > j.id)`, addDays(today, -90), addDays(today, -steps[0]))) {
     const qd = j.quote_date.slice(0, 10), step = steps.filter((n) => addDays(qd, n) <= today).pop(); if (step === undefined) continue;
     const link = `${origin}/api/crm/public/doc/${await ensureToken(env, { id: j.job_id, doc_token: j.doc_token })}?type=quote`;
@@ -455,14 +457,14 @@ export async function handleService(request, env, ctx) {
     const user = await currentUser(request, env); if (!user) return bad("Please log in.", 401);
     await ensureStaff(env);
     const access = await accessOf(env, user);
-    if (!access.apps.service && !access.apps.pump && path !== "/truck" && path !== "/plan") return bad("Your login doesn't have this app. Ask the office.", 403);
+    if (!access.apps.service && !access.apps.pump && !(access.apps.crm && /^\/(home$|inspections|systems)/.test(path)) && path !== "/truck" && path !== "/plan") return bad("Your login doesn't have this app. Ask the office.", 403);
     const a = await env.DB.prepare("SELECT access FROM users WHERE id = ?").bind(user.id).first();
     user.perms = permsFor(user.role, a && a.access);
     const C = { user, perms: user.perms, apps: access.apps, cfg: await cfgOf(env) }, need = (...k) => { if (!k.every((x) => C.perms[x])) throw new Stop("You don't have permission for that. Ask the office.", 403); };
     const body = () => readJson(request); await ensureWork(env);
     // Two apps, two crews: the pump truck's pages and the service techs' pages. Dispatch can see the truck without the app.
     if (/^\/(fit|hauls|loads|pumpouts)(\/|$)/.test(path) || ((path === "/truck" || path === "/plan") && !C.perms.schedule)) { if (!access.apps.pump) throw new Stop("Your login doesn't have the Pump truck app. Ask the office.", 403); }
-    if (/^\/(atu|contracts|inspections)(\/|$)/.test(path) && !access.apps.service) throw new Stop("Your login doesn't have the Service app. Ask the office.", 403);
+    if (/^\/(atu|contracts|inspections)(\/|$)/.test(path) && !access.apps.service && !(access.apps.crm && /^\/inspections\//.test(path))) throw new Stop("Your login doesn't have the Service app. Ask the office.", 403);
     if (path === "/home" && method === "GET") return json(await home(env, C));
     if (path === "/settings" && method === "PUT") return json(await saveCfg(env, C, await body()));
     if (path === "/seed" && method === "POST") { need("jobs_edit", "jobs_all"); const s = await seed(env); return json({ ...s, ...(await makeDrafts(env, url.origin)) }); }

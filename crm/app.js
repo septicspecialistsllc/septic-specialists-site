@@ -441,7 +441,7 @@
         ${sd.remaining > 0 && !d.visits.some((v) => String(v.start_at || "").slice(0, 10) >= new Date().toLocaleDateString("en-CA")) ? `<small class="warnline">Not on the dump truck board until a visit is booked.</small>` : ""}</div>
         ${d.can_edit ? `<button class="btn small ghost" data-sandset>Loads needed</button>` : ""}</div>`
       : d.can_edit ? `<div class="sandbox"><div><small>No sand or fill on the estimate.</small></div><button class="btn small ghost" data-sandset>Loads needed</button></div>` : "";
-    const rcptCard = `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;
+    const rcptCard = !(S.meta.apps && S.meta.apps.driver) ? "" : `<div class="card linkcard"><h3>Truck receipts<button class="btn small primary act" data-rcpt>${I.plus} New receipt</button></h3>${sandBox}<div data-rcptlist><div class="mini">Loading…</div></div></div>`;
     const nowS = new Date(Date.now() - 4 * 3600e3).toISOString().slice(0, 16).replace("T", " ");
     const vSorted = [...d.visits.filter((v) => v.end_at >= nowS).sort((a, b) => a.start_at.localeCompare(b.start_at)), ...d.visits.filter((v) => v.end_at < nowS).sort((a, b) => b.start_at.localeCompare(a.start_at))];
     const visitsHtml = d.visits.length ? vSorted.map((v) => `<div class="visit"><i class="catdot" style="background:${esc(staffColor(v.staff_id))};width:12px;height:12px"></i>
@@ -587,7 +587,7 @@
       });
     }));
     const mo = $app.querySelector("[data-mat-open]"); if (mo) mo.addEventListener("click", () => materialsPopup(j, d, reload));
-    if (window.Receipts) {
+    if (window.Receipts && $app.querySelector("[data-rcptlist]")) {
       const rl = $app.querySelector("[data-rcptlist]");
       const ss = $app.querySelector("[data-sandset]");
       if (ss) ss.addEventListener("click", () => sheet("Loads of sand / fill needed", `
@@ -3769,7 +3769,7 @@
         <button class="iconbtn" data-nav="-1" aria-label="Previous">${I.left}</button><button class="btn small ghost" data-nav="0">Today</button><button class="iconbtn" data-nav="1" aria-label="Next">${I.right}</button>
         <input class="i" type="date" id="pick" value="${esc(day)}" style="max-width:170px;min-height:40px">
         <div class="seg"><button data-view="agenda" class="${view === "agenda" ? "on" : ""}">List</button><button data-view="day" class="${view === "day" ? "on" : ""}">Day</button><button data-view="week" class="${view === "week" ? "on" : ""}">Week</button><button data-view="map">Map</button></div>
-        <button class="btn primary small" data-book>${I.plus} Book</button></div>
+        <a class="btn small ghost" href="#/sand">Sand planner</a><button class="btn primary small" data-book>${I.plus} Book</button></div>
       <div id="tgauge"></div>
       <div class="dispatch"><div>${view === "week" ? weekGrid : view === "agenda" ? agenda : dayGrid}
         <div class="legend">${[["Work Order", "Work order"], ["Quote", "Estimate"], ["Completed", "Completed"]].map(([k, l]) => `<span><i style="background:${SC[k]}"></i>${l}</span>`).join("")}<span class="mini">Stripe = who's going</span></div>
@@ -4171,7 +4171,7 @@ function send(body) {
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>` : ""}
         ${S.me.role !== "driver" ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>` : ""}
-        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Dump truck: pit runs and receipts</small></span>›</a><a class="row" href="/pump/"><span>Pump truck<br><small>Pump truck: pick-ups and dumps</small></span>›</a>` : ""}
+        ${!isOffice() && S.meta.apps && S.meta.apps.driver ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Dump truck: pit runs and receipts</small></span>›</a>` : ""}${!isOffice() && S.meta.apps && S.meta.apps.pump ? `<a class="row" href="/pump/"><span>Pump truck<br><small>Pump truck: pick-ups and dumps</small></span>›</a>` : ""}
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
       </div>`);
     { const cr = $app.querySelector("[data-crewrates]"); if (cr) cr.addEventListener("click", crewRatesSheet); }
@@ -4295,6 +4295,7 @@ function send(body) {
       if ((m = p.match(/^\/form\/(\d+)$/)) && can("settings")) return await showFormSetup(+m[1]);
       if (p === "/collections" && can("payments")) return await showCollections();
       if (!isOffice()) { location.hash = "#/"; return; }
+      if (p === "/sand" && can("schedule")) { $app.innerHTML = shell("dispatch", loading(), { wide: true }); return await window.SandPlan.page({ app: $app, shell, toast, sheet }); }
       if (p === "/agents" && can("assistant")) { $app.innerHTML = shell("more", loading()); return await Agents.showList({ app: $app, shell, api, toast }); }
       if ((m = p.match(/^\/agents\/([a-z]+)$/)) && can("assistant")) { $app.innerHTML = shell("more", loading()); return await Agents.showOne(m[1], { app: $app, shell, api, toast, sheet, staff: S.meta.staff.filter((s) => s.active) }); }
       if (p === "/jobs") return await showJobs(params);

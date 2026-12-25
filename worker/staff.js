@@ -32,8 +32,8 @@ const MAX_FILE = 25 * 1024 * 1024;
 const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"];
 const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", pump: "Pump truck", service: "Service", marketing: "Marketing", staff: "Staff" };
 // Marketing: owners (admins) only by default; office staff only when switched on for them in Staff → Access.
-// The pump truck and service are different people: installers and techs get Service, truck drivers get Pump truck. The other one can be switched on.
-const OPT_IN = { staff: ["marketing"], crew: ["pump"], driver: ["service"] };
+// Each person sees only what they use. Installers don't get the service, pump truck or dump truck apps: those are switched on for the people who do that work.
+const OPT_IN = { staff: ["marketing"], crew: ["pump", "service", "driver"], driver: ["service"] };
 const ROLE_APPS = {
   admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"],
   staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"],
@@ -159,14 +159,6 @@ export async function accessOf(env, user) {
 }
 
 // Cache per isolate: is anyone's access narrowed at all? If not, the gate costs nothing.
-let restrictCache = { t: 0, any: true };
-async function anyRestrictions(env) {
-  if (Date.now() - restrictCache.t < 60e3) return restrictCache.any;
-  let any = true;
-  try { any = !!(await env.DB.prepare("SELECT 1 FROM users WHERE access LIKE '%false%' LIMIT 1").first()); } catch { any = false; }
-  restrictCache = { t: Date.now(), any };
-  return any;
-}
 
 // Which app an API path belongs to (null = shared: logins, the portal hub, suggestions, public links).
 export function appForPath(pathname) {
@@ -190,7 +182,6 @@ export async function gate(request, env) {
   if (!app || !env.DB) return null;
   try {
     await ensureSchema(env);
-    if (!(await anyRestrictions(env))) return null;
     const user = await currentUser(request, env);
     if (!user) return null; // the app's own handler answers "please log in"
     const acc = await accessOf(env, user);

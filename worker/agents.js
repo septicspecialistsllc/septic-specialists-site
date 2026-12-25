@@ -475,6 +475,9 @@ async function doRun(env, key, runId, deps) {
       if (p.sends && p.customer_id) {
         const other = await db.prepare("SELECT status FROM crm_agent_actions WHERE sends = 1 AND customer_id = ? AND (status IN ('pending','working') OR (status = 'done' AND decided_at >= datetime('now', '-3 days'))) LIMIT 1").bind(p.customer_id).first();
         if (other) return { skipped: `Another message to this customer is already ${other.status === "done" ? "sent" : "waiting"}.` };
+        // The Service reminders follow up estimates too.
+        const mailed = await db.prepare("SELECT decided_at FROM svc_outbox WHERE customer_id = ? AND status IN ('sent', 'called') AND decided_at >= datetime('now', '-7 days') LIMIT 1").bind(p.customer_id).first().catch(() => null);
+        if (mailed) return { skipped: "Someone already followed up with this customer from Reminders this week." };
       }
       const same = name === "draft_post" ? await db.prepare("SELECT status FROM crm_agent_actions WHERE tool = 'draft_post' AND title = ? AND created_at >= datetime('now','-60 days')").bind(p.title).first() : await db.prepare("SELECT status FROM crm_agent_actions WHERE tool = ? AND ifnull(job_id,0) = ? AND (job_id IS NOT NULL OR ifnull(customer_id,0) = ?) AND (status IN ('pending','working') OR (sends = 1 AND status IN ('done','dismissed') AND created_at >= datetime('now', '-7 days'))) LIMIT 1")
         .bind(name, p.job_id || 0, p.customer_id || 0).first();

@@ -11,6 +11,8 @@
 import { currentUser, json, bad, clean, readJson, sameOrigin } from "./permits.js";
 import { accessOf, nyToday, ensureSchema as ensureStaff } from "./staff.js";
 import { permsFor } from "./perms.js";
+import { handleSand } from "./sandplan.js";
+import { saveStart, startKeys, crewStatus, trackOf } from "./frontpage.js";
 import { myStaff, canSeeJob, systemNote, workTypes, sandStatus, periodRange, userStaffMap } from "./crm.js";
 
 export const TYPES = { pump: "Pump-out", service: "Service", atu: "ATU maintenance", install: "Install", sand: "Dump truck / sand", other: "Other work" };
@@ -27,6 +29,7 @@ export const ensureWork = (env) => (ready ||= (async () => {
     note TEXT, made TEXT NOT NULL DEFAULT 'person', late INTEGER NOT NULL DEFAULT 0, created_by TEXT, created_at TEXT NOT NULL DEFAULT (datetime('now')),
     done_on TEXT, done_by TEXT, done_staff INTEGER, done_note TEXT, UNIQUE (job_id, seq))`, "CREATE INDEX IF NOT EXISTS crm_wo_status ON crm_work_orders(status, type)", "CREATE INDEX IF NOT EXISTS crm_wo_done ON crm_work_orders(done_on)"].map((s) => env.CRM_DB.prepare(s)));
   try { await run(env, "ALTER TABLE crm_visits ADD COLUMN wo_id INTEGER"); } catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
+  try { await run(env, "ALTER TABLE crm_visits ADD COLUMN loads REAL"); } catch (e) { if (!/duplicate column/i.test(String(e))) throw e; }
   await run(env, "CREATE INDEX IF NOT EXISTS crm_visits_wo ON crm_visits(wo_id)");
 })().catch((e) => { ready = null; throw e; }));
 
@@ -171,6 +174,10 @@ export async function handleWork(request, env) {
     if (path === "/board" && method === "GET") { const app = url.searchParams.get("app") === "pump" ? "pump" : "service"; if (!C.apps[app]) throw new Stop("Your login doesn't have that app.", 403); return json(await board(env, C, app)); }
     if (path === "/score" && method === "GET") { const app = url.searchParams.get("app"); if (!C.apps[app]) throw new Stop("Your login doesn't have that app.", 403); return json(await score(env, C, app, url)); }
     if (path === "/ready" && method === "GET") { if (!C.perms.jobs_edit || !C.perms.jobs_all) throw new Stop("Ask the office.", 403); await syncWork(env); return json({ jobs: await readyJobs(env) }); }
+    if (path === "/sand" || path.startsWith("/sand/")) { if (method === "GET") await syncWork(env); const r = await handleSand(env, C, path, method, url, () => readJson(request), Stop); if (r) return json(r); }
+    if (path === "/start" && method === "GET") return json({ keys: await startKeys(env, user), track: trackOf(user.role, C.apps, C.perms, C.me && C.me.job_title) });
+    if (path === "/start" && method === "POST") { if (!(await saveStart(env, user, ((await readJson(request)) || {}).k))) throw new Stop("That step isn't on the list."); return json({ ok: true }); }
+    if (path === "/crew" && method === "GET") { if (!C.perms.team) throw new Stop("Ask the office.", 403); return json(await crewStatus(env)); }
     return bad("Not found.", 404);
   } catch (e) { if (e instanceof Stop) return bad(e.message, e.code); console.log("work error", String(e), e && e.stack); return bad("Something went wrong. Try again.", 500); }
 }

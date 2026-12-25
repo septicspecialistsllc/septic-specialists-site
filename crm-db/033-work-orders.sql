@@ -7,3 +7,4 @@ CREATE INDEX IF NOT EXISTS crm_wo_status ON crm_work_orders(status, type);
 CREATE INDEX IF NOT EXISTS crm_wo_done ON crm_work_orders(done_on);
 ALTER TABLE crm_visits ADD COLUMN wo_id INTEGER;
 CREATE INDEX IF NOT EXISTS crm_visits_wo ON crm_visits(wo_id);
+ALTER TABLE crm_visits ADD COLUMN loads REAL;

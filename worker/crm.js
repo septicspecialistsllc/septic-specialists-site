@@ -29,6 +29,8 @@ import { hubFleet } from "./fleet.js";
 import { hubParalegal } from "./legal.js";
 import { hubMarketing } from "./marketing.js";
 import { hubService } from "./service.js";
+import { hubNow } from "./frontpage.js";
+import { accessOf } from "./staff.js";
 import { syncWork, rekindVisit, closeByType, ensureWork } from "./workorders.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
@@ -395,7 +397,7 @@ async function meta(env, user) {
     invoice_terms: s.invoice_terms || DEFAULT_TERMS.invoice, quote_terms: s.quote_terms || DEFAULT_TERMS.quote, doc_layout: parseLayout(s.doc_layout), sms_notify_email: s.sms_notify_email || COMPANY.email, photo_reminder_min: s.photo_reminder_min == null ? 10 : Number(s.photo_reminder_min),
     agent: { ...DEFAULT_AGENT, ...(s.agent ? JSON.parse(s.agent) : {}) },
     mode: s.mode || "sync", last_sync: s.last_sync || null, imported_at: s.imported_at || null,
-    sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, today: nyNowString().slice(0, 10),
+    sm8_connected: !!env.SERVICEM8_API_KEY, my_staff_id: me ? me.id : null, apps: (await accessOf(env, user)).apps, today: nyNowString().slice(0, 10),
     sms_enabled: twilioOn(env), sms_from: env.TWILIO_FROM || null, perms: user.perms, role: user.role, default_deposit_pct: DEP.pct, crew_rates: can(user, "billing") ? parseRates(s.crew_rates) : null,
     stripe_enabled: stripeOn(env), qbo: can(user, "payments") || can(user, "billing") ? await qboSummary(env) : null,
     unread_texts: isOffice(user) && can(user, "texts") ? await env.CRM_DB.prepare("SELECT COUNT(*) n FROM crm_messages WHERE unread = 1").first().then((r) => r.n).catch(() => 0) : 0,
@@ -497,6 +499,7 @@ async function hub(env, user) {
   await hubParalegal(env, user, out);
   await hubMarketing(env, user, out);
   await hubService(env, user, out);
+  await hubNow(env, user, out);
   return json(out);
 }
 
@@ -1195,7 +1198,7 @@ export async function saveVisit(request, env, user, visitId, jobId) {
   return json({ ok: true, id: old.id, warnings });
 }
 
-async function saveVisitCore(env, user, visitId, jobId, b, { grp } = {}) {
+export async function saveVisitCore(env, user, visitId, jobId, b, { grp } = {}) {
   let old = null;
   if (visitId) {
     old = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(visitId).first();
@@ -1258,7 +1261,7 @@ async function removeVisitRow(env, user, v, warnings) {
   await systemNote(env, v.job_id, user, `Removed booking ${v.start_at.slice(0, 16)}${st ? " (" + st.name + ")" : ""}`);
   if (v.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobactivity/${v.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
 }
-async function deleteVisit(env, user, id, url) {
+export async function deleteVisit(env, user, id, url) {
   const v = await env.CRM_DB.prepare("SELECT * FROM crm_visits WHERE id = ? AND active = 1").bind(id).first();
   if (!v) return bad("That booking is gone.", 404);
   const all = url && url.searchParams.get("all") === "1" && v.grp;
@@ -4053,9 +4056,12 @@ export async function boardData(env) {
   return { pit_runs, pumpouts, pit_done, pump_done };
 }
 async function driverBoard(env, user) { await syncWork(env).catch((e) => console.log("work orders", String(e)));
-  let { pit_runs, pit_done } = await boardData(env); const bare = pit_runs.filter((x) => !x.wo.open && x.status === "Work Order");
+  let { pit_runs, pit_done } = await boardData(env); const when = await env.CRM_DB.prepare("SELECT v.job_id, v.start_at, v.loads, s.name AS driver, s.user_id FROM crm_visits v LEFT JOIN crm_staff s ON s.id = v.staff_id WHERE v.active = 1 AND v.kind = 'dump' AND v.start_at >= ? ORDER BY v.start_at").bind(nyNowString().slice(0, 10)).all().then((r) => r.results), meS = await myStaff(env, user); const bare = pit_runs.filter((x) => !x.wo.open && x.status === "Work Order");
   // Sand on the estimate with a visit booked: the dump truck gets its own work order to close.
   if (bare.length) { await env.CRM_DB.batch(bare.slice(0, 60).map((x) => env.CRM_DB.prepare("INSERT INTO crm_work_orders (job_id, seq, type, made, created_by) SELECT ?1, ifnull(MAX(seq), 0) + 1, 'sand', 'booking', 'Estimate' FROM crm_work_orders WHERE job_id = ?1 HAVING NOT EXISTS (SELECT 1 FROM crm_work_orders WHERE job_id = ?1 AND type = 'sand')").bind(x.id))); ({ pit_runs, pit_done } = await boardData(env)); }
+  for (const x of pit_runs) { x.runs = when.filter((w) => w.job_id === x.id).slice(0, 4).map((w) => ({ at: w.start_at, loads: w.loads, driver: w.driver, mine: !!(meS && w.driver === meS.name) })); x.mine = x.runs.some((r) => r.mine); }
+  // With more than one dump truck, each driver sees his own runs first.
+  pit_runs.sort((a, b) => (b.mine ? 1 : 0) - (a.mine ? 1 : 0));
   return json({ pit_runs, pit_done, office: isOffice(user) }); }
 
 // A job note, copied to ServiceM8 while it's still in use.

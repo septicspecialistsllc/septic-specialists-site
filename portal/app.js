@@ -64,85 +64,18 @@
     const P = (k) => (d.perms ? !!d.perms[k] : office);
     const c = d.crm || {}, p = d.permits || {}, v = d.inventory || {};
     const tiles = [];
-    if (d.apps.crm) tiles.push(`<div class="tile crm"><a class="hd" href="/crm/"><div class="ico">${I.crm}</div><div><h2>${office ? "CRM" : "My day"}</h2><div class="d">${office ? "Jobs, dispatch board, invoicing and customers" : "Your jobs, schedule, check in and out, notes, photos and activity"}</div></div></a>
-      ${office && d.crm && !c.imported && role === "admin" ? `<div class="next">ServiceM8 data isn't in yet. Open the CRM → More → ServiceM8 → Start import.</div>` : ""}
-      ${!office && c.next ? `<div class="next"><b>${c.on_site ? "On site now" : "Next"}: ${c.next.start_at.slice(0, 10) === d.today ? "" : esc(new Date(c.next.start_at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" })) + " "}${hm(c.next.start_at)}</b> · #${esc(c.next.job_no)} ${esc(c.next.customer || "")}<br>${esc(c.next.site_address || "")}
-        <div style="margin-top:6px;display:flex;gap:12px;flex-wrap:wrap"><a href="/crm/#/job/${c.next.job_id}" style="font-weight:700">Open job</a>${c.next.site_address ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(c.next.site_address)}" style="font-weight:700">Directions</a>` : ""}</div></div>` : ""}
-      ${!office && c.linked && !c.next ? `<div class="next">Nothing else booked for you this week.</div>` : ""}
-      ${!office && c.upcoming && c.upcoming.length > 1 ? `<div class="mylist">${c.upcoming.slice(c.next ? 1 : 0, 4).map((v) => `<a href="/crm/#/job/${v.job_id}"><b>${v.start_at.slice(0, 10) === d.today ? "Today" : esc(new Date(v.start_at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { weekday: "short" }))} ${hm(v.start_at)}</b> #${esc(v.job_no)} ${esc(v.customer || v.site_address || "")}</a>`).join("")}</div>` : ""}
-      ${!office && d.crm && c.linked === false ? `<div class="next">Your login isn't linked to your name on the schedule yet. Ask the office.</div>` : ""}
-      ${office ? `<div class="quick">${P("schedule") ? `<a href="/crm/#/dispatch">Dispatch board</a>` : ""}${P("billing") ? `<a href="/crm/#/invoicing">Invoicing</a>` : ""}<a href="/crm/#/jobs">Jobs</a><a href="/crm/#/customers">Customers</a>${P("team") ? `<a href="/crm/#/team">Team</a>` : ""}</div>`
-        : `<div class="quick"><a href="/crm/#/">My schedule</a><a href="/crm/#/">My activity</a><a href="/crm/#/progress">My progress</a>${P("schedule") ? `<a href="/crm/#/dispatch">Dispatch</a>` : ""}</div>`}
-      ${office ? stats(c.to_schedule !== undefined && P("schedule") ? stat(c.to_schedule, "To schedule", "warn") : "", P("billing") ? stat(c.to_invoice, "To invoice", "warn") : "", P("payments") ? stat(c.unpaid, "Unpaid", "bad") : "")
-        : stats(stat(c.linked ? `${c.done_today || 0}/${c.my_today || 0}` : c.my_today, "Done today"), stat(c.week_ahead, "Next 7 days"), c.week ? stat(c.week.jobs, "Jobs this week") : "", c.week && c.week.loads ? stat(c.week.loads, "Loads this week") : c.week && c.week.pumpouts ? stat(c.week.pumpouts, "Pump-outs this week") : "")}
-      ${!office && c.activity && c.activity.length ? `<div class="myact"><div class="h">Recent activity</div>${c.activity.slice(0, 4).map((a) => `<div>${esc(a.text.length > 70 ? a.text.slice(0, 70) + "…" : a.text)}<small>${esc(new Date(a.at.slice(0, 10) + "T12:00:00").toLocaleDateString("en-US", { month: "short", day: "numeric" }))} ${hm(a.at)}</small></div>`).join("")}</div>` : ""}
-      <a class="open" href="/crm/">${office ? "Open CRM" : "Open my day"} <span>›</span></a></div>`);
-    if (d.apps.helper) {
-      const nj = !office && c.next ? c.next.job_id : null;
-      tiles.push(`<div class="tile helper"><a class="hd" href="/helper/"><div class="ico">${I.helper}</div><div><h2>Field Helper</h2><div class="d">Stuck on a job? Show it a photo or video, or just talk. It helps you find the problem.</div></div></a>
-      ${nj ? `<div class="quick"><a href="/helper/?job=${nj}">Help with job #${esc(c.next.job_no)}</a></div>` : ""}
-      <a class="open" href="/helper/">Get help with a problem <span>›</span></a></div>`);
-    }
     if (d.apps.permits) tiles.push(`<div class="tile permits"><a class="hd" href="/permits/"><div class="ico">${I.permits}</div><div><h2>Permits</h2><div class="d">${office ? "Permits, inspections, PPI and finals" : "Inspections requested from you"}</div></div></a>
       ${office ? `<div class="quick"><a href="/permits/#/">All permits</a><a href="/permits/#/inspections">Inspections</a></div>` : ""}
       ${office ? stats(stat(p.open, "Open permits"), stat(p.requested, "Insp. requested", "warn"), stat(p.waiting_final, "Waiting final")) : stats(stat(p.requested, "Requested", "warn"), stat(p.scheduled, "Scheduled"))}
       <a class="open" href="/permits/">Open Permits <span>›</span></a></div>`);
-    if (d.apps.inventory) tiles.push(`<div class="tile inventory"><a class="hd" href="/inventory/"><div class="ico">${I.inventory}</div><div><h2>Inventory</h2><div class="d">${office ? "Materials, job lists and reorders" : "Pull materials for your jobs"}</div></div></a>
-      ${office ? `<div class="quick"><a href="/inventory/#/">Scan</a><a href="/inventory/#/lists">Job lists</a><a href="/inventory/#/reorder">Reorder</a></div>` : ""}
-      ${office ? stats(stat(v.low, "Low stock", "bad"), stat(v.open_lists, "Open job lists"), stat(v.items, "Items")) : stats(stat(v.open_lists, "Open job lists"))}
-      <a class="open" href="/inventory/">Open Inventory <span>›</span></a></div>`);
-    const tk = d.trucks || {};
-    if (d.apps.driver) tiles.push(`<div class="tile driver"><a class="hd" href="/driver/"><div class="ico">${I.truck}</div><div><h2>Truck receipts</h2><div class="d">For the dump truck. Pit runs and receipts, sent to the job and the pit</div></div></a>
-      ${d.trucks ? stats(lstat(tk.pit_runs, "Pit runs scheduled", "/driver/#pits"), lstat(tk.pit_done, "Pit receipts this week", "/driver/#pitdone")) : ""}
-      <a class="open" href="/driver/">Open receipts <span>›</span></a></div>`);
-    if (d.apps.fleet) {
-      const f = d.fleet || {};
-      tiles.push(`<div class="tile fleet"><a class="hd" href="/fleet/"><div class="ico">${I.fleet}</div><div><h2>Fleet & equipment</h2><div class="d">${f.manage ? "Trucks and machines: check-outs, miles and hours, maintenance and problems" : "Scan to check out a truck or machine, log miles and hours, report problems"}</div></div></a>
-      <div class="quick"><a href="/fleet/">Scan</a>${f.manage ? `<a href="/fleet/#/due">Due</a><a href="/fleet/#/problems">Problems</a><a href="/fleet/#/log">Who used what</a>` : `<a href="/fleet/#/log">My history</a>`}</div>
-      ${f.manage ? stats(stat(f.out, "Out now"), stat(f.due, "Service due", "warn"), stat(f.issues, "Problems", "bad")) : stats(stat(f.mine, "Out to you", "warn"), stat(f.out, "Out now"), stat(f.down, "Down"))}
-      <a class="open" href="/fleet/">Open Fleet <span>›</span></a></div>`);
-    }
-    if (d.apps.pump) {
-      const k = d.service || {}, all = P("jobs_all");
-      tiles.push(`<div class="tile service"><a class="hd" href="/pump/"><div class="ico">${I.service}</div><div><h2>Pump truck</h2><div class="d">${all ? "The day's run, pick-ups, dumps, tank records and the driver's scoreboard" : "Your run, pick-ups, dumps, tank records and your scoreboard"}</div></div></a>
-      <div class="quick"><a href="/pump/#/route">Schedule</a><a href="/pump/#/tanks">Find a tank</a><a href="/pump/#/board">Scoreboard</a></div>
-      <div data-tgauge style="padding:0 14px"></div>
-      ${stats(all ? lstat(k.open_pump, "Open pump-outs", "/pump/#/fit") : "", lstat(k.undumped, "Not dumped", "/pump/"))}
-      <a class="open" href="/pump/">Open Pump truck <span>›</span></a></div>`);
-    }
-    if (d.apps.service) {
-      const k = d.service || {}, all = P("jobs_all");
-      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.wrench}</div><div><h2>Service</h2><div class="d">${all ? "Service calls, ATU maintenance and inspections, and the techs' scoreboard" : "Your service calls, ATU inspections and your scoreboard"}</div></div></a>
-      <div class="quick"><a href="/service/">Work orders</a>${all ? `<a href="/service/#/atu">ATU contracts</a><a href="/service/#/inspections">Inspections</a>` : ""}<a href="/service/#/board">Scoreboard</a></div>
-      ${all ? stats(lstat(k.open_service, "Open work", "/service/"), lstat(k.visits, "ATU visits due", "/service/#/atu"), lstat(k.drafts, "Reminders", "/service/#/reminders")) : ""}
-      <a class="open" href="/service/">Open Service <span>›</span></a></div>`);
-    }
-    if (d.apps.marketing) {
-      const k = d.marketing || {};
-      tiles.push(`<div class="tile marketing"><a class="hd" href="/marketing/"><div class="ico">${I.marketing}</div><div><h2>Marketing</h2><div class="d">Google Ads, Business Profile, Facebook, reviews, posts and leads</div></div></a>
-      <div class="quick"><a href="/marketing/#/leads">Leads</a><a href="/marketing/#/reviews">Reviews</a><a href="/marketing/#/posts">New post</a></div>
-      ${stats(lstat(k.leads_week, "leads this week", "/marketing/#/leads"), lstat(k.new_leads, "new", "/marketing/#/leads"))}
-      <a class="open" href="/marketing/">Open Marketing <span>›</span></a></div>`);
-    }
-    if (d.apps.paralegal) {
-      const g = d.paralegal || {};
-      tiles.push(`<div class="tile paralegal"><a class="hd" href="/paralegal/"><div class="ico">${I.paralegal}</div><div><h2>Paralegal</h2><div class="d">Notices to owner, liens, demand letters and small claims, with an agent that prepares them</div></div></a>
-      <div class="quick"><a href="/paralegal/#/">To do</a><a href="/paralegal/#/ask">Ask the paralegal</a></div>
-      ${stats(stat(g.late, "Urgent", "bad"), stat(g.now, "To do", "warn"), stat(g.approve, "To approve", "warn"))}
-      <a class="open" href="/paralegal/">Open Paralegal <span>›</span></a></div>`);
-    }
-    if (d.apps.staff) {
-      const s = d.staff || {}, mg = s.manage;
-      tiles.push(`<div class="tile staff"><a class="hd" href="/staff/"><div class="ico">${I.staff}</div><div><h2>Staff</h2><div class="d">${mg ? "Timecards, pay stubs, time off, training, records and app access" : "Your hours, pay stubs, jobs, time off and training"}</div></div></a>
-      ${mg ? `<div class="quick"><a href="/staff/#/team">Team</a><a href="/staff/#/timeoff">Time off</a><a href="/staff/#/hours">Hours</a><a href="/staff/#/paystubs">Pay stubs</a></div>` : `<div class="quick"><a href="/staff/#/hours">My hours</a><a href="/staff/#/pay">Pay stubs</a><a href="/staff/#/timeoff">Time off</a></div>`}
-      ${mg ? stats(stat(s.pending, "Time off to OK", "warn"), stat(s.off_today, "Off today"), stat(s.expiring, "Training expiring", "bad"))
-           : stats(stat(s.to_sign, "To sign", "warn"), stat(s.my_pending, "Requests pending"), stat(s.new_stubs, "New pay stubs"))}
-      <a class="open" href="/staff/">Open Staff <span>›</span></a></div>`);
-    }
     tiles.push(`<div class="tile training"><a class="hd" href="/training/"><div class="ico">${I.training}</div><div><h2>Training</h2><div class="d">${role === "inspector" ? "How to use the inspector portal" : role === "driver" ? "Truck driver lessons" : role === "crew" ? "Installer and service lessons" : "Lessons for installers, service techs, drivers and the inspector"} · En español también</div></div></a>
       ${office ? `<div class="quick"><a href="/training/#trainer">For the trainer</a></div>` : ""}
       <a class="open" href="/training/">Open Training <span>›</span></a></div>`);
+    // The apps, small: the front page is about what to do, not where to look.
+    const ico = (cls, href, svg, name, badge, bad) => `<a class="ap ${cls}" href="${href}"><span class="ico">${svg}</span>${badge ? `<i class="${bad ? "bad" : ""}" aria-label="${badge} waiting">${badge}</i>` : ""}<b>${name}</b></a>`, A = d.apps, fl = d.fleet || {}, sf = d.staff || {}, pg = d.paralegal || {}, sv = d.service || {}, nowD = d.now || {};
+    const icons = [A.crm && ico("crm", "/crm/", I.crm, office ? "CRM" : "My day"), A.pump && ico("service", "/pump/", I.service, "Pump truck"), A.driver && ico("driver", "/driver/", I.truck, "Truck receipts"), A.service && ico("service", "/service/", I.wrench, "Service"), A.helper && ico("helper", "/helper/", I.helper, "Field Helper"), A.permits && ico("permits", "/permits/", I.permits, "Permits", p.requested), A.inventory && ico("inventory", "/inventory/", I.inventory, "Inventory", office ? v.low : 0), A.fleet && ico("fleet", "/fleet/", I.fleet, "Fleet", fl.manage ? (fl.issues || 0) + (fl.due || 0) : fl.mine), A.paralegal && ico("paralegal", "/paralegal/", I.paralegal, "Paralegal", (pg.late || 0) + (pg.now || 0), pg.late), A.marketing && ico("marketing", "/marketing/", I.marketing || I.idea, "Marketing"), A.staff && ico("staff", "/staff/", I.staff, "Staff", sf.manage ? sf.pending : (sf.to_sign || 0) + (sf.new_stubs || 0)), ico("training", "/training/", I.training, "Training")].filter(Boolean).join("");
     const hr = new Date().getHours();
+    if (role !== "inspector") return front(d, icons, hr, office, P);
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
       <div class="hub"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>
         <p class="lead">Everything in one place. Tap an app to open it.</p>
@@ -157,6 +90,47 @@
     document.getElementById("lo").addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
   }
 
+  /* ---------- the front page ---------- */
+  const dayName = (x) => new Date(x + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric", timeZone: "UTC" }), t12 = (s) => { const [h, m] = s.slice(11, 16).split(":").map(Number); return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; }, pl = (n, a, b) => `${n} ${n === 1 ? a : b || a + "s"}`;
+  const saveStart = (k) => api("/api/work/start", { method: "POST", body: { k } });
+  function front(d, icons, hr, office, P) {
+    const N = d.now || {}, c = d.crm || {}, st = N.start, sd = N.sand, sv = d.service || {}, tk = d.trucks || {}, W = [], add = (n, text, href, bad) => { if (n) W.push(`<a class="nw ${bad ? "bad" : ""}" href="${href}"><b>${n}</b><span>${text}</span><em>›</em></a>`); };
+    if (office) {
+      add(sd && sd.short, `${sd && sd.short === 1 ? "install" : "installs"} ${sd ? dayName(sd.day) : ""} without sand arranged`, "/crm/#/sand", true); add(N.texts, `${N.texts === 1 ? "customer text" : "customer texts"} to read`, "/crm/#/texts", true);
+      add(N.agents, `${N.agents === 1 ? "thing" : "things"} from your agents to approve`, "/crm/#/agents"); add(N.no_driver, `${N.no_driver === 1 ? "job" : "jobs"} in the next week with nobody picked`, "/crm/#/dispatch"); add(P("schedule") ? c.to_schedule : 0, `${c.to_schedule === 1 ? "job" : "jobs"} to schedule`, "/crm/#/dispatch"); add(N.unbooked, `work ${N.unbooked === 1 ? "order" : "orders"} your crew opened, not booked`, "/crm/#/dispatch");
+      add(N.ready, `${N.ready === 1 ? "job" : "jobs"} with the work done, to complete`, "/crm/"); add(P("billing") ? c.to_invoice : 0, `finished ${c.to_invoice === 1 ? "job" : "jobs"} to invoice`, "/crm/#/invoicing?view=ready"); add(N.drafts, `customer ${N.drafts === 1 ? "reminder" : "reminders"} to look over`, "/service/#/reminders"); add(d.staff && d.staff.manage && d.staff.pending, "time off requests", "/staff/#/timeoff");
+    }
+    const next = !office && c.next, more = next && c.upcoming ? c.upcoming.filter((v) => v.start_at.slice(0, 10) === d.today && v.job_id !== next.job_id) : [];
+    const big = office ? "" : N.track === "pump" ? `<div class="hero"><div data-tgauge></div><a class="go" href="/pump/">Open my run</a></div>` : N.track === "dump" ? `<div class="hero"><small>Dump truck</small><h2>${tk.pit_runs ? pl(tk.pit_runs, "pit run") + " to do" : "No pit runs booked"}</h2><a class="go" href="/driver/">Open my pit runs</a></div>` : "";
+    const job = next ? `<div class="hero"><small>${c.on_site ? "On site now" : next.start_at.slice(0, 10) === d.today ? `Next, ${t12(next.start_at)}` : `Next: ${dayName(next.start_at.slice(0, 10))}, ${t12(next.start_at)}`}</small><h2>${esc(String(next.site_address || "").split(",")[0] || "Job #" + next.job_no)}</h2><p>#${esc(next.job_no)}${next.customer ? " · " + esc(next.customer) : ""}</p><a class="go" href="/crm/#/job/${next.job_id}">Open job</a><div class="two2">${next.site_address ? `<a target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(next.site_address)}">Directions</a>` : ""}${d.apps.helper ? `<a href="/helper/?job=${next.job_id}">Get help with it</a>` : ""}</div>${more.length ? `<p class="mo">Later today: ${more.map((v) => `<a href="/crm/#/job/${v.job_id}">${t12(v.start_at)} ${esc(String(v.site_address || "").split(",")[0] || "#" + v.job_no)}</a>`).join(", ")}</p>` : ""}</div>`
+      : !office && !big ? `<div class="hero"><small>My day</small><h2>${c.linked === false ? "Your login isn't linked to the schedule" : "Nothing booked for you yet"}</h2><p>${c.linked === false ? "Ask the office to link it to your name." : "New jobs show up here as soon as they're booked."}</p></div>` : "";
+    const LS = { phone: ["Put this on your phone's home screen", "iPhone: tap Share, then Add to Home Screen. Android: tap the menu, then Install app."], lessons: ["Do your first lessons", ""], job: [N.track === "pump" ? "Log one real load with your trainer" : N.track === "dump" ? "Make one real receipt with your trainer" : "Do one real job with your trainer", N.track === "pump" ? "A pick-up and a dump. This ticks itself." : N.track === "dump" ? "This ticks itself when the receipt is saved." : "Check in, add photos, check out. This ticks itself."] };
+    const start = st && !st.done && !st.hidden ? `<section class="start"><h2>${office ? "Getting started" : "Your first day"}</h2><ol><li class="ok"><b>Log in</b></li>${st.steps.map((x) => `<li class="${x.done ? "ok" : ""}"><b>${LS[x.k][0]}${x.k === "lessons" && !x.done ? ` (${x.n} of ${x.of})` : ""}</b>${x.done ? "" : x.k === "lessons" ? `<a class="btn small primary" href="/training/#${x.next}">${x.n ? "Next lesson" : "Start"}</a>` : `<small>${LS[x.k][1]}</small>${x.k === "phone" ? `<button type="button" class="btn small ghost" data-st="phone">I did it</button>` : ""}`}</li>`).join("")}</ol>${office ? `<button type="button" class="linkbtn" data-st="hide">I know my way around. Hide this.</button>` : ""}</section>` : "";
+    const help = (d.fleet && d.fleet.alerts) || d.help_alerts || 0;
+    $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><div class="who">${esc(d.user.name)}</div></header>
+      <div class="hub fp"><h1>Good ${hr < 12 ? "morning" : hr < 17 ? "afternoon" : "evening"}, ${esc(d.user.name.split(" ")[0])}</h1>
+        ${help ? `<a class="alarm" href="${d.apps.fleet ? "/fleet/#/map" : "/staff/"}">${pl(help, "help request")} open. Someone needs help with a vehicle or equipment ›</a>` : ""}
+        ${office ? "" : start + (N.track === "pump" || N.track === "dump" ? big + job : job)}
+        ${office ? `${N.summary ? `<a class="sumry" href="/crm/#/agents/office"><small>This morning's summary</small>${esc(N.summary)}</a>` : ""}<section class="needs"><h2>Needs you</h2>${W.join("") || `<p class="mini">Nothing waiting. Nice.</p>`}</section>
+          ${N.today || sd ? `<div class="facts">${N.today ? `<a href="/crm/#/dispatch"><b>${N.today.booked}</b>booked today</a><a href="/crm/#/dispatch"><b>${N.today.in}</b>checked in</a>` : ""}${sd ? `<a href="/crm/#/sand"><b>${sd.installs}</b>installs ${new Date(sd.day + "T12:00:00Z").toLocaleDateString("en-US", { weekday: "long", timeZone: "UTC" })}</a><a href="/crm/#/sand"><b>${sd.undated}</b>need sand, no date</a>` : ""}</div>` : ""}
+          ${d.apps.pump ? `<div data-tgauge></div>` : ""}${start}` : ""}
+        <h2 class="aph">Apps</h2><div class="aps">${icons}</div>
+        ${office ? `<div class="lk">${P("schedule") ? `<a href="/crm/#/sand">Sand planner</a>` : ""}${P("team") ? `<a href="#/crew">Who's set up</a>` : ""}<a href="/training/#trainer">For the trainer</a></div>` : d.apps.staff ? `<a class="sos" href="/staff/#/help">Vehicle or equipment trouble? Get help</a>` : ""}
+        <div class="lk"><button type="button" class="linkbtn" id="sg">Make a suggestion</button><a href="#/suggestions">${d.user.role === "admin" ? "See all suggestions" : "My suggestions"}</a><button type="button" class="linkbtn" id="lo">Log out</button></div></div>`;
+    document.getElementById("sg").addEventListener("click", () => suggest()); document.getElementById("lo").addEventListener("click", async () => { await api("/api/permits/auth/logout", { method: "POST" }).catch(() => {}); login(); });
+    const tg = $app.querySelector("[data-tgauge]"); if (tg && window.TruckGauge) window.TruckGauge.mount(tg, { small: true, link: office ? "/pump/#/route" : "" });
+    $app.querySelectorAll("[data-st]").forEach((b) => b.addEventListener("click", async () => { b.disabled = true; try { await saveStart(b.dataset.st); boot(); } catch (e) { b.disabled = false; b.textContent = e.message; } }));
+    // Opened from the home screen icon: that step is done.
+    if (st && st.steps.some((x) => x.k === "phone" && !x.done) && (matchMedia("(display-mode: standalone)").matches || navigator.standalone)) saveStart("phone").then(boot).catch(() => {});
+  }
+  // For managers: who's logged in, trained and really using it.
+  async function showCrew() {
+    const d = await api("/api/work/crew"), T = { installer: "Installer", service: "Service", pump: "Pump truck", dump: "Dump truck", office: "Office" }, ck = (ok, l) => `<span class="ck ${ok ? "ok" : ""}">${ok ? "✓" : "–"} ${l}</span>`, rank = (p) => (!p.password ? 0 : 1) + p.lessons / (p.of || 1) + (p.job ? 1 : 0);
+    $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><a class="btn ghost small" href="#/">‹ Back</a></header><div class="hub fp"><h1>Who's set up</h1><p class="lead">Move a crew off ServiceM8 once a full week of their jobs is checked in here.</p>
+      <div class="needs">${d.people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)).map((p) => `<div class="pr"><b>${esc(p.name)}</b><small>${T[p.track] || ""}${p.linked ? "" : " · not linked to the schedule"}</small><div>${ck(p.password, "Has a password")}${ck(p.phone, "On their phone")}${ck(p.lessons === p.of, `Lessons ${p.lessons} of ${p.of}`)}${p.job === null ? "" : ck(p.job, "First job")}</div>${p.booked ? `<small>Last 7 days: ${p.checked} of ${p.booked} bookings checked in here</small>` : ""}</div>`).join("")}</div>
+      <p class="mini">No password yet? Send their link from <a href="/staff/#/team">Staff → Team</a>.</p></div>`;
+  }
+
   async function showSuggestions() {
     $app.innerHTML = `<header class="top"><img src="/logo-300.webp" alt=""><div class="brand">Septic Specialists<small>Team</small></div><div class="spacer"></div><a class="btn ghost small" href="#/">‹ Back</a></header><div class="hub" id="sgl"></div>`;
     window.Suggest.list(document.getElementById("sgl"));
@@ -168,11 +142,12 @@
       const st = await api("/api/permits/auth/status");
       if (!st.user) return login();
       if (location.hash === "#/suggestions") return showSuggestions();
+      if (location.hash === "#/crew") return await showCrew();
       render(await api("/api/crm/hub"));
     } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
   }
   // Refresh the counts when the page comes back into view (e.g. after using one of the apps).
-  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && document.querySelector(".tiles")) boot(); });
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && document.querySelector(".tiles, .aps")) boot(); });
   window.addEventListener("hashchange", () => { if (!document.querySelector(".auth")) boot(); });
   if ("serviceWorker" in navigator) navigator.serviceWorker.register("/portal/sw.js").catch(() => {});
   boot();
