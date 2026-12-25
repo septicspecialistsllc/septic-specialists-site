@@ -700,7 +700,6 @@ async function saveAccess(request, env, C, emp) {
     const s = await crmStaffFor(env, emp);
     if (s) await env.CRM_DB.prepare("UPDATE crm_staff SET active = ? WHERE id = ?").bind(active, s.id).run().catch(() => {});
   }
-  restrictCache = { t: 0, any: true };
   return json({ ok: true });
 }
 
@@ -722,7 +721,6 @@ async function archivePerson(request, env, C, emp) {
         office_notes = CASE WHEN ? IS NULL THEN office_notes ELSE trim(COALESCE(office_notes, '') || char(10) || ?) END, updated_at = datetime('now') WHERE user_id = ?`)
       .bind(C.user.name, left, reason, notes, `Archived ${left}${reason ? ` (${reason})` : ""}: ${notes || ""}`.trim(), uid),
   ]);
-  restrictCache = { t: 0, any: true };
   const out = { ok: true, upcoming: [], sm8: null };
   const s = await crmStaffFor(env, emp);
   if (s && env.CRM_DB) {
@@ -741,7 +739,6 @@ async function restorePerson(request, env, C, emp) {
     env.DB.prepare("UPDATE users SET active = 1 WHERE id = ?").bind(uid),
     env.DB.prepare("UPDATE staff_profiles SET archived_at = NULL, archived_by = NULL, left_on = NULL, left_reason = NULL, updated_at = datetime('now') WHERE user_id = ?").bind(uid),
   ]);
-  restrictCache = { t: 0, any: true };
   const out = { ok: true, sm8: null };
   const s = await crmStaffFor(env, emp);
   if (s && env.CRM_DB) {

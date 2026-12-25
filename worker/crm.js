@@ -447,7 +447,8 @@ async function hub(env, user) {
   const out = { user: { name: user.name, role: user.role }, today, perms: user.perms,
     apps: { crm: office || crew, permits: office || inspector, inventory: office || user.role === "crew", driver: office || crew, helper: office || crew } };
   const safe = async (fn) => { try { return await fn(); } catch (e) { console.log("hub", String(e)); return null; } };
-  if (office) {
+  // A tech or installer with extra permissions still gets their own day on the front page.
+  if (office && !isField(user)) {
     out.crm = await safe(async () => {
       const one = (sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).first().then((r) => (r ? r.n : 0));
       return {
@@ -461,7 +462,7 @@ async function hub(env, user) {
         imported: !!(await getSetting(env, "imported_at")),
       };
     });
-  } else if (crew) {
+  } else if (crew || isField(user)) {
     out.crm = await safe(async () => {
       const d = await (await myDashboard(env, user)).json();
       if (!d.me) return { my_today: 0, linked: false };

@@ -10,7 +10,7 @@ const one = (db, sql, ...b) => db.prepare(sql).bind(...b).first(), all = async (
 // The first lessons, by what the person does. The names are lesson ids in training/index.html.
 export const FIRST = { installer: ["log-in", "my-day", "arrive", "work-orders"], service: ["log-in", "service-work", "arrive", "work-orders"], pump: ["log-in", "truck-board", "pump-out", "dump-station"], dump: ["log-in", "truck-board", "pit-receipt", "more-sand"], office: ["log-in", "office-day", "office-job", "office-approve"] };
 export function trackOf(role, apps, perms, title) {
-  if (role === "inspector") return "inspector"; if (perms.jobs_all || (role === "admin")) return "office";
+  if (role === "inspector") return "inspector"; if (role !== "crew" && role !== "driver" && (perms.jobs_all || role === "admin")) return "office";
   if (apps.pump && !(role === "crew" && apps.service)) return "pump"; if (apps.driver) return "dump"; if (apps.service || /service/i.test(title || "")) return "service"; return "installer";
 }
 let ready = null;
