@@ -6,7 +6,7 @@ import "../crm/pricing.js";
 import { json, bad, clean, nn, readJson, randomToken, esc, sendMail, sameOrigin } from "./permits.js";
 import { nyToday, addDays } from "./staff.js";
 import { jobTotals, saveItem, deleteItem, systemNote, getSetting, COMPANY } from "./crm.js";
-import { Stop, all, one, run, intOrNull, numOrNull, okDate, pageOf, cfgOf } from "./service.js";
+import { Stop, all, one, run, intOrNull, numOrNull, okDate, pageOf, cfgOf, isJea } from "./service.js";
 const P = globalThis.CrmPricing;
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const usd = (n) => "$" + r2(n).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -51,10 +51,15 @@ async function loadProfit(env, where, ...b) {
   const visits = map(await all(env, `SELECT job_id, staff_id, start_at, end_at, checked_in_at, checked_out_at FROM crm_visits WHERE active = 1 AND staff_id IS NOT NULL AND job_id IN (${J})`, ...b));
   const costs = map(await all(env, `SELECT * FROM svc_costs WHERE job_id IN (${J}) ORDER BY id`, ...b));
   const receipts = new Map((await all(env, `SELECT job_id, SUM(ifnull(loads, 0)) n FROM crm_receipts WHERE kind = 'pit' AND voided_at IS NULL AND job_id IN (${J}) GROUP BY job_id`, ...b)).map((r) => [r.job_id, r.n]));
-  // Dump fee: the job's share of its load's ticket by gallons, or the usual fee per 1,000 gallons.
+  // Dump fee: the job's share (by gallons) of its load's fee. JEA charges a full truck every time, so a part load splits the whole fee.
+  // Not dumped yet: counted as if the truck fills up. Other sites with no fee on the ticket: the fee per 1,000 gallons.
+  const guess = (h) => { const jea = cfg.dump_fee_jea, per = cfg.dump_fee_1000 ? cfg.dump_fee_1000 * h.gallons / 1000 : 0;
+    if (h.fee !== null && h.total) return h.fee * h.gallons / h.total;
+    if (!h.facility) return jea ? jea * h.gallons / Math.max(h.gallons, cfg.truck_gallons) : per;
+    return isJea(h.facility) && jea ? jea * h.gallons / h.total : per; };
   const fees = new Map();
-  for (const h of await all(env, `SELECT h.job_id, h.gallons, l.fee, (SELECT SUM(x.gallons) FROM svc_hauls x WHERE x.load_id = h.load_id) AS total FROM svc_hauls h LEFT JOIN svc_loads l ON l.id = h.load_id WHERE h.voided IS NULL AND h.job_id IN (${J})`, ...b))
-    fees.set(h.job_id, (fees.get(h.job_id) || 0) + (h.fee !== null && h.total ? h.fee * h.gallons / h.total : cfg.dump_fee_1000 ? cfg.dump_fee_1000 * h.gallons / 1000 : 0));
+  for (const h of await all(env, `SELECT h.job_id, h.gallons, l.fee, l.facility, (SELECT SUM(x.gallons) FROM svc_hauls x WHERE x.load_id = h.load_id AND x.voided IS NULL) AS total FROM svc_hauls h LEFT JOIN svc_loads l ON l.id = h.load_id WHERE h.voided IS NULL AND h.job_id IN (${J})`, ...b))
+    fees.set(h.job_id, (fees.get(h.job_id) || 0) + guess(h));
   return { jobs, D: { items, visits, costs, receipts, fees, cfg, rate: Number(rates[1]) || 0, now: Date.parse(new Date().toLocaleString("sv-SE", { timeZone: "America/New_York" }).replace(" ", "T") + "Z") } };
 }
 async function profitList(env, url) {

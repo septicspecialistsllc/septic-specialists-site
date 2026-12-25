@@ -81,10 +81,11 @@ export const all = async (env, sql, ...b) => (await env.CRM_DB.prepare(sql).bind
 export const one = (env, sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).first();
 export const run = (env, sql, ...b) => env.CRM_DB.prepare(sql).bind(...b).run();
 const batches = async (env, st) => { for (let i = 0; i < st.length; i += 60) await env.CRM_DB.batch(st.slice(i, i + 60)); };
+export const isJea = (n) => /\b(jea|buckman)\b/i.test(n || "");
 const dateIn = (v, label, need) => { const s = clean(v, 10); if (!s) { if (need) throw new Stop(`Enter ${label}.`); return null; } if (!okDate(s)) throw new Stop(`Check ${label}.`); return s; };
 
 export const DEFAULT_CFG = { sending: false, customer_login: false, phone_on: false, phone_transfer: "", interval: 36, lead_days: 30, truck_gallons: 2500, stop_gallons: 1000,
-  sand_load: 160, dump_fee_1000: null, close_target: null, digest: true, est_days: [3, 10, 30] };
+  sand_load: 160, dump_fee_1000: null, dump_fee_jea: null, close_target: null, digest: true, est_days: [3, 10, 30] };
 export async function cfgOf(env) { try { return { ...DEFAULT_CFG, ...JSON.parse((await getSetting(env, "service_cfg")) || "{}") }; } catch { return { ...DEFAULT_CFG }; } }
 
 // One key per property: "5101 Fremont Street, Jacksonville, FL 32210" and "5101 fremont st jacksonville fl" are the same place.
@@ -382,7 +383,8 @@ async function addLoad(env, C, b) {
   if (rows.length !== ids.length || rows.some((r) => r.load_id || r.voided)) throw new Stop("One of those pick-ups is already in a load. Refresh and try again.", 409);
   if (!C.perms.schedule && rows.some((r) => r.user_id !== C.user.id)) throw new Stop("You can only dump your own pick-ups.", 403);
   if (rows.some((r) => r.collected_on > at.slice(0, 10))) throw new Stop("The dump time is before one of the pick-ups.");
-  const fee = numOrNull(b.fee); if (fee !== null && (fee < 0 || fee > 100000)) throw new Stop("Check the dump fee.");
+  // JEA bills every dump as a full truck, so its set fee is used unless the ticket says otherwise.
+  let fee = numOrNull(b.fee); if (fee === null && isJea(fac)) fee = C.cfg.dump_fee_jea; if (fee !== null && (fee < 0 || fee > 100000)) throw new Stop("Check the dump fee.");
   const f = await one(env, "SELECT address FROM crm_suppliers WHERE kind = 'dump' AND name = ? AND active = 1", fac);
   const id = (await run(env, "INSERT INTO svc_loads (client_id, facility, facility_address, discharged_at, gallons, ack_name, ticket_no, fee, truck, driver, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", cid || null, fac, clean(b.facility_address, 200) || (f && f.address) || null, at, intOrNull(b.gallons) || rows.reduce((t, r) => t + r.gallons, 0), ack, nn(b.ticket_no, 60), fee, nn(b.truck, 40), clean(b.driver, 100) || C.user.name, C.user.id)).meta.last_row_id;
   await run(env, `UPDATE svc_hauls SET load_id = ? WHERE load_id IS NULL AND id IN (${ids.map(() => "?").join(",")})`, id, ...ids);
@@ -438,8 +440,8 @@ async function saveCfg(env, C, b) {
   if (C.user.role !== "admin") throw new Stop("Only an admin can change these.", 403);
   const c = { ...C.cfg };
   for (const k of ["sending", "customer_login", "phone_on", "digest"]) if (k in b) c[k] = b[k] === true;
-  for (const [k, lo, hi, l] of [["interval", 1, 120, "Months between pump-outs"], ["lead_days", 1, 180, "Days ahead"], ["truck_gallons", 100, 20000, "Truck size"], ["stop_gallons", 50, 20000, "Usual gallons per stop"], ["sand_load", 0, 5000, "Sand cost"], ["dump_fee_1000", 0, 5000, "Dump fee"]])
-    if (k in b) { const v = numOrNull(b[k]); if (v === null ? k !== "dump_fee_1000" : v < lo || v > hi) throw new Stop(`${l} has to be from ${lo} to ${hi}.`); c[k] = v; }
+  for (const [k, lo, hi, l] of [["interval", 1, 120, "Months between pump-outs"], ["lead_days", 1, 180, "Days ahead"], ["truck_gallons", 100, 20000, "Truck size"], ["stop_gallons", 50, 20000, "Usual gallons per stop"], ["sand_load", 0, 5000, "Sand cost"], ["dump_fee_1000", 0, 5000, "Dump fee"], ["dump_fee_jea", 0, 5000, "JEA fee per dump"]])
+    if (k in b) { const v = numOrNull(b[k]); if (v === null ? !k.startsWith("dump_fee") : v < lo || v > hi) throw new Stop(`${l} has to be from ${lo} to ${hi}.`); c[k] = v; }
   if ("phone_transfer" in b) c.phone_transfer = clean(b.phone_transfer, 30);
   await setSetting(env, "service_cfg", JSON.stringify(c)); return { ok: true, cfg: c };
 }
