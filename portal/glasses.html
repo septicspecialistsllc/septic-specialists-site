@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Meta glasses · Septic Specialists</title>
+<meta name="robots" content="noindex, nofollow">
+<meta name="theme-color" content="#1F3D0C">
+<link rel="icon" type="image/png" href="/portal/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&family=Fraunces:opsz,wght@9..144,600;9..144,700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="/crm/app.css?v=1">
+<style>
+.pg{width:min(720px,100%);margin:0 auto;padding:22px 16px calc(40px + var(--safe-b))}.pg h1{font-size:1.8rem;margin-bottom:6px}.pg .lead{color:var(--muted);margin:0 0 16px}
+.pg section{background:#fff;border:1px solid var(--line);border-radius:18px;padding:16px;margin-bottom:14px}.pg h2{font-size:1.2rem;margin-bottom:8px}.pg ol,.pg ul{margin:0;padding-left:22px}.pg li{margin:7px 0}.pg p{margin:0 0 10px}
+.st{font-weight:800;font-size:1.1rem;color:var(--forest)}.go{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.go .btn{min-height:50px}.shots{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}.shots img{width:96px;height:128px;object-fit:cover;border-radius:10px}[hidden]{display:none!important}#msg:empty{display:none}#msg{margin-top:12px}
+</style>
+</head>
+<body>
+<header class="top"><a href="/portal/" aria-label="Portal" style="display:flex"><img src="/logo-300.webp" alt=""></a><div class="brand">Septic Specialists<small>Meta glasses</small></div><div class="spacer"></div><a class="btn ghost small" href="/portal/">Portal</a></header>
+<main class="pg">
+  <h1>Meta glasses</h1>
+  <p class="lead">Take job photos, scan tags and show the Field Helper what you see, with your hands free.</p>
+  <section id="app" hidden>
+    <div class="st" id="st" role="status">Checking for glasses…</div>
+    <p id="sub" class="mini" style="margin:4px 0 0"></p>
+    <div class="go"><button class="btn primary" id="con" hidden>Connect glasses</button><button class="btn primary" id="try" hidden>Try the camera</button><button class="btn ghost" id="dis" hidden>Disconnect</button></div>
+    <div id="msg" class="err" role="alert"></div><div class="shots" id="shots"></div>
+  </section>
+  <section id="web" hidden>
+    <h2>Use them today, on any phone</h2>
+    <ol><li>Press the button on the glasses to take photos or video.</li><li>Open the Meta AI app and import them to your phone.</li><li>In the portal, tap the photo button on the job and pick them from your photos.</li></ol>
+    <p class="mini" style="margin:12px 0 0">To take photos straight into a job, open this page in the Septic Team phone app with glasses support.</p>
+  </section>
+  <section><h2>Where they work</h2>
+    <ul><li><b>Jobs:</b> the job camera, with tags, and Photo / file</li><li><b>Field Helper:</b> tap Photo, then Glasses. Answers read out loud play in the glasses.</li><li><b>Fleet and Inventory:</b> check-out photos and barcode scanning</li><li><b>Permits, Service, Pump truck, Truck receipts and Staff:</b> anywhere you add a photo</li></ul>
+    <p class="mini" style="margin:10px 0 0">When the glasses are on, those buttons ask "Glasses or Phone?" For small print, such as a receipt, the phone is sharper.</p></section>
+  <section><h2>First-time setup</h2>
+    <ol><li>Pair the glasses in the Meta AI app on this phone.</li><li>Put the glasses on.</li><li>Tap Connect glasses here, approve it in the Meta AI app, and come back.</li><li>Tap Try the camera and allow the camera.</li></ol></section>
+  <section><h2>On the job</h2><p style="margin:0">Tell people before you use the camera around them. Never cover the light on the glasses. Don't use the camera while driving.</p></section>
+</main>
+<script src="/portal/net.js?v=1"></script>
+<script src="/portal/glasses.js?v=1"></script>
+<script>
+(() => {
+  "use strict";
+  const G = window.SepticGlasses, $ = (i) => document.getElementById(i);
+  document.getElementById(G.inApp ? "app" : "web").hidden = false; if (!G.inApp) return;
+  let busy = false;
+  const err = (t) => { $("msg").textContent = t || ""; };
+  G.onChange((s) => {
+    if (busy) return;
+    $("st").textContent = s.connected ? `${s.name || "Glasses"} connected` : s.registered ? "Glasses not found" : "No glasses connected yet";
+    $("sub").textContent = s.connected ? (s.battery === null ? "" : `Battery ${s.battery}%`) : s.registered ? "Open them, put them on, and make sure Bluetooth is on." : "";
+    $("con").hidden = s.registered; $("try").hidden = !s.connected; $("dis").hidden = !s.registered;
+  });
+  const run = (wait, f) => async () => { if (busy) return; busy = true; err(""); $("st").textContent = wait; document.querySelectorAll(".go .btn").forEach((b) => (b.disabled = true)); try { await f(); } catch (e) { err(e.message); } finally { busy = false; document.querySelectorAll(".go .btn").forEach((b) => (b.disabled = false)); G.status().catch((e) => err(e.message)); } };
+  $("con").onclick = run("Approve it in the Meta AI app, then come back here…", G.connect);
+  $("dis").onclick = run("Disconnecting…", G.disconnect);
+  $("try").onclick = async () => { const f = await G.camera(); $("shots").replaceChildren(...f.map((x) => { const i = new Image(); i.src = URL.createObjectURL(x); i.alt = "Test photo from the glasses"; return i; })); };
+  G.status().catch((e) => { $("st").textContent = "Couldn't check for glasses"; $("con").hidden = false; err(e.message); });
+})();
+</script>
+</body>
+</html>
