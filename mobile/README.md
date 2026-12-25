@@ -38,6 +38,24 @@ GitHub builds both apps: **Actions → Mobile apps**.
 
 Xcode signs the app in the cloud with that key, and the build goes straight to TestFlight.
 
+## Meta glasses
+
+The app connects to Ray-Ban Meta, Oakley Meta and Meta Ray-Ban Display glasses with Meta's Wearables Device Access Toolkit 1.2.0
+(`MetaGlassesPlugin.kt` + `GlassesCamera.kt` on Android, `MetaGlasses.swift` on iPhone). The page side is `portal/glasses.js` on the
+website, so changes there need no new app build. Needs Android 10+ or iOS 17.2+ and the Meta AI app on the phone.
+
+- **Our own test pairs:** verify the company at wearables.developer.meta.com, name the test accounts, then turn on Developer Mode in
+  the Meta AI app. The app's ID can stay 0.
+- **Everyone else:** register the app there (Android package and iPhone bundle ID above, link `septicteam://`), submit it for Meta's review,
+  add the two secrets below, and make new store builds.
+
+| Secret | What |
+|---|---|
+| `META_WEARABLES_APP_ID` | the app's ID from the Wearables Developer Center |
+| `META_WEARABLES_CLIENT_TOKEN` | its client token |
+
+Every push runs the app in an Android emulator against Meta's simulated glasses (`GlassesTest.kt`).
+
 ## Store checklist
 
 1. Apple: App Store Connect → My Apps → **+** → New App, bundle ID `com.septicspecialistsllc.team`.

@@ -9,6 +9,8 @@ buildscript {
     dependencies {
         classpath 'com.android.tools.build:gradle:9.4.1'
         classpath 'com.google.gms:google-services:4.5.0'
+        // Meta's glasses toolkit is built with this Kotlin version
+        classpath 'org.jetbrains.kotlin:kotlin-gradle-plugin:2.4.21'
 
         // NOTE: Do not place your application dependencies here; they belong
         // in the individual module build.gradle files

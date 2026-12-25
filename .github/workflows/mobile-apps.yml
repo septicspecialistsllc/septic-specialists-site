@@ -24,6 +24,9 @@ on:
 env:
   APP_VERSION: ${{ inputs.version || '1.0' }}
   APP_BUILD_NUMBER: ${{ github.run_number }}
+  # Meta glasses: from Meta's Wearables Developer Center once the app is approved there. Empty = Developer Mode.
+  META_WEARABLES_APP_ID: ${{ secrets.META_WEARABLES_APP_ID }}
+  META_WEARABLES_CLIENT_TOKEN: ${{ secrets.META_WEARABLES_CLIENT_TOKEN }}
 
 jobs:
   android:
@@ -54,6 +57,26 @@ jobs:
         with:
           name: septic-team-android-test-apk
           path: mobile/android/app/build/outputs/apk/debug/*.apk
+
+      - name: Let the emulator run at full speed
+        if: ${{ !inputs.release }}
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Glasses test (Meta's simulated pair)
+        if: ${{ !inputs.release }}
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          working-directory: mobile/android
+          script: ./gradlew --no-daemon connectedDebugAndroidTest || (adb logcat -d | grep -iE "Glasses|mwdat|AndroidRuntime|System.out" | tail -n 120; exit 1)
+      - uses: actions/upload-artifact@v5
+        if: ${{ !cancelled() && !inputs.release }}
+        with:
+          name: glasses-test-report
+          path: mobile/android/app/build/outputs/androidTest-results/**/*.xml
 
       - name: Signed Play Store bundle
         if: ${{ inputs.release }}
@@ -97,7 +120,8 @@ jobs:
         run: |
           xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
             -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO build | tail -n 40
+            CODE_SIGNING_ALLOWED=NO build > "$RUNNER_TEMP/build.log" 2>&1 || { grep -E "error:|warning: .*MetaGlasses" "$RUNNER_TEMP/build.log" | sort -u; tail -n 25 "$RUNNER_TEMP/build.log"; exit 1; }
+          tail -n 3 "$RUNNER_TEMP/build.log"
 
       - name: Sign and upload to App Store Connect
         if: ${{ inputs.release }}
@@ -115,6 +139,7 @@ jobs:
             -destination 'generic/platform=iOS' -archivePath "$RUNNER_TEMP/App.xcarchive" \
             DEVELOPMENT_TEAM="$APPLE_TEAM_ID" CODE_SIGN_STYLE=Automatic \
             MARKETING_VERSION="$APP_VERSION" CURRENT_PROJECT_VERSION="$APP_BUILD_NUMBER" \
+            META_APP_ID="${META_WEARABLES_APP_ID:-0}" CLIENT_TOKEN="${META_WEARABLES_CLIENT_TOKEN:-0}" \
             "${AUTH[@]}" archive | tail -n 40
           cat > "$RUNNER_TEMP/export.plist" <<EOF
           <?xml version="1.0" encoding="UTF-8"?>
