@@ -4,13 +4,14 @@
  *   GET  /api/service/inspections/start?system=|job=   everything we already know, so the tech types as little as possible
  *   POST /api/service/inspections                      a finished report: saved, made into a PDF, put on the job, and marked on the ATU visit list
  *   GET  /api/service/inspections/:id/pdf  ·  /blank.pdf
+ *   POST /api/service/inspections/:id/county           email the PDF to the county health department (a person presses Send; the tech who filled it out or the office)
  *   PATCH /api/service/inspections/:id                 office: dates logged in MARS / county / emailed, or void with a reason
- * Nothing is sent to the owner, the county or DEP from here.
+ * Nothing goes out by itself: the county email is sent only when someone presses Send, and nothing is sent to the owner or DEP.
  */
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
-import { json, clean, readJson, randomToken } from "./permits.js";
+import { json, clean, readJson, randomToken, sendMail, validEmail, esc } from "./permits.js";
 import { nyToday, addDays } from "./staff.js";
-import { canSeeJob, systemNote } from "./crm.js";
+import { canSeeJob, systemNote, COMPANY } from "./crm.js";
 import { Stop, all, one, run, intOrNull, okDate, addrKey } from "./service.js";
 const PDFLib = PDFLibNS.PDFDocument ? PDFLibNS : PDFLibNS.default || globalThis.PDFLib;
 
@@ -25,6 +26,24 @@ export const KINDS = { r1: "Routine Biannual (1 of 2)", r2: "Routine Biannual (2
 export const PARTS = [["aerator", "Aerator / Air Pump"], ["panel", "Control Panel & Audible/Visual Alarm"], ["floats", "Float Switches & Timers"], ["trash", "Trash / Pretreatment Tank", "Sludge/Scum Depth", "in."], ["aeration", "Aeration Chamber"],
   ["clarifier", "Clarifier / Settling Chamber"], ["pump", "Pump Tank / Dosing Pump"], ["chlorine", "Disinfection / Chlorinator", "Free Chlorine Residual", "mg/L"], ["dispersal", "Dispersal System (Drainfield / Drip / Spray)"], ["lids", "Access Lids & Risers"]];
 const TEXT = { op_permit: 60, con_permit: 60, owner: 160, address: 200, city: 120, county: 40, model: 120, gpd: 20, entity: 120, me_permit: 60, tech: 100, license: 60, starts: 10, ends: 10, date: 10, time: 5, clarity: 300, repairs: 1500, deficiencies: 1500, advice: 1500, owner_name: 100 };
+// County environmental health inboxes the office already sends septic paperwork to. Others are added in Settings.
+export const COUNTY_EMAILS = { Alachua: "AlachuaEH@flhealth.gov", Clay: "ClayEH@flhealth.gov", Duval: "DuvalEH@flhealth.gov", Nassau: "NassauEH@flhealth.gov", "St. Johns": "SJCHD.EH@flhealth.gov", Volusia: "VolusiaOSTDSPermits@flhealth.gov" };
+const cKey = (c) => String(c || "").toLowerCase().replace(/county/g, "").replace(/\bsaint\b/g, "st").replace(/[^a-z]/g, "").replace(/^stjohn$/, "stjohns");
+export const countyEmail = (cfg, county) => { const k = cKey(county), e = Object.entries({ ...COUNTY_EMAILS, ...(cfg.county_emails || {}) }).find(([n]) => cKey(n) === k); return (k && e && e[1]) || ""; };
+// Only ZIP codes that sit in one county. The tech sees the county on the form and can change it.
+const ZIPS = { Duval: /^32(20[2-9]|21[0-24-9]|22[1-7]|233|244|246|25[024-8]|266|277)$/, "St. Johns": /^32(080|082|084|086|092|095|145|259)$/, Clay: /^32(003|043|065|068|073)$/, Nassau: /^32(011|034|097)$/, Putnam: /^32(148|177)$/, Volusia: /^327(20|24)$/, Flagler: /^32(110|137|164)$/ };
+const zipCounty = (a) => { const z = (String(a).match(/\b(\d{5})(?:-\d{4})?\b(?!.*\b\d{5}\b)/) || [])[1]; return z ? (Object.entries(ZIPS).find(([, r]) => r.test(z)) || [""])[0] : ""; };
+// The ATU itself, from the lines on the jobs done at this address (parts such as a replacement aerator don't count).
+function unitFrom(names) {
+  for (const n of names) {
+    let m; if (/labor/i.test(n) && !/septic tank and installation/i.test(n)) continue;
+    if ((m = n.match(/delta treatment\s+(\S+)[\s\S]*ecopod/i))) return `Delta ECOPOD ${m[1]}`;
+    if ((m = n.match(/micro\s?fast\s*(\.\d+|0\.\d+)/i))) return `Bio-Microbics MicroFAST ${m[1].replace(/^\./, "0.")}`;
+    if ((m = n.match(/norweco tnt (\d+)/i))) return `Norweco TNT ${m[1]}`;
+    if ((m = n.match(/fuji clean cen\s?(\d+)/i))) return `Fuji Clean CEN${m[1]}`;
+  }
+  return "";
+}
 const parse = (s, d) => { try { return JSON.parse(s || "null") ?? d; } catch { return d; } };
 
 async function start(env, C, url, mayOpen) {
@@ -41,16 +60,24 @@ async function start(env, C, url, mayOpen) {
   const last = await one(env, "SELECT data, kind, done_on FROM svc_inspections WHERE system_id = ? AND voided IS NULL ORDER BY done_on DESC, id DESC LIMIT 1", sid), L = last ? parse(last.data, {}) : {};
   const mine = await one(env, "SELECT data FROM svc_inspections WHERE user_id = ? AND voided IS NULL ORDER BY id DESC LIMIT 1", C.user.id);
   let p = null; try { p = (await env.DB.prepare("SELECT permit_no, county, address FROM permits WHERE address LIKE ? ORDER BY id DESC LIMIT 20").bind(s.address.split(/\s+/).slice(0, 2).join(" ") + "%").all()).results.find((x) => { const a = addrKey(x.address), b = s.addr_key; return a === b || b.startsWith(a + " ") || a.startsWith(b + " "); }) || null; } catch (e) { console.log("inspection permit", String(e)); }
+  // What the jobs at this address already say: the unit, its rated size, who's booked, when they checked in, and who the contact is.
+  const near = (await all(env, "SELECT id, site_address, permit_id, sm8_uuid FROM crm_jobs WHERE active = 1 AND status IN ('Work Order', 'Completed') AND site_address LIKE ? ORDER BY id DESC", s.address.trim().split(/\s+/)[0] + "%")).filter((j) => addrKey(j.site_address) === s.addr_key).slice(0, 60);
+  const lines = near.length ? (await all(env, `SELECT name FROM crm_job_items WHERE active = 1 AND qty > 0 AND job_id IN (${near.map(() => "?").join(",")}) ORDER BY id DESC`, ...near.map((j) => j.id))).map((r) => r.name) : [];
+  const gpd = (lines.map((n) => (n.match(/\b(\d{3,4})\s*GPD\b/i) || [])[1]).find(Boolean)) || "", unit = unitFrom(lines);
+  const visit = jid ? await one(env, "SELECT v.start_at, v.checked_in_at, t.name AS staff FROM crm_visits v LEFT JOIN crm_staff t ON t.id = v.staff_id WHERE v.job_id = ? AND v.active = 1 ORDER BY (v.checked_in_at IS NOT NULL) DESC, (substr(v.start_at, 1, 10) = ?) DESC, v.start_at DESC LIMIT 1", jid, nyToday()) : null;
+  const who = jid ? await one(env, "SELECT first, last FROM crm_job_contacts WHERE job_id = ? AND active = 1 AND type = 'JOB' ORDER BY id LIMIT 1", jid) : null, contact = who ? [who.first, who.last].filter(Boolean).join(" ") : "";
+  if (!p) for (const j of near) { try { p = await env.DB.prepare("SELECT permit_no, county FROM permits WHERE id = ? OR (sm8_job_uuid IS NOT NULL AND sm8_job_uuid = ?) ORDER BY id DESC LIMIT 1").bind(j.permit_id || -1, j.sm8_uuid || "-").first(); } catch {} if (p) break; }
+  const early = visit && !visit.checked_in_at && String(visit.start_at).slice(0, 10) > nyToday(), at = visit && !early ? visit.checked_in_at || "" : "", field = C.user.role === "crew" || C.user.role === "driver";
   const parts = s.address.replace(/\s*\n\s*/g, ", ").split(","), used = k && k.status === "active";
   const routine = last && last.kind === "r1" && last.done_on >= addDays(nyToday(), -300) ? "r2" : "r1";
-  return { system_id: s.id, job_id: jid, parts: PARTS, kinds: KINDS, dates_checked: !!used, data: { op_permit: (k && k.op_permit_no) || L.op_permit || "", con_permit: s.permit_no || L.con_permit || (p && p.permit_no) || "", owner: s.customer || L.owner || "", address: parts[0].trim(), city: parts.slice(1).join(",").trim(), county: L.county || (p && p.county) || "",
-    model: s.brand || L.model || "", gpd: L.gpd || "", entity: "Septic Specialists LLC", me_permit: C.cfg.me_permit || "", tech: C.user.name, license: (mine && parse(mine.data, {}).license) || "", starts: used ? k.starts : "", ends: used ? k.ends : "", kind: routine } };
+  return { system_id: s.id, job_id: jid, parts: PARTS, kinds: KINDS, dates_checked: !!used, dates_from: k ? (used ? "contract" : "job") : "", data: { op_permit: (k && k.op_permit_no) || L.op_permit || "", con_permit: s.permit_no || L.con_permit || (p && p.permit_no) || "", owner: s.customer || contact || L.owner || "", owner_name: contact, address: parts[0].trim(), city: parts.slice(1).join(",").trim(), county: L.county || (p && p.county) || zipCounty(s.address),
+    model: s.brand || L.model || unit, gpd: L.gpd || gpd, entity: "Septic Specialists LLC", me_permit: C.cfg.me_permit || "", tech: (!field && visit && visit.staff) || C.user.name, ...(okDate(at.slice(0, 10)) && at.slice(0, 10) <= nyToday() ? { date: at.slice(0, 10), time: at.slice(11, 16) } : {}), license: (mine && parse(mine.data, {}).license) || "", starts: k ? k.starts : "", ends: k ? k.ends : "", kind: routine } };
 }
 
 async function save(env, C, b, mayOpen) {
   const cid = clean(b.client_id, 60); if (cid) { const x = await one(env, "SELECT id FROM svc_inspections WHERE client_id = ?", cid); if (x) return { ok: true, id: x.id, already: true }; }
-  const s = await one(env, "SELECT * FROM svc_systems WHERE id = ? AND active = 1", intOrNull(b.system_id)), jid = intOrNull(b.job_id); if (!s) throw new Stop("Property not found.", 404);
-  if (jid) { if (!C.perms.jobs_all && !(await canSeeJob(env, C.user, jid))) throw new Stop("That job isn't on your schedule.", 403); const j = await one(env, "SELECT site_address FROM crm_jobs WHERE id = ?", jid); if (!j || addrKey(j.site_address) !== s.addr_key) throw new Stop("That job is for a different address."); }
+  const s = await one(env, "SELECT * FROM svc_systems WHERE id = ? AND active = 1", intOrNull(b.system_id)), jid = intOrNull(b.job_id); let cust = s && s.customer_id; if (!s) throw new Stop("Property not found.", 404);
+  if (jid) { if (!C.perms.jobs_all && !(await canSeeJob(env, C.user, jid))) throw new Stop("That job isn't on your schedule.", 403); const j = await one(env, "SELECT site_address, customer_id FROM crm_jobs WHERE id = ?", jid); if (!j || addrKey(j.site_address) !== s.addr_key) throw new Stop("That job is for a different address."); cust = j.customer_id || cust; }
   else await mayOpen(env, C, s);
   const i = b.data || {}, d = { status: {}, reading: {}, note: {} };
   for (const [k, n] of Object.entries(TEXT)) d[k] = clean(i[k], n);
@@ -74,14 +101,35 @@ async function save(env, C, b, mayOpen) {
   await run(env, "UPDATE svc_inspections SET visit_id = ? WHERE id = ?", v.id, id);
   await run(env, "UPDATE svc_systems SET system_type = ifnull(system_type, 'ATU'), brand = ifnull(brand, ?) WHERE id = ?", d.model || null, s.id);
   if (d.op_permit) await run(env, "UPDATE svc_contracts SET op_permit_no = ? WHERE system_id = ? AND op_permit_no IS NULL AND status IN ('active', 'review')", d.op_permit, s.id);
-  let on_job = false;
-  if (jid) try {
-    const buf = await pdf(d, sigs), name = `ATU inspection ${d.date}.pdf`, key = `job-${jid}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
+  // The PDF goes in the customer's folder, and on the job when there is one.
+  let filed = false;
+  if (jid || cust) try {
+    const buf = await pdf(d, sigs), name = `ATU inspection ${d.date}.pdf`, key = `${jid ? "job-" + jid : "customer-" + cust}/${Date.now()}-${randomToken().slice(0, 8)}-${name}`;
     await env.CRM_FILES.put(key, buf, { httpMetadata: { contentType: "application/pdf" } });
-    const f = await run(env, "INSERT INTO crm_files (job_id, name, r2_key, mime, size, uploaded_by) VALUES (?, ?, ?, 'application/pdf', ?, ?)", jid, name, key, buf.byteLength, C.user.name);
-    await run(env, "UPDATE svc_inspections SET file_id = ? WHERE id = ?", f.meta.last_row_id, id); await systemNote(env, jid, C.user, `ATU inspection report filled out: ${d.overall === "ok" ? "operating in compliance" : "DEFICIENCY FOUND, repair required"}${failed.length ? ". Failed: " + failed.map((x) => x[1]).join(", ") : ""}`); on_job = true;
+    const f = await run(env, "INSERT INTO crm_files (job_id, customer_id, name, r2_key, mime, size, uploaded_by, tag) VALUES (?, ?, ?, ?, 'application/pdf', ?, ?, 'ATU inspection')", jid, cust || null, name, key, buf.byteLength, C.user.name);
+    await run(env, "UPDATE svc_inspections SET file_id = ? WHERE id = ?", f.meta.last_row_id, id); filed = true; if (jid) await systemNote(env, jid, C.user, `ATU inspection report filled out: ${d.overall === "ok" ? "operating in compliance" : "DEFICIENCY FOUND, repair required"}${failed.length ? ". Failed: " + failed.map((x) => x[1]).join(", ") : ""}`);
   } catch (e) { console.log("inspection pdf", String((e && e.stack) || e)); }
-  return { ok: true, id, on_job };
+  return { ok: true, id, on_job: filed && !!jid, in_folder: filed && !!cust, county: d.county, county_to: countyEmail(C.cfg, d.county), missing: missing(d) };
+}
+const missing = (d) => [["op_permit", "operating permit number"], ["me_permit", "your maintenance permit number"], ["license", "technician's license number"]].filter(([k]) => !d[k]).map((x) => x[1]);
+
+// Email the finished report to the county. The tech can send their own report, only to that county's saved address; the office can type another.
+async function toCounty(env, C, i, b) {
+  const office = C.perms.jobs_all && C.perms.texts; if (!office && i.user_id !== C.user.id) throw new Stop("Only the office or the tech who filled it out can send it.", 403);
+  if (i.voided) throw new Stop("That report was voided.", 409); if (i.county_on && !b.again) throw new Stop(`It already went to the county on ${i.county_on}.`, 409);
+  const d = parse(i.data, {}), saved = countyEmail(C.cfg, d.county), to = office ? clean(b.to, 200) || saved : saved; if (!to) throw new Stop(d.county ? `There's no email saved for ${d.county} County. Ask the office to add it in Settings.` : "The report doesn't say which county it's in."); if (!validEmail(to)) throw new Stop("Check the county's email address.");
+  // Claimed first so two people can't send it twice; put back if the email fails.
+  const was = i.county_on; if (!(await run(env, "UPDATE svc_inspections SET county_on = ?, county_to = ? WHERE id = ? AND county_on IS ?", nyToday(), to, i.id, was)).meta.changes) throw new Stop("Someone else just sent it.", 409);
+  const back = (e) => run(env, "UPDATE svc_inspections SET county_on = ?, county_to = ? WHERE id = ?", was, i.county_to || null, i.id).then(() => { throw new Stop("The email didn't go out: " + e, 502); });
+  const where = [d.address, d.city].filter(Boolean).join(", "), us = `${d.date.slice(5, 7)}/${d.date.slice(8, 10)}/${d.date.slice(0, 4)}`, L = [["Property", where], ["Owner or lessee", d.owner], ["Operating permit", d.op_permit], ["Date of inspection", us], ["Type", KINDS[d.kind]], ["Result", d.overall === "ok" ? "Operating in compliance" : "Deficiency found, repair required"], ["Technician", d.tech]].filter(([, v]) => v), note = clean(b.note, 1000);
+  let file; try { const u = await pdf(d, parse(i.sigs, {}), { ...i, county_on: nyToday() }); let s = ""; for (let n = 0; n < u.length; n += 0x8000) s += String.fromCharCode.apply(null, u.subarray(n, n + 0x8000)); file = btoa(s); } catch (e) { console.log("county pdf", String(e)); return back("the PDF couldn't be made"); }
+  const intro = "Hello,\n\nAttached is the aerobic treatment unit maintenance inspection report for the property below, for your records.", end = `Please reply to this email with any questions.\n\nThank you,\n${COMPANY.name}\n${COMPANY.phone}`;
+  const r = await sendMail(env, { to, cc: [COMPANY.email], replyTo: COMPANY.email, subject: `ATU maintenance inspection report: ${where}`, text: [intro, L.map(([k, v]) => `${k}: ${v}`).join("\n"), note, end].filter(Boolean).join("\n\n"),
+    html: `<div style="font-family:Arial,Helvetica,sans-serif;font-size:15px;line-height:1.5;color:#1B2416">${esc(intro).replace(/\n/g, "<br>")}<table style="margin:14px 0">${L.map(([k, v]) => `<tr><td style="padding:3px 14px 3px 0;color:#5A6652">${esc(k)}</td><td><b>${esc(v)}</b></td></tr>`).join("")}</table>${note ? `<p>${esc(note).replace(/\n/g, "<br>")}</p>` : ""}${esc(end).replace(/\n/g, "<br>")}</div>`,
+    attachments: [{ filename: `ATU inspection ${clean(d.address, 60).replace(/[^\w .-]+/g, " ")} ${d.date}.pdf`, content: file }] });
+  if (!r.ok) return back(r.error);
+  if (i.job_id) await systemNote(env, i.job_id, C.user, `ATU inspection report emailed to ${d.county ? d.county + " County" : "the county"} (${to})`).catch(() => {});
+  return { ok: true, to };
 }
 
 /* ---------- the report as a PDF (blank when d is null) ---------- */
@@ -123,7 +171,9 @@ export async function pdf(d, sigs = {}, o = {}) {
 
 export async function handleInspections(request, env, C, path, method, url, need, mayOpen) {
   let m; const send = (b, name) => new Response(b, { headers: { "Content-Type": "application/pdf", "Content-Disposition": `inline; filename="${name}"`, "Cache-Control": "private, no-store" } });
-  if (path === "/inspections" && method === "GET") { need("jobs_all"); return json({ today: nyToday(), me_permit: C.cfg.me_permit || "", items: await all(env, "SELECT i.id, i.system_id, i.job_id, i.kind, i.done_on, i.tech, i.overall, i.mars_on, i.county_on, i.emailed_on, i.voided, json_extract(i.data, '$.owner_got') AS owner_got, s.address, c.name AS customer FROM svc_inspections i JOIN svc_systems s ON s.id = i.system_id LEFT JOIN crm_customers c ON c.id = s.customer_id ORDER BY i.done_on DESC, i.id DESC LIMIT 200") }); }
+  if (path === "/inspections" && method === "GET") { need("jobs_all"); return json({ today: nyToday(), me_permit: C.cfg.me_permit || "", items: await all(env, "SELECT i.id, i.system_id, i.job_id, i.kind, i.done_on, i.tech, i.overall, i.mars_on, i.county_on, i.county_to, i.emailed_on, i.voided, json_extract(i.data, '$.county') AS county, json_extract(i.data, '$.owner_got') AS owner_got, s.address, c.name AS customer FROM svc_inspections i JOIN svc_systems s ON s.id = i.system_id LEFT JOIN crm_customers c ON c.id = s.customer_id ORDER BY i.done_on DESC, i.id DESC LIMIT 200") }); }
+  if ((m = path.match(/^\/inspections\/(\d+)\/county$/))) { const i = await one(env, "SELECT * FROM svc_inspections WHERE id = ?", +m[1]); if (!i) throw new Stop("Not found.", 404); if (method === "POST") return json(await toCounty(env, C, i, await readJson(request)));
+    if (method === "GET") { if (i.user_id !== C.user.id) need("jobs_all"); const d = parse(i.data, {}); return json({ county: d.county, to: countyEmail(C.cfg, d.county), sent: i.county_on, sent_to: i.county_to, can_edit: !!(C.perms.jobs_all && C.perms.texts), overall: d.overall, missing: missing(d) }); } }
   if (path === "/inspections/start" && method === "GET") return json(await start(env, C, url, mayOpen));
   if (path === "/inspections" && method === "POST") return json(await save(env, C, await readJson(request), mayOpen));
   if (path === "/inspections/blank.pdf" && method === "GET") return send(await pdf(null), "ATU inspection blank.pdf");

@@ -988,7 +988,7 @@ async function uploadFiles(request, env, user, jobId) {
 async function getFile(env, user, id, url) {
   const f = await env.CRM_DB.prepare("SELECT * FROM crm_files WHERE id = ?").bind(id).first();
   if (!f || (f.deleted_at && !isOffice(user))) return bad("File not found.", 404);
-  if (f.job_id && !(await canSeeJob(env, user, f.job_id))) return bad("Not allowed.", 403);
+  if (f.job_id ? !(await canSeeJob(env, user, f.job_id)) : f.customer_id && !isOffice(user)) return bad("Not allowed.", 403);
   if (!env.CRM_FILES) return bad("File storage isn't connected.", 503);
   // ServiceM8 attachment not copied yet: pull it in now and keep it.
   if (!f.r2_key && f.sm8_uuid) {
@@ -1351,12 +1351,15 @@ async function getCustomer(env, id, user) {
   const c = await env.CRM_DB.prepare("SELECT * FROM crm_customers WHERE id = ?").bind(id).first();
   if (!c) return bad("Customer not found.", 404);
   delete c.raw;
-  const also = await sameCustomer(env, c), ids = [id, ...also.map((x) => x.id)].slice(0, 60), inIds = ids.map(() => "?").join(",");
-  const [contacts, jobs] = await Promise.all([
+  const also = await sameCustomer(env, c), ids = [id, ...also.map((x) => x.id)].slice(0, 60), inIds = ids.map(() => "?").join(","), in45 = ids.slice(0, 45).map(() => "?").join(",");
+  const [contacts, jobs, docs] = await Promise.all([
     env.CRM_DB.prepare("SELECT * FROM crm_customer_contacts WHERE customer_id = ? AND active = 1 ORDER BY is_primary DESC, id").bind(id).all(),
     env.CRM_DB.prepare(`${JOB_SELECT.replace("j.total,", "j.total, ifnull(j.amount_paid, 0) AS amount_paid, j.invoice_date, j.created_at,")} WHERE j.customer_id IN (${inIds}) AND j.active = 1 ORDER BY COALESCE(j.completion_date, j.job_date, j.created_at) DESC, j.id DESC LIMIT 1000`).bind(...ids).all(),
+    // The customer's folder: papers filed to the customer, and the PDFs on any of their jobs.
+    env.CRM_DB.prepare(`SELECT f.id, f.name, f.tag, f.created_at, f.uploaded_by, f.job_id, j.job_no, j.site_address FROM crm_files f LEFT JOIN crm_jobs j ON j.id = f.job_id WHERE f.deleted_at IS NULL
+      AND (f.customer_id IN (${in45}) OR (f.job_id IN (SELECT id FROM crm_jobs WHERE active = 1 AND customer_id IN (${in45})) AND (f.mime = 'application/pdf' OR lower(f.name) LIKE '%.pdf'))) ORDER BY f.created_at DESC, f.id DESC LIMIT 300`).bind(...ids.slice(0, 45), ...ids.slice(0, 45)).all(),
   ]);
-  const out = { customer: c, contacts: contacts.results, jobs: jobs.results, also: also.map((x) => ({ id: x.id, name: x.name, address: x.address })) };
+  const out = { customer: c, contacts: contacts.results, jobs: jobs.results, docs: docs.results, also: also.map((x) => ({ id: x.id, name: x.name, address: x.address })) };
   if (can(user, "billing") || can(user, "payments")) out.money = await customerMoney(env, ids, inIds);
   else for (const j of out.jobs) { delete j.amount_paid; }
   return json(out);

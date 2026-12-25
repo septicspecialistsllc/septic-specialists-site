@@ -18,7 +18,7 @@ import { permsFor } from "./perms.js";
 import { getSetting, setSetting, myStaff, canSeeJob, ensureToken, systemNote, COMPANY } from "./crm.js";
 import { handleBusiness, expiring } from "./business.js";
 import { handlePhone } from "./phone.js";
-import { handleInspections, INSPECTION_SCHEMA } from "./atuform.js";
+import { handleInspections, INSPECTION_SCHEMA, COUNTY_EMAILS } from "./atuform.js";
 
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS svc_systems (
@@ -72,7 +72,7 @@ export const SCHEMA = [
     token_hash TEXT PRIMARY KEY, kind TEXT NOT NULL, email TEXT NOT NULL, ip TEXT, expires_at INTEGER NOT NULL, at INTEGER NOT NULL)`,
 ];
 let ready = null;
-export const ensureService = (env) => (ready ||= env.CRM_DB.batch([...SCHEMA, ...INSPECTION_SCHEMA].map((s) => env.CRM_DB.prepare(s))).catch((e) => { ready = null; throw e; }));
+export const ensureService = (env) => (ready ||= env.CRM_DB.batch([...SCHEMA, ...INSPECTION_SCHEMA].map((s) => env.CRM_DB.prepare(s))).then(() => env.CRM_DB.prepare("ALTER TABLE svc_inspections ADD COLUMN county_to TEXT").run().catch((e) => { if (!/duplicate column/i.test(String(e))) throw e; })).catch((e) => { ready = null; throw e; }));
 
 export class Stop extends Error { constructor(m, code = 400) { super(m); this.code = code; } }
 export const intOrNull = (v) => (v === null || v === undefined || v === "" || !Number.isFinite(Number(v)) ? null : Math.trunc(Number(v)));
@@ -86,7 +86,7 @@ export const isJea = (n) => /\b(jea|buckman)\b/i.test(n || "");
 const dateIn = (v, label, need) => { const s = clean(v, 10); if (!s) { if (need) throw new Stop(`Enter ${label}.`); return null; } if (!okDate(s)) throw new Stop(`Check ${label}.`); return s; };
 
 export const DEFAULT_CFG = { sending: false, customer_login: false, phone_on: false, phone_transfer: "", interval: 36, lead_days: 30, truck_gallons: 2500, stop_gallons: 1000,
-  sand_load: 160, dump_fee_1000: null, dump_fee_jea: null, me_permit: "", close_target: null, digest: true, est_days: [3, 10, 30] };
+  sand_load: 160, dump_fee_1000: null, dump_fee_jea: null, me_permit: "", county_emails: {}, close_target: null, digest: true, est_days: [3, 10, 30] };
 export async function cfgOf(env) { try { return { ...DEFAULT_CFG, ...JSON.parse((await getSetting(env, "service_cfg")) || "{}") }; } catch { return { ...DEFAULT_CFG }; } }
 
 // One key per property: "5101 Fremont Street, Jacksonville, FL 32210" and "5101 fremont st jacksonville fl" are the same place.
@@ -169,7 +169,7 @@ async function systemOne(env, C, id) {
   await mayOpen(env, C, s); s.next_due = nextDue(s, C.cfg.interval);
   const street = s.address.split(/\s+/)[0];
   const jobs = (await all(env, `SELECT j.id, j.job_no, j.status, j.site_address, j.completion_date, j.job_date, c.name AS cat FROM crm_jobs j LEFT JOIN crm_categories c ON c.id = j.category_id WHERE j.active = 1 AND j.site_address LIKE ? ORDER BY j.id DESC`, street + "%")).filter((j) => addrKey(j.site_address) === s.addr_key);
-  return { system: s, default_interval: C.cfg.interval, jobs: C.perms.jobs_all ? jobs : [], inspections: await all(env, "SELECT id, kind, done_on, tech, overall, voided FROM svc_inspections WHERE system_id = ? ORDER BY done_on DESC, id DESC", id), photos: await all(env, "SELECT id, by_name, at FROM svc_photos WHERE system_id = ? ORDER BY id DESC", id),
+  return { system: s, default_interval: C.cfg.interval, jobs: C.perms.jobs_all ? jobs : [], inspections: await all(env, "SELECT id, kind, done_on, tech, overall, voided, county_on, user_id = " + Number(C.user.id) + " AS mine FROM svc_inspections WHERE system_id = ? ORDER BY done_on DESC, id DESC", id), photos: await all(env, "SELECT id, by_name, at FROM svc_photos WHERE system_id = ? ORDER BY id DESC", id),
     contracts: C.perms.jobs_all ? await all(env, "SELECT * FROM svc_contracts WHERE system_id = ? ORDER BY ends DESC", id) : [], visits: await all(env, "SELECT * FROM svc_atu_visits WHERE system_id = ? ORDER BY ifnull(done_on, due_on) DESC", id) };
 }
 async function saveSystem(env, C, id, b) {
@@ -436,7 +436,7 @@ async function home(env, C) {
     o.mars = await n("SELECT COUNT(*) n FROM svc_inspections WHERE voided IS NULL AND mars_on IS NULL");
     o.expiring = (await expiring(env)).length; o.picked = await n("SELECT COUNT(*) n FROM svc_options WHERE status = 'chosen'"); }
   o.undumped = await n(`SELECT COUNT(*) n FROM svc_hauls WHERE load_id IS NULL AND voided IS NULL${C.perms.schedule ? "" : " AND user_id = " + Number(C.user.id)}`);
-  return { user: { name: C.user.name, role: C.user.role }, perms: C.perms, cfg: C.cfg, counts: o, seeded: await getSetting(env, "service_seeded"), today };
+  return { user: { name: C.user.name, role: C.user.role }, perms: C.perms, cfg: { ...C.cfg, county_emails: { ...COUNTY_EMAILS, ...C.cfg.county_emails } }, counts: o, seeded: await getSetting(env, "service_seeded"), today };
 }
 async function saveCfg(env, C, b) {
   if (C.user.role !== "admin") throw new Stop("Only an admin can change these.", 403);
@@ -445,8 +445,9 @@ async function saveCfg(env, C, b) {
   for (const [k, lo, hi, l] of [["interval", 1, 120, "Months between pump-outs"], ["lead_days", 1, 180, "Days ahead"], ["truck_gallons", 100, 20000, "Truck size"], ["stop_gallons", 50, 20000, "Usual gallons per stop"], ["sand_load", 0, 5000, "Sand cost"], ["dump_fee_1000", 0, 5000, "Dump fee"], ["dump_fee_jea", 0, 5000, "JEA fee per dump"]])
     if (k in b) { const v = numOrNull(b[k]); if (v === null ? !k.startsWith("dump_fee") : v < lo || v > hi) throw new Stop(`${l} has to be from ${lo} to ${hi}.`); c[k] = v; }
   if ("phone_transfer" in b) c.phone_transfer = clean(b.phone_transfer, 30);
+  if ("county_emails" in b) { const o = {}; for (const line of String(b.county_emails).split("\n").map((x) => x.trim()).filter(Boolean).slice(0, 67)) { const m = line.match(/^([A-Za-z. ]{2,40}?)\s*[:,-]\s*(\S+@\S+)$/); if (!m || !validEmail(m[2])) throw new Stop(`Write each county like this: Putnam: name@flhealth.gov (check "${line.slice(0, 40)}")`); o[clean(m[1].replace(/\bcounty\b/i, ""), 40)] = m[2]; } c.county_emails = o; }
   if ("me_permit" in b) c.me_permit = clean(b.me_permit, 60);
-  await setSetting(env, "service_cfg", JSON.stringify(c)); return { ok: true, cfg: c };
+  await setSetting(env, "service_cfg", JSON.stringify(c)); return { ok: true, cfg: { ...c, county_emails: { ...COUNTY_EMAILS, ...c.county_emails } } };
 }
 export async function hubService(env, user, out) {
   try {

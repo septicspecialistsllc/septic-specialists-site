@@ -1,7 +1,7 @@
 // Service app: opens without a signal. The app itself is saved on the phone; the last tank records and hauling screen seen are kept
 // by app.js, which also holds pick-ups logged offline and sends them when the signal is back.
-const CACHE = "service-v3";
-const SHELL = ["/service/", "/service/app.js?v=3", "/crm/app.css?v=38", "/service/icon-192.png"];
+const CACHE = "service-v4";
+const SHELL = ["/service/", "/service/app.js?v=4", "/crm/app.css?v=38", "/service/icon-192.png"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x.startsWith("service-") && x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (e) => {

@@ -4001,6 +4001,7 @@ function send(body) {
         <dt>Email</dt><dd>${c.email ? `<a href="mailto:${esc(c.email)}">${esc(c.email)}</a>` : "—"}</dd><dt>Billing</dt><dd>${esc(c.billing_address || c.address || "—")}</dd></dl>
         <label class="check" style="margin-top:10px"><input type="checkbox" data-custdep ${c.no_deposit ? "" : "checked"}> Ask for a deposit when they approve an estimate${S.meta.default_deposit_pct ? ` (${S.meta.default_deposit_pct}%)` : " (the default is off)"}</label>
         ${c.notes ? `<p style="margin-top:10px;white-space:pre-wrap">${esc(c.notes)}</p>` : ""}</div>
+        <div class="card"><h3>Documents<span class="count">${(d.docs || []).length}</span></h3><div data-docs></div></div>
         <div class="card"><h3>Contacts</h3>${d.contacts.map((x) => `<div class="contact"><div class="bd"><div class="ty">${esc(x.type || "")}${x.is_primary ? " · PRIMARY" : ""}</div><b>${esc([x.first, x.last].filter(Boolean).join(" "))}</b>
           <div class="mini">${[tel(x.mobile), tel(x.phone), esc(x.email || "")].filter(Boolean).join(" · ")}</div></div></div>`).join("") || `<div class="none">No contacts.</div>`}</div>
         <div class="card" id="collect">${loading()}</div></div></div>`);
@@ -4017,6 +4018,12 @@ function send(body) {
       $app.querySelectorAll("[data-hf] [data-f]").forEach((b) => b.addEventListener("click", () => { f = b.dataset.f; $app.querySelectorAll("[data-hf] .chip").forEach((x) => x.classList.toggle("on", x === b)); paint(); }));
       if (hq) hq.addEventListener("input", paint);
       paint();
+    }
+    {
+      const box = $app.querySelector("[data-docs]"), docs = d.docs || [];
+      const paint = (n) => { box.innerHTML = docs.slice(0, n).map((f) => `<div class="doc"><a class="name" target="_blank" rel="noopener" href="/api/crm/files/${f.id}">${esc(f.name)}<small>${esc([f.tag, when(f.created_at), f.job_no ? "job #" + f.job_no : "", String(f.site_address || "").split(",")[0]].filter(Boolean).join(" · "))}</small></a></div>`).join("") + (docs.length > n ? `<button type="button" class="btn small ghost" data-more>Show all ${docs.length}</button>` : "") || `<div class="none">No documents yet. PDFs from their jobs and ATU inspections show up here.</div>`;
+        const b = box.querySelector("[data-more]"); if (b) b.addEventListener("click", () => paint(docs.length)); };
+      paint(8);
     }
     $app.querySelector("[data-edit]").addEventListener("click", () => customerSheet(c, () => showCustomer(id)));
     $app.querySelector("[data-custdep]").addEventListener("change", async (e) => {
