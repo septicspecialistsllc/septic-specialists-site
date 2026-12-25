@@ -137,14 +137,21 @@
   }
   const suggest = () => window.Suggest.open();
 
+  let turn = 0;
   async function boot() {
+    const n = ++turn;
     try {
-      const st = await api("/api/permits/auth/status");
+      const st = await api("/api/permits/auth/status"); if (n !== turn) return;
       if (!st.user) return login();
       if (location.hash === "#/suggestions") return showSuggestions();
       if (location.hash === "#/crew") return await showCrew();
-      render(await api("/api/crm/hub"));
-    } catch (e) { $app.innerHTML = `<div class="empty">${esc(e.message)}</div>`; }
+      const d = await api("/api/crm/hub"); if (n === turn) render(d);
+    } catch (e) {
+      // Refreshing a page that's already up: leave it there. It refreshes again next time.
+      if (n !== turn || (document.querySelector(".aps, .tiles") && !location.hash.startsWith("#/crew"))) return;
+      $app.innerHTML = `<div class="empty" role="alert"><p>${esc(e.message)}</p><button type="button" class="btn primary" id="again" style="margin-top:14px;min-height:52px">Try again</button></div>`;
+      document.getElementById("again").addEventListener("click", (ev) => { ev.target.disabled = true; ev.target.textContent = "Loading…"; boot(); });
+    }
   }
   // Refresh the counts when the page comes back into view (e.g. after using one of the apps).
   document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible" && document.querySelector(".tiles, .aps")) boot(); });

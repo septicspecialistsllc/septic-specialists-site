@@ -155,7 +155,7 @@
         let bin = ""; for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
         let r;
         try { r = await api(`/receipts/${receipt.id}/pdf`, { method: "POST", body: { pdf_b64: btoa(bin), email: $("[data-email]").checked && !$("[data-email]").disabled ? "1" : "0" } }); }
-        catch (e) { throw new Error(e.message === "Failed to fetch" ? `Receipt ${receipt.receipt_no} is saved, but sending the PDF failed — tell the office so they can finish it.` : e.message); }
+        catch (e) { throw new Error(e instanceof TypeError ? `Receipt ${receipt.receipt_no} is saved, but sending the PDF failed — tell the office so they can finish it.` : e.message); }
         setupCache = null;
         s.body.innerHTML = `<div class="rc-done"><div style="font-size:2.4rem">✅</div><div class="mini">Receipt</div><div class="no">${esc(receipt.receipt_no)}</div>${(closed || []).length ? `<div class="mini">All loads delivered. Work order ${esc(closed.join(", "))} closed.</div>` : ""}
           <p>${esc(receipt.loads)} load${receipt.loads == 1 ? "" : "s"} of ${esc(receipt.material)} from ${esc(receipt.supplier_name)} · saved to job #${esc(job.job_no)}.</p>

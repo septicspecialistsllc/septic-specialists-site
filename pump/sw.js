@@ -1,7 +1,7 @@
 // Service app: opens without a signal. The app itself is saved on the phone; the last tank records and hauling screen seen are kept
 // by app.js, which also holds pick-ups logged offline and sends them when the signal is back.
-const CACHE = "pump-v2";
-const SHELL = ["/pump/", "/service/app.js?v=9", "/service/gauge.js?v=2", "/service/app.css?v=1", "/crm/app.css?v=38", "/pump/icon-192.png"];
+const CACHE = "pump-v3";
+const SHELL = ["/pump/", "/service/app.js?v=9", "/service/gauge.js?v=2", "/portal/net.js?v=1", "/service/app.css?v=1", "/crm/app.css?v=38", "/pump/icon-192.png"];
 self.addEventListener("install", (e) => e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())));
 self.addEventListener("activate", (e) => e.waitUntil(caches.keys().then((k) => Promise.all(k.filter((x) => x.startsWith("pump-") && x !== CACHE).map((x) => caches.delete(x)))).then(() => self.clients.claim())));
 self.addEventListener("fetch", (e) => {
