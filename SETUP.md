@@ -360,3 +360,9 @@ Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien,
 - **Agent:** uses `ANTHROPIC_API_KEY`. It can look up, fill in and prepare. It can't approve, file or mark anything done.
 - **Certified mail (Stamps.com):** `worker/stamps.js`, REST API "SERA". Secrets `STAMPS_CLIENT_ID` and `STAMPS_CLIENT_SECRET` from developer.stamps.com, redirect address `<site>/api/paralegal/stamps/callback`, then Paralegal → Settings → Connect. Starts in practice mode (free sample labels). A person buys each label; tracking is checked on weekday mornings.
 - **Nothing is filed automatically.** Recording is done in Simplifile and court filing at myflcourtaccess.com, by a person.
+
+## Tanks & service app (/service)
+- Tank records, reminder drafts, ATU contracts, hauling log, pump routes, job profit, estimate options, renewals, scoreboard. Tables `svc_*` in septic-crm are created on first use (copy: crm-db/030-service.sql).
+- Customers are never messaged automatically. Reminder emails need the switch in Service → Settings AND a person pressing Send.
+- Customer login (/account) and the automated phone line are off until switched on in Service → Settings.
+- Phone line: Twilio number → Voice webhook (POST) `https://<site>/api/service/public/phone/voice`, then forward the office line to it after hours or on no answer.

@@ -29,15 +29,15 @@ import { sm8SetStaffActive } from "./crm.js";
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
 const MAX_FILE = 25 * 1024 * 1024;
-const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"];
-const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", marketing: "Marketing", staff: "Staff" };
+const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"];
+const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", service: "Tanks & service", marketing: "Marketing", staff: "Staff" };
 // Marketing: owners (admins) only by default; office staff only when switched on for them in Staff → Access.
 const OPT_IN = { staff: ["marketing"] };
 const ROLE_APPS = {
-  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"],
-  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "marketing", "staff"],
-  crew: ["crm", "inventory", "driver", "fleet", "helper", "staff"],
-  driver: ["crm", "driver", "fleet", "helper", "staff"],
+  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"],
+  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"],
+  crew: ["crm", "inventory", "driver", "fleet", "helper", "service", "staff"],
+  driver: ["crm", "driver", "fleet", "helper", "service", "staff"],
   inspector: ["permits"],
 };
 const ROLES = [

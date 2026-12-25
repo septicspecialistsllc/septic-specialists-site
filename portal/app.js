@@ -15,6 +15,7 @@
     paralegal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v16M8 20h8M5 7h14M5 7l-3 7h6zM19 7l-3 7h6z"/></svg>',
     training: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 9l10-5 10 5-10 5zM6 11.500V16c2 2.500 10 2.500 12 0v-4.500M22 9v6"/></svg>',
     marketing: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13"/></svg>',
+    service: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="9" width="18" height="11" rx="3"/><path d="M7 9V6h4v3M15 9V7h2v2M3 14h18"/></svg>',
     idea: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 0-3.6 10.8c.6.5 1 1.2 1 2V16h5.2v-.2c0-.8.4-1.5 1-2A6 6 0 0 0 12 3z"/></svg>',
   };
   let me = null;
@@ -99,6 +100,13 @@
       <div class="quick"><a href="/fleet/">Scan</a>${f.manage ? `<a href="/fleet/#/due">Due</a><a href="/fleet/#/problems">Problems</a><a href="/fleet/#/log">Who used what</a>` : `<a href="/fleet/#/log">My history</a>`}</div>
       ${f.manage ? stats(stat(f.out, "Out now"), stat(f.due, "Service due", "warn"), stat(f.issues, "Problems", "bad")) : stats(stat(f.mine, "Out to you", "warn"), stat(f.out, "Out now"), stat(f.down, "Down"))}
       <a class="open" href="/fleet/">Open Fleet <span>›</span></a></div>`);
+    }
+    if (d.apps.service) {
+      const k = d.service || {}, all = P("jobs_all");
+      tiles.push(`<div class="tile service"><a class="hd" href="/service/"><div class="ico">${I.service}</div><div><h2>Tanks & service</h2><div class="d">${all ? "Tank records, reminders, ATU contracts, hauling log, routes and job profit" : "Where the lid is, and the hauling log"}</div></div></a>
+      <div class="quick"><a href="/service/#/tanks">Find a tank</a><a href="/service/#/hauling">Hauling log</a>${all && P("schedule") ? `<a href="/service/#/route">Pump route</a>` : ""}</div>
+      ${stats(all ? lstat(k.drafts, "Reminders", "/service/#/reminders") : "", all ? lstat(k.visits, "ATU visits due", "/service/#/atu") : "", lstat(k.undumped, "Not dumped", "/service/#/hauling"))}
+      <a class="open" href="/service/">Open Tanks & service <span>›</span></a></div>`);
     }
     if (d.apps.marketing) {
       const k = d.marketing || {};

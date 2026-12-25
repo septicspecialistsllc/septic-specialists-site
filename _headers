@@ -43,3 +43,12 @@
 /training/*
   X-Robots-Tag: noindex, nofollow
   Cache-Control: no-cache
+
+/service/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache
+
+/account/*
+  X-Robots-Tag: noindex, nofollow
+  Cache-Control: no-cache
+  Referrer-Policy: no-referrer

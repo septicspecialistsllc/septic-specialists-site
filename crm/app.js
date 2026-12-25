@@ -1824,6 +1824,7 @@
           if (out && !j.work_done) setTimeout(() => { toast("Write what you did for the invoice before you go", 4000); try { wireWorkDone(j, reload, true); } catch {} }, 1200);
         } catch (e) { toast(e.message); }
       } },
+      { k: "tank", label: "Tank record", short: "Tank", icon: "🛢️", ok: !!addr, run: () => { location.href = "/service/#/job/" + j.id; } },
       { k: "helper", label: "Field Helper", short: "Helper", icon: "🔧", run: () => { location.href = "/helper/?job=" + j.id; } },
       { k: "directions", label: "Navigate", icon: "🧭", ok: !!addr, run: () => navigateTo(nv ? { ...nv, job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng } : { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng }) },
       { k: "call", label: "Call customer", icon: "📞", ok: !!phone, run: () => { location.href = "tel:" + String(phone).replace(/[^\d+]/g, ""); } },

@@ -28,6 +28,7 @@ import { hubStaff } from "./staff.js";
 import { hubFleet } from "./fleet.js";
 import { hubParalegal } from "./legal.js";
 import { hubMarketing } from "./marketing.js";
+import { hubService } from "./service.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
@@ -495,6 +496,7 @@ async function hub(env, user) {
   await hubFleet(env, user, out);
   await hubParalegal(env, user, out);
   await hubMarketing(env, user, out);
+  await hubService(env, user, out);
   return json(out);
 }
 
@@ -1994,7 +1996,7 @@ export async function saveItem(request, env, user, itemId, jobId, ctx, { reprice
   return json({ ok: true, id, totals, warnings });
 }
 
-async function deleteItem(env, user, id, ctx, { reprice = true } = {}) {
+export async function deleteItem(env, user, id, ctx, { reprice = true } = {}) {
   const it = await env.CRM_DB.prepare("SELECT * FROM crm_job_items WHERE id = ? AND active = 1").bind(id).first();
   if (!it) return bad("That line is gone.", 404);
   await env.CRM_DB.prepare("UPDATE crm_job_items SET active = 0 WHERE id = ?").bind(id).run();

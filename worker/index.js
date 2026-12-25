@@ -34,6 +34,8 @@ import { handleStaff, gate as staffGate } from "./staff.js";
 import { handleFleet } from "./fleet.js";
 import { handleHelper } from "./helper.js";
 import { handleLegal, legalMorning } from "./legal.js";
+import { handleService, serviceMorning } from "./service.js";
+import { handleCustomer } from "./customer.js";
 
 const MODEL = "claude-sonnet-5-5";
 const TZ = "America/New_York";
@@ -58,6 +60,8 @@ export default {
     if (url.pathname === "/api/staff" || url.pathname.startsWith("/api/staff/")) return handleStaff(request, env, ctx);
     if (url.pathname === "/api/helper" || url.pathname.startsWith("/api/helper/")) return handleHelper(request, env, ctx);
     if (url.pathname === "/api/paralegal" || url.pathname.startsWith("/api/paralegal/")) return handleLegal(request, env, ctx);
+    if (url.pathname === "/api/service" || url.pathname.startsWith("/api/service/")) return handleService(request, env, ctx);
+    if (url.pathname.startsWith("/api/customer/")) return handleCustomer(request, env, ctx);
     if (url.pathname === "/api/marketing" || url.pathname.startsWith("/api/marketing/")) return handleMarketing(request, env, ctx);
     if (url.pathname === "/api/fleet" || url.pathname.startsWith("/api/fleet/")) return handleFleet(request, env, ctx);
     // App access set in the Staff app (a login can have CRM, Permits, Inventory or Truck receipts switched off).
@@ -117,6 +121,9 @@ export default {
     const wd = new Intl.DateTimeFormat("en-US", { timeZone: TZ, weekday: "short" }).format(new Date());
     if (kind === "morning" && !["Sat", "Sun"].includes(wd))
       ctx.waitUntil(inventoryMorningDigest(env, SITE_URL).catch((e) => console.log("inventory digest error", String(e))));
+    // Service app: bring in newly finished jobs, refresh the reminder drafts (nothing is sent to customers), Monday renewals email to the office.
+    if (kind === "morning" && env.CRM_DB)
+      ctx.waitUntil(serviceMorning(env, SITE_URL).then((r) => console.log("service morning", JSON.stringify(r))).catch((e) => console.log("service morning error", String(e))));
     // Paralegal app: prepare the notices, demand letters and liens that are due (drafts only) and email the office the deadlines.
     if (kind === "morning" && !["Sat", "Sun"].includes(wd))
       ctx.waitUntil(legalMorning(env, SITE_URL).then((r) => console.log("paralegal morning", JSON.stringify(r))).catch((e) => console.log("paralegal morning error", String(e))));
