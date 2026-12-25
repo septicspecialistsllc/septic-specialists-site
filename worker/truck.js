@@ -129,17 +129,28 @@ function dumpPoints(E, stops, from, on) {
   go(0, on); const out = []; let load = on; for (let i = 0; i <= stops.length; i++) { const d = memo.get(i + "|" + load).dump; out.push(d); if (i < stops.length) load = (d ? 0 : load) + Math.min(stops[i].gallons, E.cap); } return out;
 }
 // E: { d, shop, dump, cap, minRoom, closed, pumpMin, dumpMin, endDump = empty a nearly full truck before going home }. now = null for a day that hasn't started.
-export function timeRun(E, list, { from, on, now = null, fresh = true }) {
+// The cheapest dump times come first. If they put a dump after closing or make a customer late, every other set of dump times is tried,
+// including going home nearly full and dumping in the morning.
+export function timeRun(E, list, opt) {
+  const base = runOnce(E, list, opt), hurt = (r) => r.legs.filter((l) => l.hours).length * 1e6 + r.legs.reduce((a, l) => a + (l.late || 0), 0) * 1e3 + r.dumps * 300 + r.drive + (E.endDump && r.end_on && E.cap - r.end_on < E.minRoom ? 400 : 0), n = base.stops;
+  if (E.quick || n > 7 || E.closed || !base.legs.some((l) => l.hours || l.late)) return base;
+  let best = base; for (let m = 0; m < 2 ** (n + 1); m++) { const r = runOnce(E, list, opt, Array.from({ length: n + 1 }, (_, i) => !!(m >> i & 1))); if (r && hurt(r) < hurt(best)) best = r; } return best;
+}
+function runOnce(E, list, { from, on, now = null, fresh = true }, forced) {
   // A tank bigger than the truck takes more than one trip.
   let stops = list.flatMap((s) => { if (s.gallons <= E.cap || E.closed) return [s]; const n = Math.ceil(s.gallons / E.cap); return Array.from({ length: n }, (_, i) => ({ ...s, gallons: i < n - 1 ? E.cap : s.gallons - E.cap * (n - 1), part: i + 1, parts: n })); });
   const nofit = [], canDump = !E.closed && E.dump && E.dump.lat; let load = on;
   if (!canDump) stops = stops.filter((s) => { if (load + s.gallons > E.cap) { nofit.push(s); return false; } load += s.gallons; return true; });
-  const D = canDump ? dumpPoints(E, stops, from, on) : stops.map(() => false).concat(false), legs = []; let t, at = from, mins = 0, miles = 0, dumps = 0, rough = false; load = on;
+  if (forced && !canDump) return null;
+  if (forced) { let l = on; for (let i = 0; i <= stops.length; i++) { if (forced[i]) { if (!l) return null; l = 0; } if (i < stops.length && (l += stops[i].gallons) > E.cap) return null; } }
+  const D = forced || (canDump ? dumpPoints(E, stops, from, on) : stops.map(() => false).concat(false)), legs = []; let t, at = from, mins = 0, miles = 0, dumps = 0, rough = false; load = on;
   const go = (to) => { const x = E.d(at, to); if (x.rough) rough = true; mins += x.min; miles += x.miles; at = to; return x; };
   const lead = !stops.length ? 0 : D[0] ? E.d(from, E.dump).min + E.dumpMin + E.d(E.dump, stops[0]).min : E.d(from, stops[0]).min;
   const first = stops.length ? (stops[0].ws ?? E.dayStart) - lead : now ?? E.dayStart; t = now === null ? first : fresh ? Math.max(now, first) : now;
+  // No point getting to the dump station before it opens.
+  if (D[0] && E.open) t = Math.max(t, toMin(E.open) - E.d(from, E.dump).min);
   const leave = t;
-  const dump = () => { const x = go(E.dump), eta = t + x.min; t = eta + E.dumpMin; dumps++; legs.push({ dump: true, name: E.dump.name, address: E.dump.address, drive: x.min, miles: x.miles, eta: hhmm(eta), done: hhmm(t), gallons: load, hours: (E.open && eta < toMin(E.open)) || (E.close && t > toMin(E.close)) || undefined }); load = 0; };
+  const dump = () => { const x = go(E.dump), eta = Math.max(t + x.min, E.open ? toMin(E.open) : 0); t = eta + E.dumpMin; dumps++; legs.push({ dump: true, name: E.dump.name, address: E.dump.address, drive: x.min, miles: x.miles, eta: hhmm(eta), done: hhmm(t), gallons: load, hours: (E.close && t > toMin(E.close)) || undefined }); load = 0; };
   stops.forEach((s, i) => {
     if (D[i]) dump();
     const x = go(s), eta = t + x.min, start = s.ws === undefined || s.ws === null ? eta : Math.max(eta, s.ws); load += s.gallons;
@@ -149,11 +160,12 @@ export function timeRun(E, list, { from, on, now = null, fresh = true }) {
   });
   if (D[stops.length]) dump();
   const finish = t; let home = null; if (E.shop && legs.length) { const x = go(E.shop); home = { drive: x.min, miles: x.miles, eta: hhmm(t + x.min) }; }
-  return { legs, home, leave: hhmm(leave), finish, drive: mins, miles: Math.round(miles), dumps, end_on: load, nofit: nofit.map(slim), rough };
+  return { stops: stops.length, legs, home, leave: hhmm(leave), finish, drive: mins, miles: Math.round(miles), dumps, end_on: load, nofit: nofit.map(slim), rough };
 }
 const slim = (s) => ({ job_id: s.job_id, job_no: s.job_no, customer: s.customer, site_address: s.site_address, lat: s.lat, lng: s.lng, staff: s.staff, visit_ids: s.visit_ids, start_at: s.start_at, end_at: s.end_at, gallons: s.gallons, from: s.from, lid_note: s.lid_note, access_note: s.access_note, part: s.part, parts: s.parts, isNew: s.isNew });
 // Would another order save real time? Only checked for up to 6 stops.
-function better(E, stops, opt, base) {
+function better(E0, stops, opt, base) {
+  const E = { ...E0, quick: true };
   if (stops.length < 2 || stops.length > 6 || stops[0].here !== undefined) return null; const free = stops.map((s) => ({ ...s, ws: null, we: null })), cost = (r) => r.drive + r.dumps * E.dumpMin; let best = null;
   const walk = (left, done) => { if (!left.length) { const r = timeRun(E, done, opt); if (!best || cost(r) < cost(best.r)) best = { r, done }; return; } left.forEach((s, i) => walk([...left.slice(0, i), ...left.slice(i + 1)], [...done, s])); };
   walk(free, []); const save = cost(base) - cost(best.r); return save >= 15 ? { save, order: best.done.map((s) => street(s.site_address)) } : null;
