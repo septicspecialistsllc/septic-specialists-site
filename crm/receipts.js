@@ -1,4 +1,4 @@
-/* Septic Specialists — dump truck receipts from the sand pits. The pump truck (pick-ups and dump station) is in Tanks & service.
+/* Septic Specialists — dump truck receipts from the sand pits. The pump truck (pick-ups and dump station) uses /pump.
    Shared by the driver portal (/driver/) and the CRM job card. Phone first: pick job → pick pit → loads → Send.
    The filled receipt PDF goes to the job card and is emailed to the pit. */
 (() => {
@@ -40,7 +40,7 @@
 .rc-done{text-align:center;padding:8px 0}.rc-done .no{font-size:1.6rem;font-weight:800;color:var(--forest);margin:6px 0}
 .rc-list{display:flex;flex-direction:column;gap:8px}
 .rc-row{display:flex;gap:10px;align-items:center;background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px 12px}
-.rc-row div{flex:1;min-width:0}.rc-row b{color:var(--forest)}.rc-row small{display:block;color:var(--muted)}
+.rc-row div{flex:1;min-width:0}.rc-row:has(.rc-acts){flex-wrap:wrap}.rc-row:has(.rc-acts)>div{flex:1 1 210px}.rc-row b{color:var(--forest)}.rc-row small{display:block;color:var(--muted)}
 .rc-acts{display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end}
 .rc-row.voided{opacity:.6}.rc-void{font-size:.7rem;font-weight:800;color:#fff;background:var(--red,#b4382b);border-radius:6px;padding:1px 6px}
 .rc-count{display:inline-block;min-width:24px;text-align:center;font-size:.8rem;background:var(--lime-soft,#eef6dc);color:var(--forest);border-radius:999px;padding:1px 8px;margin-left:4px;vertical-align:middle}`;
@@ -144,7 +144,7 @@
       if (!body.truck) { $("[data-truck]").focus(); return s.err("Enter the truck number."); }
       const btn = $("[data-send]"); btn.disabled = true; btn.textContent = "Saving…";
       try {
-        const { receipt, extra } = await api("/receipts", { method: "POST", body });
+        const { receipt, extra, closed } = await api("/receipts", { method: "POST", body });
         store.set("truck", body.truck); store.set("pit", String(body.supplier_id));
         btn.textContent = "Making the receipt…";
         let bytes;
@@ -157,7 +157,7 @@
         try { r = await api(`/receipts/${receipt.id}/pdf`, { method: "POST", body: { pdf_b64: btoa(bin), email: $("[data-email]").checked && !$("[data-email]").disabled ? "1" : "0" } }); }
         catch (e) { throw new Error(e.message === "Failed to fetch" ? `Receipt ${receipt.receipt_no} is saved, but sending the PDF failed — tell the office so they can finish it.` : e.message); }
         setupCache = null;
-        s.body.innerHTML = `<div class="rc-done"><div style="font-size:2.4rem">✅</div><div class="mini">Receipt</div><div class="no">${esc(receipt.receipt_no)}</div>
+        s.body.innerHTML = `<div class="rc-done"><div style="font-size:2.4rem">✅</div><div class="mini">Receipt</div><div class="no">${esc(receipt.receipt_no)}</div>${(closed || []).length ? `<div class="mini">All loads delivered. Work order ${esc(closed.join(", "))} closed.</div>` : ""}
           <p>${esc(receipt.loads)} load${receipt.loads == 1 ? "" : "s"} of ${esc(receipt.material)} from ${esc(receipt.supplier_name)} · saved to job #${esc(job.job_no)}.</p>
           ${r.emailed_to ? `<p class="mini">Emailed to ${esc(r.emailed_to)}.</p>` : r.email ? `<div class="err">${esc(r.email)}</div>` : ""}
           ${extra ? `<div class="note-info" style="margin-top:8px">${esc(extra.qty)} extra load${extra.qty == 1 ? "" : "s"} added to the invoice${extra.price ? ` at $${esc(extra.price)} each` : " — the office needs to set the price"}.</div>` : ""}
@@ -228,9 +228,9 @@
     let b; try { b = await api("/driver/board"); } catch (e) { el.innerHTML = `<div class="err">${esc(e.message)}</div>`; return; }
     const sec = (id, title, rows, row, empty) => (!only || only.includes(id)) ? `<h2 id="${id}">${title} <span class="rc-count">${rows.length}</span></h2>${rows.length ? `<div class="rc-list">${rows.map(row).join("")}</div>` : `<div class="mini">${empty}</div>`}` : "";
     const link = (id, inner) => jobHref ? `<a href="${jobHref(id)}" style="color:inherit;text-decoration:none">${inner}</a>` : inner;
-    el.innerHTML = sec("pits", "Scheduled pit runs", b.pit_runs, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small>
+    el.innerHTML = sec("pits", "Scheduled pit runs", b.pit_runs, (j) => `<div class="rc-row"><div>${link(j.id, `<b>#${esc(j.job_no)}${j.wo && j.wo.open ? "-" + j.wo.open.seq : ""}</b> · ${esc(j.customer || "")}`)}<small>${esc(street(j.site_address))} · ${esc(when(j.next_visit))}</small>
           <small><b>${esc(j.delivered)} of ${esc(j.needed)} loads</b> · ${esc(j.remaining)} to go${j.material ? " · " + esc(j.material) : ""}</small></div>
-          <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button><button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs scheduled. Jobs show here once a visit is booked.")
+          <span class="rc-acts"><button type="button" class="btn small primary" data-pit="${j.id}">Receipt</button>${j.wo && j.wo.open ? `<button type="button" class="btn small ghost" data-wclose="${j.wo.open.id}" data-no="${esc(j.job_no)}-${j.wo.open.seq}">Close work order</button>` : ""}<button type="button" class="btn small ghost" data-cl="${j.id}">Cancel loads</button></span></div>`, "No pit runs scheduled. Jobs show here once a visit is booked.") + (!only || only.includes("pits") ? `<div style="margin:10px 0"><button type="button" class="btn small ghost" data-moresand>A job needs more sand</button></div>` : "")
       + sec("pitdone", "Pit receipts this week", b.pit_done, (r) => `<div class="rc-row"><div><b>${esc(r.receipt_no)}</b> · ${esc(r.loads)} load${r.loads == 1 ? "" : "s"} ${esc(r.material || "")}<small>${esc(mdY(r.receipt_date))} · ${esc(r.customer || "")} · ${esc(r.job_site || "")} · ${esc(r.supplier_name || "")} · truck ${esc(r.truck || "")}</small></div>
           <span class="rc-acts">${r.file_id ? `<a class="btn small ghost" href="/api/crm/receipts/${r.id}/file" target="_blank" rel="noopener">View</a>` : ""}${b.office ? `<button type="button" class="btn small ghost" data-void="${r.id}">Void</button>` : ""}</span></div>`, "None yet this week.");
     el.querySelectorAll("[data-pit]").forEach((btn) => btn.addEventListener("click", () => {
@@ -241,10 +241,20 @@
     el.querySelectorAll("[data-cl]").forEach((btn) => btn.addEventListener("click", () => {
       const j = b.pit_runs.find((x) => x.id === +btn.dataset.cl); cancelLoads(j, again);
     }));
+    el.querySelectorAll("[data-wclose]").forEach((btn) => btn.addEventListener("click", () => {
+      const s = sheet(`Close ${btn.dataset.no}`, `<p class="mini" style="margin-top:0">Closes only the dump truck's work order. The install stays open. If they need more sand later, open it again from here or the job.</p><button type="button" class="btn primary rc-send" data-go>Close work order</button>`);
+      s.el.querySelector("[data-go]").addEventListener("click", async () => { try { await work(`/${btn.dataset.wclose}/close`, {}); s.close(); again(); } catch (e) { s.err(e.message); } });
+    }));
+    const mb = el.querySelector("[data-moresand]"); if (mb) mb.addEventListener("click", () => pickJob({ title: "Which job needs more sand?", onPick: (j) => moreSand(j, again) }));
     el.querySelectorAll("[data-void]").forEach((btn) => btn.addEventListener("click", () => voidReceipt(b.pit_done.find((x) => x.id === +btn.dataset.void), again)));
     if (location.hash && el.querySelector(location.hash)) el.querySelector(location.hash).scrollIntoView({ block: "start" });
   }
 
+  async function work(path, body) { const r = await fetch("/api/work" + path, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null); if (!r) throw new Error("No signal. Try again in a minute."); const d = await r.json().catch(() => ({})); if (!r.ok) throw new Error(d.error || "Something went wrong."); return d; }
+  function moreSand(j, done) {
+    const s = sheet(`More sand · #${j.job_no}`, `<div class="rc-head"><div><b>#${esc(j.job_no)} · ${esc(j.customer || "")}</b><small>${esc(street(j.site_address))}</small></div></div><label class="f">How many more loads?</label><input class="i" data-n inputmode="decimal" value="1"><label class="f">Why? (optional)</label><input class="i" data-why placeholder="e.g. low spot by the drain field"><button type="button" class="btn primary rc-send" data-go style="margin-top:14px">Open work order</button>`);
+    s.el.querySelector("[data-go]").addEventListener("click", async () => { s.err(""); try { const n = parseFloat(s.el.querySelector("[data-n]").value), why = s.el.querySelector("[data-why]").value.trim(); await work(`/job/${j.id}`, { type: "sand", loads: n, note: `${n || 0} more load${n === 1 ? "" : "s"}${why ? ": " + why : ""}` }); s.close(); done && done(); } catch (e) { s.err(e.message); } });
+  }
   // Cancel some or all of a job's remaining loads (with a reason for the job diary).
   function cancelLoads(j, done) {
     const s = sheet(`Cancel loads · #${j.job_no}`, `<div class="rc-head"><div><b>#${esc(j.job_no)} · ${esc(j.customer || "")}</b><small>${esc(street(j.site_address))} · ${esc(j.delivered)} of ${esc(j.needed)} loads delivered</small></div></div>

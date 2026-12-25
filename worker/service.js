@@ -20,6 +20,7 @@ import { handleBusiness, expiring } from "./business.js";
 import { handlePhone } from "./phone.js";
 import { handleInspections, INSPECTION_SCHEMA, COUNTY_EMAILS } from "./atuform.js";
 import { handleTruck, TRUCK_SCHEMA } from "./truck.js";
+import { ensureWork, closeByType } from "./workorders.js";
 
 export const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS svc_systems (
@@ -375,7 +376,8 @@ async function addHaul(env, C, b) {
   if (day > nyToday()) throw new Stop("The pick-up date can't be in the future."); if (!address) throw new Stop("Enter the pick-up address."); if (!gal || gal < 1 || gal > 20000) throw new Stop("Enter the gallons."); if (biz && !type) throw new Stop("Enter what kind of business it is. The state log needs it.");
   const r = await run(env, "INSERT INTO svc_hauls (client_id, collected_on, address, job_id, customer, place, business_type, gallons, waste, truck, driver, user_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     cid || null, day, address, jobId, nn(b.customer, 160), biz ? "business" : "residence", biz ? type : null, gal, ["Septage", "Grease / food sludge", "Portable toilet", "Holding tank"].includes(b.waste) ? b.waste : "Septage", nn(b.truck, 40), clean(b.driver, 100) || C.user.name, C.user.id);
-  return { ok: true, id: r.meta.last_row_id };
+  const closed = b.finished === true && jobId ? await closeByType(env, C.user, jobId, "pump", `${gal} gallons`) : [];
+  return { ok: true, id: r.meta.last_row_id, closed };
 }
 async function addLoad(env, C, b) {
   const cid = clean(b.client_id, 60); if (cid) { const x = await one(env, "SELECT id FROM svc_loads WHERE client_id = ?", cid); if (x) return { ok: true, id: x.id, already: true }; }
@@ -408,7 +410,8 @@ async function home(env, C) {
     o.mars = await n("SELECT COUNT(*) n FROM svc_inspections WHERE voided IS NULL AND mars_on IS NULL");
     o.expiring = (await expiring(env)).length; o.picked = await n("SELECT COUNT(*) n FROM svc_options WHERE status = 'chosen'"); }
   o.undumped = await n(`SELECT COUNT(*) n FROM svc_hauls WHERE load_id IS NULL AND voided IS NULL${C.perms.schedule ? "" : " AND user_id = " + Number(C.user.id)}`);
-  return { user: { name: C.user.name, role: C.user.role }, perms: C.perms, cfg: { ...C.cfg, county_emails: { ...COUNTY_EMAILS, ...C.cfg.county_emails } }, counts: o, seeded: await getSetting(env, "service_seeded"), today };
+  { const w = await all(env, "SELECT CASE WHEN type = 'pump' THEN 'pump' ELSE 'service' END g, COUNT(*) n FROM crm_work_orders WHERE status = 'Open' AND type IN ('pump', 'service', 'atu') GROUP BY g"); if (C.perms.jobs_all) for (const x of w) o["open_" + x.g] = x.n; }
+  return { user: { name: C.user.name, role: C.user.role }, apps: C.apps, perms: C.perms, cfg: { ...C.cfg, county_emails: { ...COUNTY_EMAILS, ...C.cfg.county_emails } }, counts: o, seeded: await getSetting(env, "service_seeded"), today };
 }
 async function saveCfg(env, C, b) {
   if (C.user.role !== "admin") throw new Stop("Only an admin can change these.", 403);
@@ -427,8 +430,8 @@ async function saveCfg(env, C, b) {
 }
 export async function hubService(env, user, out) {
   try {
-    out.apps.service = !!(await accessOf(env, user)).apps.service; if (!out.apps.service) return;
-    await ensureService(env); const C = { user, perms: user.perms || {}, cfg: await cfgOf(env) };
+    const A = (await accessOf(env, user)).apps; out.apps.service = !!A.service; out.apps.pump = !!A.pump; if (!A.service && !A.pump) return;
+    await ensureService(env); const C = { user, perms: user.perms || {}, cfg: await cfgOf(env) }; await ensureWork(env);
     out.service = (await home(env, C)).counts;
   } catch (e) { console.log("hub service", String(e)); }
 }
@@ -452,11 +455,14 @@ export async function handleService(request, env, ctx) {
     const user = await currentUser(request, env); if (!user) return bad("Please log in.", 401);
     await ensureStaff(env);
     const access = await accessOf(env, user);
-    if (!access.apps.service) return bad("Your login doesn't have the Service app. Ask the office.", 403);
+    if (!access.apps.service && !access.apps.pump && path !== "/truck" && path !== "/plan") return bad("Your login doesn't have this app. Ask the office.", 403);
     const a = await env.DB.prepare("SELECT access FROM users WHERE id = ?").bind(user.id).first();
     user.perms = permsFor(user.role, a && a.access);
     const C = { user, perms: user.perms, apps: access.apps, cfg: await cfgOf(env) }, need = (...k) => { if (!k.every((x) => C.perms[x])) throw new Stop("You don't have permission for that. Ask the office.", 403); };
-    const body = () => readJson(request);
+    const body = () => readJson(request); await ensureWork(env);
+    // Two apps, two crews: the pump truck's pages and the service techs' pages. Dispatch can see the truck without the app.
+    if (/^\/(fit|hauls|loads|pumpouts)(\/|$)/.test(path) || ((path === "/truck" || path === "/plan") && !C.perms.schedule)) { if (!access.apps.pump) throw new Stop("Your login doesn't have the Pump truck app. Ask the office.", 403); }
+    if (/^\/(atu|contracts|inspections)(\/|$)/.test(path) && !access.apps.service) throw new Stop("Your login doesn't have the Service app. Ask the office.", 403);
     if (path === "/home" && method === "GET") return json(await home(env, C));
     if (path === "/settings" && method === "PUT") return json(await saveCfg(env, C, await body()));
     if (path === "/seed" && method === "POST") { need("jobs_edit", "jobs_all"); const s = await seed(env); return json({ ...s, ...(await makeDrafts(env, url.origin)) }); }

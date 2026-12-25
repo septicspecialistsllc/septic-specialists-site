@@ -221,6 +221,7 @@
         <a class="kpi ${inv.ready ? "warn" : ""}" href="#/invoicing?view=ready"><b>${inv.ready}</b><span>Ready to invoice</span></a>
         <a class="kpi" href="#/invoicing?view=unpaid"><b>${money(inv.owed).replace(/\.00$/, "")}</b><span>Owed (${inv.unpaid} unpaid)</span></a>
       </div>
+      <div data-woready></div>
       <div id="agentstrip"></div>
       <div id="assistant"></div>
       <div class="cols"><div>
@@ -246,6 +247,7 @@
       </div></div>
       <button class="btn primary fab" data-new>${I.plus} New job</button>`);
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
+    { const wr = $app.querySelector("[data-woready]"); if (wr && window.WorkOrders && can("jobs_edit")) window.WorkOrders.api("/ready").then(({ jobs }) => { if (!jobs.length || !wr.isConnected) return; wr.innerHTML = `<div class="note-info" style="margin-bottom:14px"><b>${jobs.length} job${jobs.length === 1 ? " has" : "s have"} every work order closed</b> but the job is still open. <button type="button" class="linkbtn">See them</button></div>`; wr.querySelector("button").addEventListener("click", () => window.WorkOrders.readySheet({ sheet }).catch((e) => toast(e.message))); }).catch(() => {}); }
     $app.querySelectorAll("[data-permitup]").forEach((b) => b.addEventListener("click", () => permitScan()));
     if (window.Assistant) Assistant.mount(document.getElementById("assistant"), { api });
     if (window.Agents && can("assistant")) Agents.homeCard(document.getElementById("agentstrip"), api);
@@ -333,6 +335,7 @@
     const save = () => { try { localStorage.setItem("crmJobsFilter", JSON.stringify(F)); } catch {} };
     [["fst", "status"], ["fcat", "category"], ["fq", "queue"], ["fb", "badge"]].forEach(([id, k]) => document.getElementById(id).addEventListener("change", (e) => { F[k] = e.target.value; save(); load(); }));
     $app.querySelectorAll("[data-new]").forEach((b) => b.addEventListener("click", () => newJob()));
+    { const wr = $app.querySelector("[data-woready]"); if (wr && window.WorkOrders && can("jobs_edit")) window.WorkOrders.api("/ready").then(({ jobs }) => { if (!jobs.length || !wr.isConnected) return; wr.innerHTML = `<div class="note-info" style="margin-bottom:14px"><b>${jobs.length} job${jobs.length === 1 ? " has" : "s have"} every work order closed</b> but the job is still open. <button type="button" class="linkbtn">See them</button></div>`; wr.querySelector("button").addEventListener("click", () => window.WorkOrders.readySheet({ sheet }).catch((e) => toast(e.message))); }).catch(() => {}); }
     $app.querySelectorAll("[data-permitup]").forEach((b) => b.addEventListener("click", () => permitScan()));
     load();
   }
@@ -471,6 +474,7 @@
         <div class="card wdcard" data-wdcard><h3>Completed work<span class="mini" style="margin-left:8px;font-weight:400">goes on the invoice</span></h3>
           <div data-wdbox>${wdView(j)}</div></div>
         ${d.billing ? fold("invoice", invoiceCard(j, d.billing)) : ""}
+        <div class="card" data-workorders><h3>Work orders</h3><div class="mini">Loading…</div></div>
         <div class="card fold peek" data-fold="schedule" data-fold-default="open"><h3>Schedule<span class="count">${d.visits.length}</span>${sched ? `<button class="btn small ghost act" data-book>${I.plus} Book</button>` : ""}</h3><div class="visits">${visitsHtml}</div>
           ${d.visits.length > 4 ? `<div class="mini peekmore">+ ${d.visits.length - 4} more · open to see all</div>` : ""}
           ${edit ? `<div class="repline">${j.repeat ? `↻ Repeats ${esc(repText(typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat))} · next ${esc(j.repeat_next ? dayLabel(j.repeat_next, { month: "short", day: "numeric", year: "numeric" }) : "—")}${(() => { const c = typeof j.repeat === "string" ? JSON.parse(j.repeat) : j.repeat; return (c.times ? ` · ${c.times} more` : "") + (c.confirm_days !== null && c.confirm_days !== undefined ? ` · confirms ${c.confirm_days} day${c.confirm_days == 1 ? "" : "s"} before` : ""); })()}` : "Doesn't repeat"} <button type="button" class="linkbtn" data-repeat>${j.repeat ? "Change" : "Repeat this job"}</button></div>` : j.repeat_parent ? "" : ""}
@@ -513,7 +517,11 @@
     { const rb = $app.querySelector("[data-repeat]"); if (rb) rb.addEventListener("click", () => repeatSheet(j, d, reload)); }
     const patch = async (body, msg) => { try { await api(`/jobs/${id}`, { method: "PATCH", body }); if (msg) toast(msg); reload(); } catch (e) { toast(e.message); } };
     const stSel = document.getElementById("status");
-    if (stSel) stSel.addEventListener("change", () => { if (stSel.value !== j.status) patch({ status: stSel.value }, `Now ${stl(stSel.value)}`); });
+    const setStatus = (v) => patch({ status: v }, `Now ${stl(v)}`), woEl = $app.querySelector("[data-workorders]");
+    if (stSel) stSel.addEventListener("change", () => { if (stSel.value === j.status) return; const left = (woEl && woEl.dataset.open ? woEl.dataset.open.split("|") : []), v = stSel.value;
+      if (v !== "Completed" || !left.length) return setStatus(v); stSel.value = j.status;
+      sheet(`Complete the whole job?`, `<p style="margin-top:0">${left.length === 1 ? "This work order is" : "These work orders are"} still open:</p><p><b>${left.map((x) => "#" + esc(x)).join("<br>")}</b></p><p class="mini">Completing the job closes ${left.length === 1 ? "it" : "all of them"}. If only one part is done, go back and press Close on that work order.</p>`, { submitLabel: "Complete the whole job", submit: async () => { await setStatus(v); } }); });
+    if (woEl && window.WorkOrders) window.WorkOrders.card(woEl, j.id, { sheet, toast, reload, complete: () => setStatus("Completed"), book: (kind) => bookSheet({ job: { id: j.id, job_no: j.job_no, customer: j.customer, sand: d.sand, kind } }, reload) });
     const qs = document.getElementById("queue");
     if (qs) {
       qs.addEventListener("change", () => patch({ queue_id: qs.value || null }, qs.value ? "Moved to " + queueOf(qs.value).name : "Removed from queue"));
@@ -763,7 +771,7 @@
       },
     });
   }
-  const VKINDS = [["job", "Job visit"], ["pump", "Pump-out"], ["atu", "ATU maintenance"], ["dump", "Dump truck"]];
+  const VKINDS = [["job", "Job visit"], ["pump", "Pump-out"], ["service", "Service call"], ["atu", "ATU maintenance"], ["install", "Install"], ["dump", "Dump truck"]];
   const vkLabel = (k) => (VKINDS.find((x) => x[0] === k) || [k, "Job visit"])[1];
   /* ---------- tasks & reminders ---------- */
   const REP_UNITS = [["day", "days"], ["week", "weeks"], ["month", "months"], ["year", "years"]];
@@ -3699,10 +3707,10 @@
     clearInterval(dmapTimer); await tick(); dmapTimer = setInterval(tick, 15000);
   }
 
-  // Live pump truck gauge from Tanks & service. Stays empty for logins without that app.
+  // Live gauge from the Pump truck app. Stays empty for logins without that app.
   async function truckGauge() {
-    try { await loadScriptOnce("/service/gauge.js?v=1"); } catch { return; }
-    const el = document.getElementById("tgauge"); if (!el) return; el.style.maxWidth = "560px"; window.TruckGauge.mount(el, { small: true, link: "/service/#/route" });
+    try { await loadScriptOnce("/service/gauge.js?v=2"); } catch { return; }
+    const el = document.getElementById("tgauge"); if (!el) return; el.style.maxWidth = "560px"; window.TruckGauge.mount(el, { small: true, link: "/pump/#/route" });
   }
   /* ---------- schedule / dispatch ---------- */
   const DAY_START = 7, DAY_HOURS = 11; // 7am – 6pm
@@ -4163,7 +4171,7 @@ function send(body) {
         ${isAdmin() ? `<a class="row" href="#/import"><span>Import from ServiceM8<br><small>${S.meta.mode === "sync" ? "Running side by side" : "Switched over"}${S.meta.last_sync ? ` · last sync ${esc(S.meta.last_sync.slice(0, 16))}` : ""}</small></span>›</a>` : ""}
         ${isOffice() ? `<a class="row" href="/permits/"><span>Permit Progress<br><small>Permits, inspections and documents</small></span>›</a>` : ""}
         ${S.me.role !== "driver" ? `<a class="row" href="/inventory/"><span>Inventory<br><small>Materials and job lists</small></span>›</a>` : ""}
-        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Dump truck: pit runs and receipts</small></span>›</a><a class="row" href="/service/#/hauling"><span>Hauling log<br><small>Pump truck: pick-ups and dumps</small></span>›</a>` : ""}
+        ${!isOffice() ? `<a class="row" href="/driver/"><span>Truck receipts<br><small>Dump truck: pit runs and receipts</small></span>›</a><a class="row" href="/pump/"><span>Pump truck<br><small>Pump truck: pick-ups and dumps</small></span>›</a>` : ""}
         <button class="row" data-logout><span>Log out<br><small>${esc(S.me.name)} · ${esc(S.me.email)}</small></span>›</button>
       </div>`);
     { const cr = $app.querySelector("[data-crewrates]"); if (cr) cr.addEventListener("click", crewRatesSheet); }

@@ -35,6 +35,7 @@ import { handleFleet } from "./fleet.js";
 import { handleHelper } from "./helper.js";
 import { handleLegal, legalMorning } from "./legal.js";
 import { handleService, serviceMorning } from "./service.js";
+import { handleWork, syncWork } from "./workorders.js";
 import { handleCustomer } from "./customer.js";
 
 const MODEL = "claude-sonnet-5-5";
@@ -60,6 +61,7 @@ export default {
     if (url.pathname === "/api/staff" || url.pathname.startsWith("/api/staff/")) return handleStaff(request, env, ctx);
     if (url.pathname === "/api/helper" || url.pathname.startsWith("/api/helper/")) return handleHelper(request, env, ctx);
     if (url.pathname === "/api/paralegal" || url.pathname.startsWith("/api/paralegal/")) return handleLegal(request, env, ctx);
+    if (url.pathname.startsWith("/api/work/")) return handleWork(request, env);
     if (url.pathname === "/api/service" || url.pathname.startsWith("/api/service/")) return handleService(request, env, ctx);
     if (url.pathname.startsWith("/api/customer/")) return handleCustomer(request, env, ctx);
     if (url.pathname === "/api/marketing" || url.pathname.startsWith("/api/marketing/")) return handleMarketing(request, env, ctx);
@@ -87,6 +89,8 @@ export default {
       ctx.waitUntil(runPhotoImport(env).then((r) => (r.saved || (r.errors || []).length) && console.log("inventory photos", JSON.stringify(r))).catch((e) => console.log("inventory photos error", String(e))));
       if (env.CRM_DB) {
         ctx.waitUntil(runTaskAlerts(env, SITE_URL).then((r) => r.sent && console.log("task alerts", JSON.stringify(r))).catch((e) => console.log("task alerts error", String(e))));
+        // Work orders (1210-1, 1210-2…) for bookings that came in from ServiceM8 or the website.
+        ctx.waitUntil(syncWork(env).then((n) => n && console.log("work orders", n)).catch((e) => console.log("work orders error", String(e))));
         // "Take site photos" text to whoever checked in N minutes ago and hasn't added any photos yet.
         // Weather in the job diary: forecast for bookings in the next week, actual conditions at check-in.
         ctx.waitUntil(runWeatherNotes(env, systemNote).then((r) => (r.forecasts || r.checkins) && console.log("weather notes", JSON.stringify(r))).catch((e) => console.log("weather notes error", String(e))));

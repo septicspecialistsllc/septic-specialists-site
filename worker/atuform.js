@@ -8,6 +8,7 @@
  *   PATCH /api/service/inspections/:id                 office: dates logged in MARS / county / emailed, or void with a reason
  * Nothing goes out by itself: the county email is sent only when someone presses Send, and nothing is sent to the owner or DEP.
  */
+import { closeByType } from "./workorders.js";
 import * as PDFLibNS from "../crm/vendor/pdf-lib.min.js";
 import { json, clean, readJson, randomToken, sendMail, validEmail, esc } from "./permits.js";
 import { nyToday, addDays } from "./staff.js";
@@ -101,6 +102,7 @@ async function save(env, C, b, mayOpen) {
   await run(env, "UPDATE svc_inspections SET visit_id = ? WHERE id = ?", v.id, id);
   await run(env, "UPDATE svc_systems SET system_type = ifnull(system_type, 'ATU'), brand = ifnull(brand, ?) WHERE id = ?", d.model || null, s.id);
   if (d.op_permit) await run(env, "UPDATE svc_contracts SET op_permit_no = ? WHERE system_id = ? AND op_permit_no IS NULL AND status IN ('active', 'review')", d.op_permit, s.id);
+  if (jid) await closeByType(env, C.user, jid, "atu", "Inspection report filled out").catch((e) => console.log("atu work order", String(e)));
   // The PDF goes in the customer's folder, and on the job when there is one.
   let filed = false;
   if (jid || cust) try {

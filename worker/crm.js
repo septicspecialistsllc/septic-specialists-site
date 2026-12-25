@@ -29,6 +29,7 @@ import { hubFleet } from "./fleet.js";
 import { hubParalegal } from "./legal.js";
 import { hubMarketing } from "./marketing.js";
 import { hubService } from "./service.js";
+import { syncWork, rekindVisit, closeByType, ensureWork } from "./workorders.js";
 import { officeAssistant, claudeText } from "./assistant.js";
 import { scanPermit, suggestEstimate } from "./permitscan.js";
 import { parsePricing, parseRates, pricingFrom, priceLocked, repriceJob, syncLaborLine, saveRates, fillCosts } from "./pricing.js";
@@ -1148,7 +1149,7 @@ async function myDashboard(env, user) {
     upcoming, week, activity: act.slice(0, 40), perms: user.perms });
 }
 
-export const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", atu: "ATU maintenance", dump: "Dump truck" };
+export const VISIT_KINDS = { job: "Job visit", pump: "Pump-out", service: "Service call", atu: "ATU maintenance", install: "Install", dump: "Dump truck" };
 // Bookings can have several staff: one visit row each, linked by grp. Times, note and kind move together;
 // each person's row can be moved to another person on its own (dragging on the dispatch board).
 export async function saveVisit(request, env, user, visitId, jobId) {
@@ -1219,6 +1220,7 @@ async function saveVisitCore(env, user, visitId, jobId, b, { grp } = {}) {
   let id = visitId;
   if (visitId) {
     await env.CRM_DB.prepare("UPDATE crm_visits SET staff_id = ?, start_at = ?, end_at = ?, note = ?, kind = ? WHERE id = ?").bind(staffId, s, e, note, kind, visitId).run();
+    if (kind !== (old.kind || "job")) await rekindVisit(env, visitId).catch((x) => console.log("work order kind", String(x)));
   } else {
     const r = await env.CRM_DB.prepare("INSERT INTO crm_visits (job_id, staff_id, start_at, end_at, note, created_by, kind, grp) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
       .bind(jobId, staffId, s, e, note, user.name, kind, grp || null).run();
@@ -1235,6 +1237,7 @@ async function saveVisitCore(env, user, visitId, jobId, b, { grp } = {}) {
     if (isFinite(n) && n >= 0) await env.CRM_DB.prepare("UPDATE crm_jobs SET sand_needed = ? WHERE id = ?").bind(r2(n), jobId).run();
   }
   await env.CRM_DB.prepare("UPDATE crm_jobs SET updated_at = datetime('now') WHERE id = ?").bind(jobId).run();
+  await syncWork(env, jobId).catch((x) => console.log("work order", String(x)));
   const staff = await env.CRM_DB.prepare("SELECT name, sm8_uuid FROM crm_staff WHERE id = ?").bind(staffId).first();
   await systemNote(env, jobId, user, `${visitId ? "Rescheduled" : "Scheduled"}${kind !== "job" ? " " + VISIT_KINDS[kind].toLowerCase() : ""}: ${staff ? staff.name : "staff"}, ${s.slice(0, 16)} – ${e.slice(11, 16)}`);
   const warnings = [];
@@ -3515,7 +3518,7 @@ async function createReceipt(request, env, user) {
   const material = clean(b.material, 60) || "Sand";
   // Receipt no. = job number - how many receipts this job has had (1418-1, 1418-2, …).
   const n = (await env.CRM_DB.prepare("SELECT COUNT(*) AS n FROM crm_receipts WHERE job_id = ? AND kind = 'pit'").bind(job.id).first()).n + 1;
-  const receiptNo = `${job.job_no}-${n}`;
+  const receiptNo = `${job.job_no}-R${n}`; // R, so it can't be mistaken for work order 1210-1
   const r = await env.CRM_DB.prepare(`INSERT INTO crm_receipts (kind, receipt_no, job_id, job_ids, supplier_id, supplier_name, receipt_date, truck, driver_name, user_id, customer, job_site, material, loads, cu_yds, tons, hours, equipment, received_by, notes)
     VALUES ('pit', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
     .bind(receiptNo, job.id, JSON.stringify([job.id]), sup.id, sup.name, date, truck, clean(b.driver_name, 80) || user.name, user.id,
@@ -3529,7 +3532,10 @@ async function createReceipt(request, env, user) {
   // More loads delivered than are on the invoice? Add the extra as a new line.
   let extra = null;
   try { extra = await addExtraSandLine(env, user, job.id, rec); } catch (e) { console.log("extra sand line", String(e)); }
-  return json({ ok: true, receipt: rec, extra });
+  // Last load delivered: the dump truck's work order closes by itself. It can be reopened if they need more.
+  let closed = [];
+  try { const st = (await sandStatus(env, [job.id]))[job.id]; if (st.needed > 0 && st.remaining <= 0) closed = await closeByType(env, user, job.id, "sand", "All loads delivered"); } catch (e) { console.log("sand work order", String(e)); }
+  return json({ ok: true, receipt: rec, extra, closed });
 }
 // The filled receipt PDF (made on the phone): kept on the job card and emailed to the pit.
 async function receiptPdf(request, env, user, id) {
@@ -3600,7 +3606,7 @@ async function receiptFile(env, user, id) {
 
 const WORK_TYPES = { install: "Installs", service: "Service calls", pump: "Pump-outs", other: "Other" };
 const guessType = (name) => /install/i.test(name) ? "install" : /pump/i.test(name) ? "pump" : /repair|maint|warrant|service|after|call/i.test(name) ? "service" : "other";
-async function workTypes(env) {
+export async function workTypes(env) {
   const cats = (await env.CRM_DB.prepare("SELECT id, name FROM crm_categories").all()).results;
   let saved = {}; try { saved = JSON.parse((await getSetting(env, "work_types")) || "{}"); } catch {}
   const map = {};
@@ -3614,7 +3620,7 @@ async function saveWorkTypes(request, env) {
   return json({ ok: true });
 }
 // The period around a date: day, week (Mon–Sun) or month. Times are Jacksonville local, like the schedule.
-function periodRange(url) {
+export function periodRange(url) {
   const kind = ["day", "week", "month"].includes(url.searchParams.get("period")) ? url.searchParams.get("period") : "week";
   const anchor = /^\d{4}-\d{2}-\d{2}$/.test(url.searchParams.get("date") || "") ? url.searchParams.get("date") : nyNowString().slice(0, 10);
   const d = new Date(anchor + "T12:00:00Z"), iso = (x) => x.toISOString().slice(0, 10);
@@ -3630,7 +3636,7 @@ function periodRange(url) {
 // Hours on a booking; a booking that runs over several days counts as 8 hours a day.
 const hoursBetween = (a, b) => { const t = (Date.parse(String(b).replace(" ", "T") + "Z") - Date.parse(String(a).replace(" ", "T") + "Z")) / 3600000; return !isFinite(t) || t <= 0 ? 0 : t <= 14 ? t : Math.min(Math.ceil(t / 24), 30) * 8; };
 // Login (Permit Progress user) → schedule name, for truck receipts.
-async function userStaffMap(env, staff) {
+export async function userStaffMap(env, staff) {
   const users = (await env.DB.prepare("SELECT id, email, name FROM users").all()).results;
   const m = {};
   for (const u of users) {
@@ -3643,7 +3649,7 @@ async function userStaffMap(env, staff) {
 async function computeStats(env, R, onlyStaffId) {
   const { map } = await workTypes(env);
   const staff = (await env.CRM_DB.prepare("SELECT id, name, job_title, color, active, email, user_id FROM crm_staff").all()).results;
-  const visits = (await env.CRM_DB.prepare(`SELECT v.staff_id, v.job_id, v.start_at, v.end_at, j.job_no, j.category_id, j.status, j.site_address, c.name AS customer
+  const visits = (await env.CRM_DB.prepare(`SELECT v.staff_id, v.job_id, v.kind, v.start_at, v.end_at, j.job_no, j.category_id, j.status, j.site_address, c.name AS customer
      FROM crm_visits v JOIN crm_jobs j ON j.id = v.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
      WHERE v.active = 1 AND v.staff_id IS NOT NULL AND v.start_at BETWEEN ? AND ?`).bind(R.fromTs, R.toTs).all()).results;
   // Revenue: completed jobs in the period, split by each person's hours on the job.
@@ -3671,7 +3677,7 @@ async function computeStats(env, R, onlyStaffId) {
   const get = (sid) => (by[sid] = by[sid] || blank());
   for (const v of visits) {
     if (onlyStaffId && v.staff_id !== onlyStaffId) continue;
-    const S0 = get(v.staff_id), t = map[v.category_id] || "other", day = v.start_at.slice(0, 10), h = hoursBetween(v.start_at, v.end_at);
+    const S0 = get(v.staff_id), t = { pump: "pump", atu: "service", service: "service", install: "install", dump: "other" }[v.kind] || map[v.category_id] || "other", day = v.start_at.slice(0, 10), h = hoursBetween(v.start_at, v.end_at);
     S0.jobs[t].add(v.job_id); S0.visits++; S0.hours += h;
     if (S0.daily[day]) { S0.daily[day].jobs.add(v.job_id); S0.daily[day].hours += h; }
     const L = (S0.list[v.job_id] = S0.list[v.job_id] || { job_id: v.job_id, job_no: v.job_no, customer: v.customer, street: String(v.site_address || "").split(",")[0], type: t, status: v.status, dates: new Set(), hours: 0, revenue: 0, loads: 0 });
@@ -3960,7 +3966,7 @@ async function saveSignature(request, env) {
 // A quote line counts as sand/fill when it names the material and a load size (e.g. "18 Cyd A3 Septic sand").
 const SAND_MAT = /\b(sand|fill|dirt|topsoil|lime ?rock|clay)\b/i, SAND_LOAD = /\b(c?u?\.? ?yds?|cyd|yards?|loads?)\b/i;
 const isSandLine = (it) => it && SAND_MAT.test(it.name || "") && SAND_LOAD.test(it.name || "") && !/discount|credit/i.test(it.name || "");
-async function sandStatus(env, jobIds) {
+export async function sandStatus(env, jobIds) {
   const out = {};
   if (!jobIds.length) return out;
   for (let i = 0; i < jobIds.length; i += 80) {
@@ -4015,6 +4021,7 @@ async function addExtraSandLine(env, user, jobId, rec) {
 
 /* ---- truck board: scheduled pit runs & pump-outs, and what's been done ---- */
 export async function boardData(env) {
+  await ensureWork(env);
   const today = nyNowString().slice(0, 10), weekAgo = new Date(Date.now() - 7 * 864e5).toISOString().slice(0, 10);
   const up = `v.job_id = j.id AND v.active = 1 AND v.start_at >= '${today} 00:00:00'`;
   const nextVisit = `(SELECT MIN(start_at) FROM crm_visits v WHERE ${up})`;
@@ -4024,12 +4031,14 @@ export async function boardData(env) {
   // Pit runs: open jobs with sand/fill on the quote (or loads set by hand) that still need loads.
   const cand = (await env.CRM_DB.prepare(`SELECT j.id, j.job_no, j.status, j.site_address, c.name AS customer, ${nextDump} AS next_visit,
     EXISTS (SELECT 1 FROM crm_visits v WHERE ${up} AND v.kind = 'dump') AS dump_booked FROM crm_jobs j LEFT JOIN crm_customers c ON c.id = j.customer_id
-    WHERE j.active = 1 AND j.status IN ('Work Order', 'Quote') AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_visits v WHERE ${up} AND v.kind = 'dump')
+    WHERE j.active = 1 AND (j.status IN ('Work Order', 'Quote') OR EXISTS (SELECT 1 FROM crm_work_orders w WHERE w.job_id = j.id AND w.type = 'sand' AND w.status = 'Open')) AND (j.sand_needed > 0 OR EXISTS (SELECT 1 FROM crm_visits v WHERE ${up} AND v.kind = 'dump')
       OR EXISTS (SELECT 1 FROM crm_job_items i WHERE i.job_id = j.id AND i.active = 1 AND i.qty > 0 AND (i.name LIKE '%sand%' OR i.name LIKE '%fill%' OR i.name LIKE '%dirt%')))`).all()).results;
-  const st = await sandStatus(env, cand.map((x) => x.id));
+  const st = await sandStatus(env, cand.map((x) => x.id)), wos = (await env.CRM_DB.prepare("SELECT w.id, w.job_id, w.seq, w.status FROM crm_work_orders w WHERE w.type = 'sand' AND w.status <> 'Cancelled' ORDER BY w.seq").all()).results;
+  // The driver closed it: off the board until someone opens more. Opened by the crew: on the board even before it's booked.
+  const sandWo = (id) => { const L = wos.filter((w) => w.job_id === id), o = L.find((w) => w.status === "Open"); return { open: o || null, closed: !o && L.length > 0 }; };
   // Only jobs with a visit booked from today on show up; unscheduled jobs stay off the truck board.
-  const pit_runs = cand.filter((x) => x.next_visit && st[x.id] && (st[x.id].remaining > 0 || (x.dump_booked && !st[x.id].needed))).map((x) => ({ ...x, ...st[x.id] }))
-    .sort((a, b) => a.next_visit.localeCompare(b.next_visit) || b.job_no - a.job_no);
+  const pit_runs = cand.map((x) => ({ ...x, wo: sandWo(x.id) })).filter((x) => (x.next_visit || x.wo.open) && !x.wo.closed && st[x.id] && (st[x.id].remaining > 0 || (x.dump_booked && !st[x.id].needed))).map((x) => ({ ...x, ...st[x.id] }))
+    .sort((a, b) => String(a.next_visit || "9").localeCompare(String(b.next_visit || "9")) || b.job_no - a.job_no);
   // Pump-outs: work orders in a pump-out category with a booking coming up.
   const { map } = await workTypes(env);
   const pumpCats = Object.entries(map).filter(([, t]) => t === "pump").map(([id]) => +id);
@@ -4043,7 +4052,11 @@ export async function boardData(env) {
       AND j.completion_date >= ? ORDER BY j.completion_date DESC LIMIT 100`).bind(weekAgo + " 00:00:00").all()).results;
   return { pit_runs, pumpouts, pit_done, pump_done };
 }
-async function driverBoard(env, user) { const { pit_runs, pit_done } = await boardData(env); return json({ pit_runs, pit_done, office: isOffice(user) }); }
+async function driverBoard(env, user) { await syncWork(env).catch((e) => console.log("work orders", String(e)));
+  let { pit_runs, pit_done } = await boardData(env); const bare = pit_runs.filter((x) => !x.wo.open && x.status === "Work Order");
+  // Sand on the estimate with a visit booked: the dump truck gets its own work order to close.
+  if (bare.length) { await env.CRM_DB.batch(bare.slice(0, 60).map((x) => env.CRM_DB.prepare("INSERT INTO crm_work_orders (job_id, seq, type, made, created_by) SELECT ?1, ifnull(MAX(seq), 0) + 1, 'sand', 'booking', 'Estimate' FROM crm_work_orders WHERE job_id = ?1 HAVING NOT EXISTS (SELECT 1 FROM crm_work_orders WHERE job_id = ?1 AND type = 'sand')").bind(x.id))); ({ pit_runs, pit_done } = await boardData(env)); }
+  return json({ pit_runs, pit_done, office: isOffice(user) }); }
 
 // A job note, copied to ServiceM8 while it's still in use.
 async function jobNote(env, user, jobId, text) {

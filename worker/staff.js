@@ -29,15 +29,16 @@ import { sm8SetStaffActive } from "./crm.js";
 const TZ = "America/New_York";
 const UA_BASE = "https://api.workwelltech.com";
 const MAX_FILE = 25 * 1024 * 1024;
-const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"];
-const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", service: "Tanks & service", marketing: "Marketing", staff: "Staff" };
+const APPS = ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"];
+const APP_LABEL = { crm: "CRM", permits: "Permits", inventory: "Inventory", driver: "Truck receipts", fleet: "Fleet & equipment", helper: "Field Helper", paralegal: "Paralegal", pump: "Pump truck", service: "Service", marketing: "Marketing", staff: "Staff" };
 // Marketing: owners (admins) only by default; office staff only when switched on for them in Staff → Access.
-const OPT_IN = { staff: ["marketing"] };
+// The pump truck and service are different people: installers and techs get Service, truck drivers get Pump truck. The other one can be switched on.
+const OPT_IN = { staff: ["marketing"], crew: ["pump"], driver: ["service"] };
 const ROLE_APPS = {
-  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"],
-  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "service", "marketing", "staff"],
-  crew: ["crm", "inventory", "driver", "fleet", "helper", "service", "staff"],
-  driver: ["crm", "driver", "fleet", "helper", "service", "staff"],
+  admin: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"],
+  staff: ["crm", "permits", "inventory", "driver", "fleet", "helper", "paralegal", "pump", "service", "marketing", "staff"],
+  crew: ["crm", "inventory", "driver", "fleet", "helper", "pump", "service", "staff"],
+  driver: ["crm", "driver", "fleet", "helper", "pump", "service", "staff"],
   inspector: ["permits"],
 };
 const ROLES = [

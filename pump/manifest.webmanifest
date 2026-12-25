@@ -1,0 +1,3 @@
+{ "name": "Septic Specialists Pump Truck", "short_name": "Pump truck", "description": "The pump truck's run, gauge, pick-ups, dumps and tank records.",
+  "start_url": "/pump/", "scope": "/pump/", "display": "standalone", "background_color": "#F6F8F2", "theme_color": "#1F3D0C",
+  "icons": [ { "src": "/pump/icon-192.png", "sizes": "192x192", "type": "image/png" }, { "src": "/pump/icon-512.png", "sizes": "512x512", "type": "image/png" } ] }

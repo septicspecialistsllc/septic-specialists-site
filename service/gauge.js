@@ -1,4 +1,4 @@
-/* Septic Specialists – live pump truck gauge. Used in Tanks & service, the CRM dispatch board and the portal.
+/* Septic Specialists – live pump truck gauge. Used in the Pump truck app, the CRM dispatch board and the portal.
    TruckGauge.mount(element, { small, extra: () => gallons waiting on this phone, onChange }) asks /api/service/truck every 15 seconds while the screen is open. */
 (() => {
   "use strict";
