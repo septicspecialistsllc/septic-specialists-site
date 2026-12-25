@@ -365,4 +365,5 @@ Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien,
 - Tank records, reminder drafts, ATU contracts, hauling log, pump routes, job profit, estimate options, renewals, scoreboard. Tables `svc_*` in septic-crm are created on first use (copy: crm-db/030-service.sql).
 - Customers are never messaged automatically. Reminder emails need the switch in Service → Settings AND a person pressing Send.
 - Customer login (/account) and the automated phone line are off until switched on in Service → Settings.
+- ATU inspections: techs fill out the Florida biannual report at /service/#/inspect/job/ID (CRM job → ATU inspection). The PDF goes on the job and the visit goes on the state report. MARS, county and owner-email dates are marked by the office.
 - Phone line: Twilio number → Voice webhook (POST) `https://<site>/api/service/public/phone/voice`, then forward the office line to it after hours or on no answer.

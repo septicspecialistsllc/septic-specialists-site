@@ -1824,6 +1824,7 @@
           if (out && !j.work_done) setTimeout(() => { toast("Write what you did for the invoice before you go", 4000); try { wireWorkDone(j, reload, true); } catch {} }, 1200);
         } catch (e) { toast(e.message); }
       } },
+      { k: "atu", label: "ATU inspection", short: "ATU", icon: "💧", ok: !!addr, run: () => { location.href = "/service/#/inspect/job/" + j.id; } },
       { k: "tank", label: "Tank record", short: "Tank", icon: "🛢️", ok: !!addr, run: () => { location.href = "/service/#/job/" + j.id; } },
       { k: "helper", label: "Field Helper", short: "Helper", icon: "🔧", run: () => { location.href = "/helper/?job=" + j.id; } },
       { k: "directions", label: "Navigate", icon: "🧭", ok: !!addr, run: () => navigateTo(nv ? { ...nv, job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng } : { job_id: j.id, job_no: j.job_no, customer: j.customer, site_address: addr, lat: j.lat, lng: j.lng }) },
@@ -3288,9 +3289,8 @@
 
   async function pickForm(j, d, done) {
     const r = await api("/forms");
-    if (!r.forms.length) return toast(isOffice() ? "No forms yet. Add them under More → Forms." : "No forms have been set up yet.", 4000);
     const byCat = {}; r.forms.forEach((f) => (byCat[f.category || "Other"] ||= []).push(f));
-    sheet(`Fill a form · job #${j.job_no}`, Object.entries(byCat).map(([c, list]) => `<label class="f">${esc(c)}</label>${list.map((f) => `<button type="button" class="pick" data-fid="${f.id}"><b>${esc(f.name)}</b><small>${f.pages || 1} page${(f.pages || 1) > 1 ? "s" : ""}</small></button>`).join("")}`).join(""), {
+    sheet(`Fill a form · job #${j.job_no}`, `<label class="f">Reports</label><a class="pick" style="text-decoration:none" href="/service/#/inspect/job/${j.id}"><b>ATU biannual inspection</b><small>Florida maintenance report</small></a>` + Object.entries(byCat).map(([c, list]) => `<label class="f">${esc(c)}</label>${list.map((f) => `<button type="button" class="pick" data-fid="${f.id}"><b>${esc(f.name)}</b><small>${f.pages || 1} page${(f.pages || 1) > 1 ? "s" : ""}</small></button>`).join("")}`).join(""), {
       onOpen: (form, close) => form.querySelectorAll("[data-fid]").forEach((b) => b.addEventListener("click", () => { close(); fillForm(r.forms.find((f) => f.id === +b.dataset.fid), j, d, done); })),
     });
   }
