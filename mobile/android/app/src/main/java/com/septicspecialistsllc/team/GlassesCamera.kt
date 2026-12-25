@@ -23,9 +23,8 @@ import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancelChildren
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.selects.select
@@ -50,11 +49,11 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private fun fresh() = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val frameThread = Dispatchers.Default.limitedParallelism(1)
     private var session: DeviceSession? = null
     private var camera: Camera? = null
-    private var jobs = SupervisorJob()
+    private var work = fresh() // everything belonging to one start, cancelled together by stop()
     private var lastFrame = 0L
     private var lastProblem: String? = null
     private var running = false
@@ -62,7 +61,7 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
     /** [allowed] checks (and if needed asks for) the glasses' own camera permission once they're connected. */
     suspend fun start(allowed: suspend () -> Boolean) {
         stop()
-        val mine = SupervisorJob().also { jobs = it }
+        val mine = fresh().also { work = it }
         try {
             val problem = CompletableDeferred<String>()
             var made: DeviceSession? = null
@@ -70,7 +69,7 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
             Wearables.createSession(AutoDeviceSelector()).onSuccess { made = it }.onFailure { error, _ -> why = error.description }
             val s = made ?: throw GlassesException(why)
             session = s
-            scope.launch(mine) {
+            mine.launch {
                 s.errors.collect { error ->
                     if (error == DeviceSessionError.DWA_OUT_OF_STU_RANGE) return@collect // only a reminder to update
                     lastProblem = error.description
@@ -89,19 +88,19 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
                 .onSuccess { cam = it }.onFailure { error, _ -> why = error.description }
             val c = cam ?: throw GlassesException(why)
             camera = c
-            scope.launch(mine) {
+            mine.launch {
                 c.stream.errorStream.collect { error ->
                     Log.w(TAG, "stream: ${error.description}")
                     lastProblem = error.description
                 }
             }
-            scope.launch(mine + frameThread) { c.stream.videoStream.collect { frame -> send(frame) } }
+            mine.launch(frameThread) { c.stream.videoStream.collect { frame -> send(frame) } }
             c.stream.start().onFailure { error, _ -> problem.complete(error.description) }
             orFail(problem, 25_000, "The glasses camera didn't start. Try again.") {
                 c.stream.state.first { it == StreamState.STREAMING }
             }
             running = true
-            scope.launch(mine) {
+            mine.launch {
                 c.stream.state.first { it == StreamState.STOPPED || it == StreamState.CLOSED }
                 if (running) {
                     val message = lastProblem ?: "The glasses camera stopped."
@@ -110,13 +109,13 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
                 }
             }
         } catch (e: Exception) {
-            if (jobs === mine) stop()
+            if (work === mine) stop()
             throw e
         }
     }
 
     private suspend fun orFail(problem: CompletableDeferred<String>, ms: Long, late: String, wait: suspend () -> Unit) {
-        val waiting = scope.launch(jobs) { wait() }
+        val waiting = work.launch { wait() }
         val failed = withTimeoutOrNull(ms) {
             select<String> {
                 problem.onAwait { it }
@@ -147,8 +146,7 @@ class GlassesCamera(private val onFrame: (ByteArray) -> Unit, private val onStop
 
     fun stop() {
         running = false
-        jobs.cancelChildren()
-        jobs.cancel()
+        work.cancel()
         lastProblem = null
         camera?.stop()
         camera = null

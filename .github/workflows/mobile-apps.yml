@@ -53,6 +53,9 @@ jobs:
 
       - name: Test APK
         run: cd android && ./gradlew --no-daemon assembleDebug
+      - name: Store build check (shrunk, unsigned)
+        if: ${{ !inputs.release }}
+        run: cd android && ./gradlew --no-daemon assembleRelease
       - uses: actions/upload-artifact@v5
         with:
           name: septic-team-android-test-apk
@@ -71,7 +74,10 @@ jobs:
           target: google_apis
           arch: x86_64
           working-directory: mobile/android
-          script: ./gradlew --no-daemon connectedDebugAndroidTest || (adb logcat -d | grep -iE "Glasses|mwdat|AndroidRuntime|System.out" | tail -n 120; exit 1)
+          script: ./gradlew --no-daemon connectedDebugAndroidTest && (adb logcat -d | grep GLASSES || true) || (adb logcat -d | grep -iE "Glasses|mwdat|AndroidRuntime|System.out" | tail -n 120; exit 1)
+      - name: Test results
+        if: ${{ !cancelled() && !inputs.release }}
+        run: find android/app/build/outputs/androidTest-results -name '*.xml' -exec grep -hE '<testsuite |<testcase|<failure|<skipped' {} +
       - uses: actions/upload-artifact@v5
         if: ${{ !cancelled() && !inputs.release }}
         with:
@@ -97,7 +103,7 @@ jobs:
           path: mobile/android/app/build/outputs/bundle/release/*.aab
 
   ios:
-    runs-on: macos-latest
+    runs-on: macos-26 # Meta's glasses toolkit needs Xcode 26.4 or newer
     defaults:
       run:
         shell: bash
