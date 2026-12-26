@@ -24,6 +24,7 @@ import { currentUser, json, bad, clean, readJson, sameOrigin, randomToken } from
 import { accessOf } from "./staff.js";
 import { getSetting, setSetting, jobTotals } from "./crm.js";
 import { claudeText } from "./assistant.js";
+import { hatchHook, hatchStatus, hatchAddress } from "./hatch.js";
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS mk_leads (
@@ -585,6 +586,7 @@ export async function handleMarketing(request, env) {
     if ((m = path.match(/^\/public\/photo\/([\w.-]+)$/)) && method === "GET") return publicPhoto(env, m[1]);
     if (path === "/public/google/callback" && method === "GET") { await ensureSchema(env); return googleCallback(env, url); }
     if (path === "/public/meta/callback" && method === "GET") { await ensureSchema(env); return metaCallback(env, url); }
+    if ((m = path.match(/^\/public\/hatch\/([0-9a-f]{64})$/)) && method === "POST") { await ensureSchema(env); return await hatchHook(request, env, m[1]); }
     const user = await currentUser(request, env);
     if (!user) return bad("Please log in.", 401);
     if (!(await accessOf(env, user)).apps.marketing) return bad("Your login doesn't have the Marketing app.", 403);
@@ -601,6 +603,8 @@ export async function handleMarketing(request, env) {
     if (path === "/posts/draft" && method === "POST") return draftPost(request, env);
     if (path === "/posts" && method === "POST") return publishPost(request, env, user, url);
     if (path === "/photos" && method === "POST") return uploadPhoto(request, env);
+    if (path === "/hatch" && method === "GET") return await hatchStatus(env, user, url);
+    if (path === "/hatch/address" && method === "POST") return await hatchAddress(env, user, url);
     if (path === "/google/connect" && method === "GET") return googleConnect(env, user, url);
     if (path === "/google/options" && method === "GET") return json(await googleOptions(env));
     if (path === "/google/picks" && method === "PUT") return savePicks(request, env, user, "google");
