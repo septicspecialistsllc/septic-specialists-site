@@ -201,9 +201,26 @@
           : !m.connected ? (admin ? `<div class="btns"><a class="btn primary" href="/api/marketing/meta/connect">Connect Facebook</a></div><details><summary class="mini" style="cursor:pointer">Setup steps</summary>${mSetup}</details>` : `<p class="off">Not connected. Ask an admin.</p>`)
           : `<p>Signed in as <b>${esc(m.name || "")}</b>${m.expires_at ? ` · sign in again by ${esc(day(new Date(m.expires_at).toISOString()))}` : ""}</p><div class="picks" id="mp">${admin ? spin : ""}</div>
              ${admin ? `<div class="btns"><a class="btn small ghost" href="/api/marketing/meta/connect">Sign in again</a><button class="btn small ghost danger" id="mdis">Disconnect</button></div>` : ""}`}</div>
+      <div class="card" id="hatch"><div class="ch"><h3>Hatch (AI phone answering)</h3></div>${spin}</div>
       <div class="card"><h3>Track where leads come from</h3><p class="mini">The website already remembers how each visitor arrived. To tell Business Profile visitors apart from free search, set the website link on the Google profile to:</p>
         <p><code>https://septicspecialistsllc.com/?utm_source=google&amp;utm_medium=organic&amp;utm_campaign=gbp</code></p>
         <p class="mini">Google Ads clicks are recognized automatically (auto-tagging). For Facebook posts and ads, Facebook adds its own click id.</p></div>`);
+    const drawHatch = (h) => {
+      q("#hatch").innerHTML = `<div class="ch"><h3>Hatch (AI phone answering)</h3>${h.last ? '<span class="tag">Connected</span>' : ""}</div>
+        <p class="mini">Every call Hatch answers becomes a lead here, a call-back task in the CRM and an email to the office.</p>
+        ${h.last ? `<p>Last heard from Hatch: <b>${esc(dayt(h.last))}</b> · ${num(h.week)} this week</p>` : h.on ? `<p class="off">Waiting for the first call from Hatch.</p>` : `<p class="off">Not connected yet.${admin ? "" : " Ask an admin."}</p>`}
+        ${h.unread ? `<div class="warnbox">${num(h.unread)} came in without a phone number or email. The office was emailed what Hatch sent.</div>` : ""}
+        ${!admin ? "" : !h.address ? `<div class="btns"><button class="btn primary" id="hmake">Get the address for Hatch</button></div>` : `<label class="f" for="haddr">Private address for Hatch</label><input class="i" id="haddr" readonly value="${esc(h.address)}">
+          <div class="btns"><button class="btn small primary" id="hcopy">Copy address</button><button class="btn small ghost danger" id="hnew">Make a new address</button></div>
+          <ol class="steps"><li>In Hatch, open <b>Integrations</b>, then <b>Webhooks</b>, and press <b>Add Webhook</b>.</li><li>Name it "CRM calls". Trigger: <b>Assistant Conversation Completed</b>. Paste the address as the Endpoint URL and save.</li><li>Add a second one the same way with the trigger <b>Assistant Appointment Scheduled</b>.</li><li>Call the office line, let Hatch answer, and finish the call. It should show up here.</li></ol>
+          <p class="mini">Treat the address like a password. A new address stops the old one.</p>`}`;
+      if (!admin) return;
+      const mk = async () => drawHatch(await api("/hatch/address", { method: "POST" }));
+      if (q("#hmake")) act(q("#hmake"), mk);
+      if (q("#hcopy")) q("#hcopy").addEventListener("click", async () => { try { await navigator.clipboard.writeText(h.address); toast("Copied"); } catch { q("#haddr").select(); toast("Press and hold to copy"); } });
+      if (q("#hnew")) act(q("#hnew"), async () => { if (!confirmTap(q("#hnew"))) return; await mk(); });
+    };
+    api("/hatch").then((h) => { if (n === seq) drawHatch(h); }).catch((e) => { if (n === seq) q("#hatch").innerHTML = `<h3>Hatch</h3><p class="off">${esc(e.message)}</p>`; });
     if (!admin) return;
     const sel = (id, label, list, cur, val, lab, err) => `<label class="f" for="${id}">${label}</label>${err ? `<p class="off" style="color:var(--red)">${esc(err)}</p>` : ""}<select class="i" id="${id}">${opt(list, cur, val, lab)}</select>`;
     if (g.connected) {
