@@ -10,6 +10,14 @@ build is only needed when something in this folder changes (icon, name, permissi
 - Icons and splash screens are made from the official logo (`assets/logo-source.png`, the full-size transparent PNG).
   To change them, update the files in `assets/` and run `npm run assets`.
 
+## Tap to Pay (Android)
+
+`TapToPayPlugin.kt` runs Stripe's reader; `crm/pay.js` is the screen and `worker/tap.js` sets the amount and records the payment.
+
+- The **test APK** uses Stripe's pretend reader and works only in practice mode (CRM → More → Payments, needs `STRIPE_TEST_SECRET_KEY`).
+- Real cards need a **store build** (Play internal testing), Android 13+, NFC on and Developer options off.
+- iPhone: needs Apple's Tap to Pay entitlement first. Until then iPhones show the scan-to-pay code.
+
 ## Building (no Mac needed)
 
 GitHub builds both apps: **Actions → Mobile apps**.
