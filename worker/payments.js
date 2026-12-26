@@ -12,6 +12,7 @@
  *   Payments land in Undeposited Funds, like QuickBooks' own "Receive payment".
  */
 import { json, bad, clean, randomToken, sendMail, mailHtml, mailText } from "./permits.js";
+import { tapSetup, tapWebhook } from "./tap.js";
 import { getSetting, setSetting, nyNowString, systemNote, recordPayment, jobTotals, docData, COMPANY, dueNow } from "./crm.js";
 
 const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -38,7 +39,7 @@ function formBody(obj, prefix = "", out = new URLSearchParams()) {
   return out;
 }
 
-async function stripe(env, method, path, params, { version = STRIPE_VERSION, idempotencyKey } = {}) {
+export async function stripe(env, method, path, params, { version = STRIPE_VERSION, idempotencyKey } = {}) {
   const res = await fetch((env.STRIPE_API_BASE || "https://api.stripe.com") + "/v1/" + path, {
     method,
     headers: { Authorization: `Bearer ${env.STRIPE_SECRET_KEY}`, "Stripe-Version": version, ...(idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {}),
@@ -54,7 +55,7 @@ async function stripe(env, method, path, params, { version = STRIPE_VERSION, ide
    card's funding type is known before charging: ConfirmationToken → credit? add fee → PaymentIntent with
    amount_details[surcharge]. Needs STRIPE_PUBLISHABLE_KEY; the secret key needs PaymentIntents: Write and
    ConfirmationTokens: Read. Surcharging is a Stripe public-preview feature, hence its own API version. */
-const SURCHARGE_VERSION = "2026-03-25.preview";
+export const SURCHARGE_VERSION = "2026-03-25.preview";
 export async function surchargeCfg(env) {
   const s = await getSetting(env, "surcharge_cfg").catch(() => null);
   const c = { enabled: false, pct: 3, ...(s ? JSON.parse(s) : {}) };
@@ -257,7 +258,7 @@ async function verifyStripe(request, secret, raw) {
 
 const officeTo = (env) => String(env.PAYMENTS_NOTIFY_TO || env.LEAD_EMAIL_TO || COMPANY.email).split(",").map((x) => x.trim()).filter(Boolean);
 
-async function officeAlert(env, title, rows, para) {
+export async function officeAlert(env, title, rows, para) {
   try { await sendMail(env, { to: officeTo(env), subject: title, html: mailHtml(title, rows, [para]), text: mailText(title, rows, [para]) }); }
   catch (e) { console.log("payment alert", String(e)); }
 }
@@ -282,6 +283,7 @@ export async function stripeWebhook(request, env, ctx) {
         "The customer's bank payment didn't go through. The job still shows the balance as owed.");
     } else if (ev.type === "payment_intent.succeeded") {
       if (jobId && o.metadata.pay_page === "1") await recordPI(env, o.id, ctx);
+      else if (o.metadata && o.metadata.tap === "1") await tapWebhook(env, o, ev.livemode, ctx);
     } else if (ev.type === "payment_intent.payment_failed") {
       const pmType = o.last_payment_error && o.last_payment_error.payment_method && o.last_payment_error.payment_method.type;
       if (jobId && o.metadata.pay_page === "1" && pmType === "us_bank_account") {
@@ -459,7 +461,7 @@ export async function paymentsSetup(env, url) {
   const start = cfg.start || "9999-12-31";
   return json({
     stripe: { on: stripeOn(env), webhook: !!env.STRIPE_WEBHOOK_SECRET, test: /^(sk|rk)_test_/.test(String(env.STRIPE_SECRET_KEY || "")), webhook_url: `${url.origin}/api/crm/public/stripe/webhook`,
-      pk: !!env.STRIPE_PUBLISHABLE_KEY, surcharge: await surchargeCfg(env) },
+      pk: !!env.STRIPE_PUBLISHABLE_KEY, surcharge: await surchargeCfg(env), tap: await tapSetup(env) },
     qbo: { keys: qboKeys(env), sandbox: !!env.QBO_SANDBOX, connected: !!(t && t.realm_id), company: t && t.company, connected_at: t && t.connected_at, connected_by: t && t.connected_by,
       redirect_uri: redirectUri(url.origin), cfg,
       waiting_invoices: await q1(`SELECT COUNT(*) n FROM crm_jobs WHERE active = 1 AND invoice_sent = 1 AND ifnull(total,0) > 0 AND ifnull(invoice_date, '') >= '${start}'

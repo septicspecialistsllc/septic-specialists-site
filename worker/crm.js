@@ -47,6 +47,7 @@ import {
   stripeOn, publicPay, payQuote, payConfirm, surchargeLive, surchargeNotice, saveSurcharge, stripeWebhook, payLink, qboSummary, qboConnect, qboCallback, qboDisconnect, paymentsSetup, qboItems, qboSaveSettings,
   qboSyncJob, qboSyncPending, qboAfterInvoiceSent, qboAfterItemsChanged, qboAfterPayment, qboAfterPaymentDeleted,
 } from "./payments.js";
+import { tapInfo, tapToken, tapStart, tapQuote, tapDone, saveTap, safely } from "./tap.js";
 import { collectVoice, collectKey, collectStatus, statementPage, collectionsOverview, saveCollectSettings, saveCustomerCollect, customerCollect, collectNow } from "./collections.js";
 
 const TZ = "America/New_York";
@@ -284,6 +285,13 @@ export async function handleCrm(request, env, ctx) {
     if ((m = path.match(/^\/payments\/(\d+)$/)) && method === "DELETE") return office() || deletePayment(env, user, +m[1], ctx);
     if ((m = path.match(/^\/jobs\/(\d+)\/paylink$/)) && method === "POST") return office() || payLink(env, +m[1], url, ensureToken);
     if ((m = path.match(/^\/jobs\/(\d+)\/qbo$/)) && method === "POST") return office() || qboSyncJob(env, +m[1]);
+    // Take payment on site (the "take_card" switch and own-jobs check are applied above).
+    if ((m = path.match(/^\/jobs\/(\d+)\/tap(?:\/(quote|done))?$/))) {
+      if (method === "GET" && !m[2]) return safely(() => tapInfo(env, +m[1], url));
+      if (method === "POST") return await safely(() => (m[2] === "quote" ? tapQuote(request, env, +m[1]) : m[2] === "done" ? tapDone(request, env, +m[1], ctx) : tapStart(request, env, user, +m[1], ctx)));
+    }
+    if (path === "/tap/token" && method === "POST") return await safely(() => tapToken(env));
+    if (path === "/tap/settings" && method === "PUT") return admin() || await saveTap(request, env);
     if (path === "/payments/surcharge" && method === "PUT") return admin() || saveSurcharge(request, env);
     if (path === "/payments/setup" && method === "GET") return admin() || paymentsSetup(env, url);
     if (path === "/qbo/connect" && method === "GET") return admin() || qboConnect(env, user, url);
@@ -611,13 +619,15 @@ async function getJob(env, user, id) {
     const [items, payments] = await Promise.all([
       q(`SELECT i.id, i.material_id, i.name, i.qty, i.price, ${priceLocked(job) ? "i.cost" : "CASE WHEN ifnull(i.cost, 0) = 0 AND i.no_cost = 0 AND mt.cost > 0 THEN mt.cost ELSE i.cost END AS cost"}, i.price_mode, i.margin, i.no_cost, i.kind, i.tax_rate_id, ifnull(t.rate, 0) AS tax_rate
          FROM crm_job_items i LEFT JOIN crm_tax_rates t ON t.id = i.tax_rate_id LEFT JOIN crm_materials mt ON mt.id = i.material_id WHERE i.job_id = ? AND i.active = 1 ORDER BY i.sort, i.id`, id),
-      q("SELECT id, amount, method, note, paid_at, recorded_by, stripe_id IS NOT NULL AS online, qbo_id, qbo_error FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
+      q("SELECT id, amount, method, note, paid_at, recorded_by, stripe_id IS NOT NULL AND ifnull(note, '') NOT LIKE '%Tapped on site%' AS online, qbo_id, qbo_error FROM crm_payments WHERE job_id = ? AND active = 1 ORDER BY paid_at, id", id),
     ]);
     billing = { items, payments, totals: totalsOf(items, payments, job), pricing: can(user, "billing") ? parsePricing(job.pricing) : null, price_locked: priceLocked(job),
       qbo: { invoice_id: job.qbo_invoice_id || null, synced_at: job.qbo_synced_at || null, error: job.qbo_error || null, stale: !!job.qbo_invoice_id && Math.abs((job.qbo_synced_total || 0) - (job.total || 0)) > 0.005 } };
   } else {
     for (const k of ["total", "amount_paid", "paid", "invoice_sent", "quote_sent", "doc_token", "qbo_invoice_id", "qbo_synced_total", "qbo_synced_at", "qbo_error"]) delete job[k];
   }
+  // On-site payments: someone who may take a payment sees what's due now, nothing else about the money.
+  const pay_due = can(user, "take_card") && stripeOn(env) ? await jobTotals(env, id).then(({ totals }) => ({ due: dueNow(totals), deposit: totals.deposit_due >= 0.5, paid: totals.total > 0 && totals.balance <= 0.005 })) : null;
   delete job.pricing;
   // Without estimate rights (payments only): no costs or margins.
   if (billing && !can(user, "billing")) for (const i of billing.items) for (const k of ["cost", "margin", "price_mode", "no_cost"]) delete i[k];
@@ -643,8 +653,8 @@ async function getJob(env, user, id) {
     if (pr && pr.asbuilt_at) asbuilt = { at: pr.asbuilt_at, by: pr.asbuilt_by };
   } catch (e) { console.log("crm parcel read", String(e)); }
   const sand = (await sandStatus(env, [id]).catch((e) => { console.log("sand status", String(e)); return {}; }))[id] || null;
-  return json({ job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes: field ? notes.filter((n) => !FIELD_HIDE.test(n.body)) : notes, files: filesOut, diary, parcel, asbuilt, permit, materials, billing, sand, work_items, field, can_edit: can(user, "jobs_edit"),
-    can: { edit: can(user, "jobs_edit"), schedule: can(user, "schedule"), billing: can(user, "billing"), payments: can(user, "payments"), texts: can(user, "texts"), all: isOffice(user) } });
+  return json({ pay_due, job, customer, contacts, badge_ids: badges.map((b) => b.badge_id), visits, notes: field ? notes.filter((n) => !FIELD_HIDE.test(n.body)) : notes, files: filesOut, diary, parcel, asbuilt, permit, materials, billing, sand, work_items, field, can_edit: can(user, "jobs_edit"),
+    can: { edit: can(user, "jobs_edit"), schedule: can(user, "schedule"), billing: can(user, "billing"), payments: can(user, "payments"), take: can(user, "take_card"), texts: can(user, "texts"), all: isOffice(user) } });
 }
 
 const JOB_FIELDS = ["status", "category_id", "site_address", "billing_address", "description", "work_done", "po_number", "queue_id", "queue_staff_id", "queue_until", "customer_id", "total", "quote_sent", "invoice_sent", "paid", "permit_id"];
@@ -2036,7 +2046,7 @@ async function addPayment(request, env, user, jobId, ctx) {
 }
 
 // One place that records a payment (office "Record payment" and Stripe): job totals, diary, ServiceM8, QuickBooks.
-export async function recordPayment(env, jobId, { amount, method, note, paidAt, by, stripeId }, ctx) {
+export async function recordPayment(env, jobId, { amount, method, note, paidAt, by, stripeId, onsite }, ctx) {
   const job = await env.CRM_DB.prepare("SELECT id, sm8_uuid FROM crm_jobs WHERE id = ?").bind(jobId).first();
   if (!job) return { error: "Job not found." };
   if (stripeId && await env.CRM_DB.prepare("SELECT id FROM crm_payments WHERE stripe_id = ?").bind(stripeId).first()) return { duplicate: true };
@@ -2047,7 +2057,7 @@ export async function recordPayment(env, jobId, { amount, method, note, paidAt, 
       .bind(jobId, r2(amount), method, nn(note, 300), paidAt, by).run();
   const payId = r.meta.last_row_id;
   const totals = await recalc(env, jobId);
-  await systemNote(env, jobId, { name: by }, `Payment recorded: $${r2(amount).toFixed(2)} (${method})${stripeId ? " online by the customer" : ""}${totals.balance <= 0.005 ? " · paid in full" : ` · $${totals.balance.toFixed(2)} still owed`}`);
+  await systemNote(env, jobId, { name: by }, `Payment recorded: $${r2(amount).toFixed(2)} (${method})${onsite ? " on site" : stripeId ? " online by the customer" : ""}${totals.balance <= 0.005 ? " · paid in full" : ` · $${totals.balance.toFixed(2)} still owed`}`);
   const warnings = [];
   if (job.sm8_uuid) {
     const p = await pushSM8(env, "POST", "jobpayment.json", { job_uuid: job.sm8_uuid, amount: String(r2(amount)), method, note: clean(note, 300), timestamp: paidAt + " 12:00:00" });
@@ -2067,7 +2077,7 @@ async function deletePayment(env, user, id, ctx) {
   const warnings = [];
   if (p.sm8_uuid) { const r = await pushSM8(env, "DELETE", `jobpayment/${p.sm8_uuid}.json`); if (r.warning) warnings.push(r.warning); }
   qboAfterPaymentDeleted(env, ctx, p);
-  if (p.stripe_id) warnings.push("This was an online payment. Removing it here doesn't refund the customer – do refunds in Stripe.");
+  if (p.stripe_id) warnings.push("This was a card payment through Stripe. Removing it here doesn't refund the customer – do refunds in Stripe.");
   return json({ ok: true, totals, warnings });
 }
 
@@ -2277,7 +2287,7 @@ async function notifications(env, user) {
     items.push({ kind: "approved", at: j.approved_at, title: `Estimate #${j.job_no} approved`, body: `${j.approved_name} signed it online${j.approved_total ? ` (${money(j.approved_total)})` : ""}.`, href: `#/job/${j.id}` });
   for (const p of await q(env.CRM_DB, `SELECT p.amount, p.created_at, p.job_id, j.job_no, c.name AS customer FROM crm_payments p JOIN crm_jobs j ON j.id = p.job_id LEFT JOIN crm_customers c ON c.id = j.customer_id
       WHERE p.active = 1 AND p.stripe_id IS NOT NULL AND p.created_at >= ? ORDER BY p.created_at DESC LIMIT 20`, since))
-    items.push({ kind: "paid", at: p.created_at, title: `Paid online · #${p.job_no}`, body: `${p.customer || "Customer"} paid ${money(p.amount)}.`, href: `#/job/${p.job_id}` });
+    items.push({ kind: "paid", at: p.created_at, title: `Payment received · #${p.job_no}`, body: `${p.customer || "Customer"} paid ${money(p.amount)}.`, href: `#/job/${p.job_id}` });
   for (const i of await q(env.DB, `SELECT i.id, i.permit_id, i.kind, i.status, i.scheduled_date, i.result_notes, i.updated_at, p.address FROM inspections i JOIN permits p ON p.id = i.permit_id
       WHERE i.updated_at >= ? AND i.updated_at > i.created_at ORDER BY i.updated_at DESC LIMIT 20`, since))
     items.push({ kind: "inspection", at: i.updated_at, title: `${i.kind} inspection: ${i.status}`, body: short(`${i.address || ""}${i.scheduled_date ? " · " + i.scheduled_date : ""}${i.result_notes ? " · " + i.result_notes : ""}`), href: `/permits/#/p/${i.permit_id}` });

@@ -11,6 +11,7 @@ export const PERMS = [
   { key: "schedule", label: "Dispatch board and booking", note: "Book, move and cancel visits, pump-outs and dump-truck runs; void truck receipts" },
   { key: "billing", label: "Estimates and invoices", note: "Line items and prices, send estimates and invoices, deposits" },
   { key: "payments", label: "Payments", note: "Record payments, take card payments, payment reminders" },
+  { key: "take_card", label: "Take payments on site", note: "Take payment on their jobs: the customer taps a card on the phone or scans a code. They see what's due, not the prices" },
   { key: "texts", label: "Text and email customers", note: "Texts from the job, the texts inbox and job emails" },
   { key: "team", label: "Team reports", note: "Everyone's work and activity, with revenue" },
   { key: "settings", label: "CRM settings", note: "Materials price list, forms, estimate layout, suppliers, staff colours" },
@@ -69,6 +70,7 @@ export function crmPermFor(path, method) {
   if (P(/^\/jobs\/\d+\/pricing$/, "PUT") || P(/^\/jobs\/\d+\/save-template$/, "POST") || P(/^\/estimate-templates(\/(job\/)?\d+)?$/)) return "billing";
   if (P(/^\/crew-rates$/, "PUT")) return "settings";
   if (P(/^\/materials(\/\d+\/photo)?$/, "GET")) return "billing";
+  if (P(/^\/jobs\/\d+\/tap(\/(quote|done))?$/) || P(/^\/tap\/token$/, "POST")) return "take_card";
   if (P(/^\/jobs\/\d+\/(payments|paylink|qbo)$/, "POST") || P(/^\/payments\/\d+$/, "DELETE")) return "payments";
   if (P(/^\/collections$/, "GET") || P(/^\/collections\/bulk$/, "PATCH") || P(/^\/customers\/\d+\/collect(\/now)?$/)) return "payments";
   if (P(/^\/customers$/, "GET") || P(/^\/customers\/\d+$/, "GET") || P(/^\/notifications(\/seen)?$/)) return "jobs_all";

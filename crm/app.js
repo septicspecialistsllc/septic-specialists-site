@@ -462,6 +462,7 @@
             + `<a class="pchip ghost" href="/permits/#/p/${d.permit.id}" target="_blank" rel="noopener">All permit files ›</a>`;
         })()}</div>` : ""}
       ${edit ? `<div class="stsel"><label class="f" for="status">Status</label><select class="i ${stClass(j.status)}" id="status">${opts(S.meta.statuses, j.status)}</select></div>` : `<p style="margin-bottom:12px"><span class="pill ${stClass(j.status)}">${esc(stl(j.status))}</span></p>`}
+      ${window.TakePay ? window.TakePay.strip(d.pay_due) : ""}
       <div class="cols"><div>
         <div class="card"><h3>Job${edit && can("jobs_edit") ? `<button type="button" class="btn small ghost act" data-desc>✨ ${j.description ? "Edit or rewrite" : "Write description"}</button>` : ""}</h3>
           <div class="body" style="white-space:pre-wrap">${esc(j.description || "No description.")}</div>
@@ -511,6 +512,7 @@
 
     setupFolds($app);
     const reload = () => showJob(id);
+    { const tp = $app.querySelector("[data-takepay]"); if (tp) tp.addEventListener("click", () => window.TakePay.open(j, { api, sheet, toast, reload })); }
     setupChat(j, d);
     loadJobTasks(j); loadChecklist(j);
     { const ta = $app.querySelector("[data-tadd]"); if (ta) ta.addEventListener("click", () => taskSheet(null, { jobId: j.id, jobNo: j.job_no }, () => loadJobTasks(j))); }
@@ -1814,6 +1816,7 @@
       { k: "signoff", label: "Client sign-off", icon: "✍️", run: () => signoffSheet(j, reload) },
       { k: "checklist", label: "Checklist", icon: "☑️", run: card("[data-clist]") },
       { k: "workdone", label: "Completed work", icon: "✅", run: () => wireWorkDone(j, reload, true) },
+      { k: "pay", label: "Take payment", short: "Pay", icon: "💳", ok: !!(window.TakePay && d.pay_due && d.pay_due.due >= 0.5), run: () => window.TakePay.open(j, { api, sheet, toast, reload }) },
       { k: "form", label: "Form", icon: "📋", run: () => pickForm(j, d, reload) },
       { k: "scan", label: "Document scanner", icon: "📄", run: () => scanToJob(j, reload) },
       { k: "file", label: "Photo or file from phone", icon: "📁", run: upload("image/*,application/pdf,.doc,.docx,.xls,.xlsx", false, "File") },
@@ -2823,7 +2826,7 @@
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><label class="check"><input type="checkbox" name="enabled" ${s.surcharge.enabled ? "checked" : ""}> Charge the fee</label>
             <input class="i" type="number" name="pct" min="0.1" max="3" step="0.1" value="${esc(s.surcharge.pct)}" style="width:90px"> %
             <button class="btn small primary">Save</button></div>
-          <p class="mini" style="margin-top:6px">Card rules: Visa must be notified 30 days before you start (ask Stripe support to register this account for surcharging); refunds must include the fee.</p></form>` : ""}</div>
+          <p class="mini" style="margin-top:6px">Card rules: Visa must be notified 30 days before you start (ask Stripe support to register this account for surcharging); refunds must include the fee.</p></form>${window.TakePay ? window.TakePay.settings(s.tap) : ""}` : ""}</div>
       <div class="card"><h3>QuickBooks Online</h3>
         ${!q.keys ? `<p>${off("Not set up")}</p><ol class="mini" style="padding-left:18px;line-height:1.6">
             <li>Sign in at <b>developer.intuit.com</b> with the QuickBooks admin login → Dashboard → <b>Create an app</b> → QuickBooks Online and Payments → scope <b>Accounting</b>.</li>
@@ -2849,6 +2852,7 @@
       ${d.log.length ? `<div class="card"><h3>QuickBooks activity${q.errors ? ` <span class="pill st-unsuccessful">${q.errors} need attention</span>` : ""}</h3>
         <table class="t">${d.log.map((l) => `<tr><td class="mini" style="white-space:nowrap">${esc(when(l.at))}</td><td>${l.job_no ? `<a href="#/job/${l.job_id}">#${esc(l.job_no)}</a>` : ""}</td>
           <td class="mini" style="${l.ok ? "" : "color:#B4382B"}">${l.ok ? "" : "⚠ "}${esc(l.message)}</td></tr>`).join("")}</table></div>` : ""}`);
+    if (window.TakePay) window.TakePay.wireSettings({ api, toast, done: () => showPayments(new URLSearchParams()) });
     const sf = document.getElementById("scfg");
     if (sf) sf.addEventListener("submit", async (e) => {
       e.preventDefault();

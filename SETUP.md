@@ -374,3 +374,14 @@ Notices of Commencement, Notices to Owner, final demand letters, Claims of Lien,
 - Customer login (/account) and the automated phone line are off until switched on in Service → Settings.
 - ATU inspections: techs fill out the Florida biannual report at /service/#/inspect/job/ID (CRM job → ATU inspection). The PDF goes on the job and the visit goes on the state report. It also goes in the customer folder (CRM customer → Documents). "Email the county" sends the PDF to that county (addresses in Service → Settings) only when someone presses Send. MARS and owner-email dates are marked by the office.
 - Phone line: Twilio number → Voice webhook (POST) `https://<site>/api/service/public/phone/voice`, then forward the office line to it after hours or on no answer.
+
+## Take payments on site (Tap to Pay)
+
+**Take payment** on a job, for people with "Take payments on site" switched on (Staff → Access; off for crew and drivers until you turn it on). They see the amount due, not the prices. Code: `worker/tap.js`, `crm/pay.js`; the Android part is `mobile/` → `TapToPayPlugin.kt`.
+
+- **Scan to pay** works on any phone: the customer scans a code and pays on the normal pay page.
+- **Card taps** need the Septic Team Android app. CRM → More → Payments & QuickBooks sets them to Off, Practice or On.
+- Practice uses the secret `STRIPE_TEST_SECRET_KEY` (sk_test_…) and is never recorded on the job or in QuickBooks.
+- On uses `STRIPE_SECRET_KEY`; a restricted key also needs **Terminal: Write**. The webhook event `payment_intent.succeeded` records the payment if the phone loses signal.
+- One Stripe payment per job at a time: after a decline or a dropped signal the same one is reused, so a customer can't be charged twice.
+- The tapped-card fee is separate from the online fee, because a fee can't be more than the card costs you.
