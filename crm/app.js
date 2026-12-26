@@ -1975,6 +1975,11 @@
     ov.querySelector("[data-csave]").addEventListener("click", save);
     ov.querySelector("[data-cshut]").addEventListener("click", () => {
       if (!stream || !video.videoWidth) return pickFiles();
+      if (window.SepticGlasses && window.SepticGlasses.owns(stream)) { // Meta glasses: ask them for a full photo, not a copy of the preview
+        const sh = ov.querySelector("[data-cshut]"), was = tag; if (sh.disabled) return; sh.disabled = true;
+        window.SepticGlasses.photo(stream).then(async (b) => { const f = await shrinkPhoto(b); if (!ov.isConnected) return; const t = tag; tag = was; addBlob(f); tag = t; paint(); }).catch((e) => toast(e.message)).finally(() => { sh.disabled = false; });
+        return;
+      }
       const k = Math.min(1, PHOTO_MAX / Math.max(video.videoWidth, video.videoHeight));
       const c = document.createElement("canvas"); c.width = Math.round(video.videoWidth * k); c.height = Math.round(video.videoHeight * k);
       c.getContext("2d").drawImage(video, 0, 0, c.width, c.height);
