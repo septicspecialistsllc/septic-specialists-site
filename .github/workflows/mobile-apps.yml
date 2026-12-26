@@ -53,6 +53,11 @@ jobs:
 
       - name: Test APK
         run: cd android && ./gradlew --no-daemon assembleDebug
+      - name: Exact location still allowed (Stripe's library must not limit it)
+        run: |
+          M=$(find android/app/build/intermediates -path '*merged_manifest*' -name AndroidManifest.xml | head -1)
+          echo "$M"; grep -A2 'permission.ACCESS_FINE_LOCATION' "$M"; grep -o 'minSdkVersion="[0-9]*"' "$M"; grep 'TeamApplication' "$M"
+          ! grep -A2 'permission.ACCESS_FINE_LOCATION' "$M" | grep -q maxSdkVersion
       - name: Store build check (shrunk, unsigned)
         if: ${{ !inputs.release }}
         run: cd android && ./gradlew --no-daemon assembleRelease
